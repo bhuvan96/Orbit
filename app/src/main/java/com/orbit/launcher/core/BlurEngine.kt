@@ -19,9 +19,11 @@ class BlurEngine(
 ) {
     private var lastRadius = -1f
     private var lastWindowBlurPx = -1
+    private var lastNotifiedProgress = 0f
     private var enabled = true
     private var blurFlagApplied = false
     private var progressListener: ((Float) -> Unit)? = null
+    private val transparentDrawable = ColorDrawable(Color.TRANSPARENT)
 
     fun setProgressListener(listener: ((Float) -> Unit)?) {
         progressListener = listener
@@ -43,7 +45,10 @@ class BlurEngine(
             return
         }
 
-        progressListener?.invoke(clamped)
+        if (clamped != lastNotifiedProgress) {
+            lastNotifiedProgress = clamped
+            progressListener?.invoke(clamped)
+        }
 
         val radiusPx = clamped * MAX_BLUR_RADIUS_PX
         if (kotlin.math.abs(radiusPx - lastRadius) >= 0.75f || lastRadius < 0f) {
@@ -62,7 +67,7 @@ class BlurEngine(
             if (wm != null && wm.isCrossWindowBlurEnabled) {
                 runCatching {
                     val window = activity.window
-                    window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                    window.setBackgroundDrawable(transparentDrawable)
                     window.setBackgroundBlurRadius(winBlurPx)
                     val lp = window.attributes
                     lp.flags = lp.flags or
@@ -78,7 +83,10 @@ class BlurEngine(
     }
 
     fun clear() {
-        progressListener?.invoke(0f)
+        if (lastNotifiedProgress != 0f) {
+            lastNotifiedProgress = 0f
+            progressListener?.invoke(0f)
+        }
         if (lastRadius == 0f && lastWindowBlurPx == 0 && !blurFlagApplied) return
         lastRadius = 0f
         lastWindowBlurPx = 0
@@ -86,7 +94,7 @@ class BlurEngine(
         runCatching {
             val window = activity.window
             window.setBackgroundBlurRadius(0)
-            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            window.setBackgroundDrawable(transparentDrawable)
             val lp = window.attributes
             lp.blurBehindRadius = 0
             lp.dimAmount = 0f

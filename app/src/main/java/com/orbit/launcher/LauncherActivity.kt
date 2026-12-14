@@ -978,7 +978,7 @@ class LauncherActivity : AppCompatActivity() {
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
                 if (::wallpaperDepthEngine.isInitialized) {
-                    wallpaperDepthEngine.onPageScrolled(position, positionOffset, currentPagerPageIds.size)
+                    wallpaperDepthEngine.onPageScrolled(position, positionOffset, pagerAdapter.itemCount)
                 }
                 if (!feedPageEnabled) {
                     bottomChrome.visibility = View.VISIBLE
@@ -1366,7 +1366,9 @@ class LauncherActivity : AppCompatActivity() {
                 launch {
                     graph.smartspace.cards.collect { cards ->
                         latestSmartspaceCards = cards
-                        homePageViews.values.firstOrNull()?.submitSmartspace(cards)
+                        val primaryPage = currentPagerPageIds.firstOrNull()?.let { homePageViews[it] }
+                            ?: homePageViews.values.firstOrNull()
+                        primaryPage?.submitSmartspace(cards)
                     }
                 }
 

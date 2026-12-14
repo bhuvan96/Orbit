@@ -26,6 +26,7 @@ import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.IconShape
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -125,6 +126,21 @@ class IconPipeline(
         override fun sizeOf(key: IconCacheKey, value: Bitmap): Int = value.allocationByteCount
     }
 
+    private val placeholderBitmaps = ConcurrentHashMap<IconShape, Bitmap>()
+
+    private fun placeholderBitmapFor(shape: IconShape): Bitmap =
+        placeholderBitmaps.getOrPut(shape) {
+            val size = 64
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = 0x24808694
+            }
+            canvas.drawPath(ExpressiveIconShapes.getPath(shape, size), paint)
+            bmp
+        }
+
     /**
      * Updates the active icon shape, theming mode, and wallpaper palette tokens.
      * Returns true when visual styling changed so callers can rebind visible views.
@@ -175,14 +191,9 @@ class IconPipeline(
         }
 
         // Zero-flicker cache miss: preserve current image if rebinding the same app (e.g. live
-        // wallpaper or shape update); otherwise show a subtle matching-shape placeholder.
+        // wallpaper or shape update); otherwise show a cached matching-shape placeholder bitmap.
         if (prevKey?.storageKey != key.storageKey || imageView.drawable == null) {
-            imageView.setImageDrawable(
-                ExpressiveIconShapes.previewDrawable(
-                    shape = style.shape,
-                    fillColor = 0x24808694
-                )
-            )
+            imageView.setImageBitmap(placeholderBitmapFor(style.shape))
         }
 
         enqueue(PRIORITY_UI) {

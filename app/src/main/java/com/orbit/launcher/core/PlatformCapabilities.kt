@@ -293,13 +293,21 @@ object PlatformCapabilities {
                 )
             }.getOrNull()
         }
-        val method = zoomOutMethod ?: return false
+        val method = zoomOutMethod
+        if (method == null) {
+            zoomOutPermitted = false
+            return false
+        }
         return try {
             method.invoke(wm, windowToken, zoom.coerceIn(0f, 1f))
             true
         } catch (t: Throwable) {
             val cause = t.cause ?: t
-            if (cause is SecurityException || cause is IllegalAccessException || cause is NoSuchMethodException) {
+            if (cause is SecurityException ||
+                cause is IllegalAccessException ||
+                cause is NoSuchMethodException ||
+                cause is UnsupportedOperationException
+            ) {
                 zoomOutPermitted = false
             }
             false
