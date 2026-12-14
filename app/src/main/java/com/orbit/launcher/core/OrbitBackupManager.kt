@@ -19,6 +19,10 @@ data class OrbitBackupPayload(
  */
 object OrbitBackupManager {
 
+    const val MAX_BACKUP_BYTES = 2 * 1024 * 1024 // 2 MB safety ceiling
+    private const val CURRENT_VERSION = 1
+    private const val MAX_PAGES = 20
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -33,7 +37,7 @@ object OrbitBackupManager {
     ): String {
         return json.encodeToString(
             OrbitBackupPayload(
-                version = 1,
+                version = CURRENT_VERSION,
                 exportedAtMs = nowMs,
                 prefs = prefs,
                 layout = layout,
@@ -43,16 +47,16 @@ object OrbitBackupManager {
     }
 
     fun decodeBackup(rawJson: String): OrbitBackupPayload? {
-        if (rawJson.isBlank()) return null
+        if (rawJson.isBlank() || rawJson.length > MAX_BACKUP_BYTES) return null
         val decoded = runCatching { json.decodeFromString<OrbitBackupPayload>(rawJson) }.getOrNull()
             ?: return null
-        if (decoded.version <= 0) return null
+        if (decoded.version !in 1..CURRENT_VERSION) return null
 
         val safePrefs = decoded.prefs.copy(
             gridColumns = decoded.prefs.gridColumns.coerceIn(3, 6),
             gridRows = decoded.prefs.gridRows.coerceIn(2, 5)
         )
-        val sanitizedPages = decoded.layout.effectivePages().map { page ->
+        val sanitizedPages = decoded.layout.effectivePages().take(MAX_PAGES).map { page ->
             page.copy(
                 widgets = emptyList(),
                 widgetStack = page.widgetStack.copy(

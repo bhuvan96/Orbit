@@ -135,6 +135,9 @@ class DockView @JvmOverloads constructor(
     private val winLoc = IntArray(2)
     private val dockTiles = ArrayList<IconTileView>(5)
     private val dockTileItems = ArrayList<WorkspaceItem?>(5)
+    private val dockTilePool = HashMap<String, IconTileView>(6)
+    private var lastDockSignature: String? = null
+    private var lastResolvedSlots: List<ResolvedDockSlot> = emptyList()
     private var armedDockIdx = -1
     private var armedDownX = 0f
     private var armedDownY = 0f
@@ -354,10 +357,6 @@ class DockView @JvmOverloads constructor(
         audioAppPackages: Set<String> = emptySet()
     ) {
         searchPill.visibility = if (prefs.showDockSearchPill) VISIBLE else GONE
-        dockRow.removeAllViews()
-        dockTiles.clear()
-        dockTileItems.clear()
-        armedDockIdx = -1
 
         val slots = DockResolver.resolve(
             dockItems = layout.dock,
@@ -371,19 +370,107 @@ class DockView @JvmOverloads constructor(
             activeMediaPackage = activeMediaPackage,
             audioAppPackages = audioAppPackages
         )
-        if (slots.isEmpty()) {
-            dockRow.visibility = GONE
-            return
-        }
-        dockRow.visibility = VISIBLE
 
+        val resolvedPairs = ArrayList<Pair<ResolvedDockSlot, AppEntry?>>(slots.size)
         for (slot in slots) {
-            val idx = dockTiles.size
-            val tile = IconTileView(context)
             when (slot) {
                 is ResolvedDockSlot.Pinned -> when (val item = slot.item) {
                     is WorkspaceItem.App -> {
                         val entry = catalog.find(item.key) ?: continue
+                        resolvedPairs += slot to entry
+                    }
+                    is WorkspaceItem.Folder -> resolvedPairs += slot to null
+                }
+                is ResolvedDockSlot.RecentSuggestion -> resolvedPairs += slot to slot.entry
+            }
+        }
+
+        if (resolvedPairs.isEmpty()) {
+            dockRow.visibility = GONE
+            if (dockTiles.isNotEmpty()) {
+                dockRow.removeAllViews()
+                dockTiles.clear()
+                dockTileItems.clear()
+            }
+            lastDockSignature = ""
+            lastResolvedSlots = emptyList()
+            return
+        }
+        dockRow.visibility = VISIBLE
+
+        val sig = buildString {
+            append(palette.paletteHash).append('|').append(prefs.showDockSearchPill).append('|')
+            for ((slot, entry) in resolvedPairs) {
+                when (slot) {
+                    is ResolvedDockSlot.Pinned -> when (val item = slot.item) {
+                        is WorkspaceItem.App -> {
+                            val key = entry!!.key.storageKey
+                            append("P:").append(item.id).append(':').append(key)
+                                .append(':').append(entry.isPaused)
+                                .append(':').append(layout.popupWidgets.containsKey(key))
+                                .append(':').append(layout.iconSwipeDownShortcuts[key].orEmpty()).append(';')
+                        }
+                        is WorkspaceItem.Folder -> {
+                            append("F:").append(item.id).append(':').append(item.title)
+                                .append(':').append(item.isCoverFolder).append(':')
+                            item.apps.forEach { append(it.storageKey).append(',') }
+                            append(';')
+                        }
+                    }
+                    is ResolvedDockSlot.RecentSuggestion -> {
+                        val key = slot.entry.key.storageKey
+                        append("R:").append(key).append(':').append(slot.isAudioContext)
+                            .append(':').append(slot.entry.isPaused)
+                            .append(':').append(layout.popupWidgets.containsKey(key))
+                            .append(':').append(layout.iconSwipeDownShortcuts[key].orEmpty()).append(';')
+                    }
+                }
+            }
+        }
+
+        // Fast path: when dock structure and style haven't changed (e.g. badge, media tick, or audio status update),
+        // update badges and hidden drag alpha in place without tearing down dock tiles.
+        if (sig == lastDockSignature && dockTiles.size == resolvedPairs.size) {
+            for (i in resolvedPairs.indices) {
+                val (slot, entry) = resolvedPairs[i]
+                val tile = dockTiles[i]
+                val count = when (slot) {
+                    is ResolvedDockSlot.Pinned -> when (val item = slot.item) {
+                        is WorkspaceItem.App -> badges[entry!!.key.packageName] ?: 0
+                        is WorkspaceItem.Folder -> item.apps.sumOf { badges[it.packageName] ?: 0 }
+                    }
+                    is ResolvedDockSlot.RecentSuggestion -> badges[slot.entry.key.packageName] ?: 0
+                }
+                tile.updateBadgeCount(count, palette)
+                val itemId = dockTileItems.getOrNull(i)?.id
+                tile.alpha = if (hiddenDockItemId != null && itemId == hiddenDockItemId) 0f else 1f
+            }
+            return
+        }
+
+        lastDockSignature = sig
+        lastResolvedSlots = slots
+        dockRow.removeAllViews()
+        dockTiles.clear()
+        dockTileItems.clear()
+        armedDockIdx = -1
+
+        val activePoolKeys = HashSet<String>(resolvedPairs.size * 2)
+        for ((slot, resolvedApp) in resolvedPairs) {
+            val idx = dockTiles.size
+            val poolKey = when (slot) {
+                is ResolvedDockSlot.Pinned -> "p_${slot.item.id}"
+                is ResolvedDockSlot.RecentSuggestion -> "r_tail"
+            }
+            activePoolKeys += poolKey
+            val tile = dockTilePool.getOrPut(poolKey) { IconTileView(context) }
+            tile.cancelPendingLongPress()
+            tile.alpha = 1f
+
+            when (slot) {
+                is ResolvedDockSlot.Pinned -> when (val item = slot.item) {
+                    is WorkspaceItem.App -> {
+                        val entry = resolvedApp ?: continue
                         val count = badges[entry.key.packageName] ?: 0
                         val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
                         val hasSwipeDown = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey)
@@ -439,7 +526,9 @@ class DockView @JvmOverloads constructor(
                             tile.onSwipeUp = { onFolderClick?.invoke(item, tile) }
                         } else {
                             tile.onClick = { onFolderClick?.invoke(item, tile) }
+                            tile.onSwipeUp = null
                         }
+                        tile.onSwipeDown = null
                         tile.onLongPress = { onFolderLongPress?.invoke(item, tile) }
                         dockTileItems += item
                     }
@@ -450,6 +539,8 @@ class DockView @JvmOverloads constructor(
                     val count = badges[entry.key.packageName] ?: 0
                     val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
                     val hasSwipeDown = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey)
+                    tile.enableLongPressDrag = false
+                    tile.onLongPressArmed = null
                     tile.bindApp(
                         entry = entry,
                         iconPipeline = iconPipeline,
@@ -478,6 +569,7 @@ class DockView @JvmOverloads constructor(
             dockTiles += tile
             dockRow.addView(tile, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
+        dockTilePool.keys.retainAll(activePoolKeys)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()

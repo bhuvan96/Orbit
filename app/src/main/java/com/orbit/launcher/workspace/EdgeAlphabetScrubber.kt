@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
 import kotlin.math.roundToInt
 
 /**
@@ -80,7 +81,7 @@ class EdgeAlphabetScrubber @JvmOverloads constructor(
                 val idx = ((relY / usableH) * sections.size).toInt().coerceIn(0, sections.lastIndex)
                 if (idx != activeIndex) {
                     activeIndex = idx
-                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
                     invalidate()
                 }
                 onSectionSelected?.invoke(sections[idx], event.y)

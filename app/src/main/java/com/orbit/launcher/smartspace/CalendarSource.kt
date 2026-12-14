@@ -65,9 +65,13 @@ class CalendarSource(private val context: Context) {
         }
     }
 
+    private var refreshJob: kotlinx.coroutines.Job? = null
+
     fun onInactive() {
         if (!active) return
         active = false
+        refreshJob?.cancel()
+        refreshJob = null
         mainHandler.removeCallbacks(boundaryRunnable)
         runCatching {
             context.contentResolver.unregisterContentObserver(observer)
@@ -79,11 +83,12 @@ class CalendarSource(private val context: Context) {
             _events.value = emptyList()
             return
         }
-        scope.launch {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
             val now = System.currentTimeMillis()
             val windowEnd = now + 24L * 60L * 60L * 1000L
             val uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-            ContentUris.appendId(uriBuilder, now - 15 * 60 * 1000L)
+            ContentUris.appendId(uriBuilder, now - SmartspacePrioritizer.MEETING_NOW_LEAD_MS)
             ContentUris.appendId(uriBuilder, windowEnd)
 
             val projection = arrayOf(
@@ -137,8 +142,9 @@ class CalendarSource(private val context: Context) {
                 }
             }
 
+            if (!active) return@launch
             _events.value = list
-            scheduleNextBoundary(list, now)
+            scheduleNextBoundary(list, System.currentTimeMillis())
         }
     }
 
@@ -146,15 +152,25 @@ class CalendarSource(private val context: Context) {
         mainHandler.removeCallbacks(boundaryRunnable)
         if (!active || list.isEmpty()) return
 
-        val nextTick = list.flatMap { listOf(it.startMs, it.endMs) }
-            .filter { it > now }
-            .minOrNull() ?: return
-
-        val delay = (nextTick - now + 1000L).coerceAtMost(6L * 60L * 60L * 1000L)
+        val nextTick = computeNextBoundaryMs(list, now) ?: return
+        val delay = (nextTick - now + 1000L).coerceIn(1000L, 6L * 60L * 60L * 1000L)
         mainHandler.postDelayed(boundaryRunnable, delay)
     }
 
     private fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
             PackageManager.PERMISSION_GRANTED
+
+    companion object {
+        fun computeNextBoundaryMs(events: List<CalendarEventItem>, nowMs: Long): Long? {
+            var earliest = Long.MAX_VALUE
+            for (event in events) {
+                val leadMs = event.startMs - SmartspacePrioritizer.MEETING_NOW_LEAD_MS
+                if (leadMs > nowMs && leadMs < earliest) earliest = leadMs
+                if (event.startMs > nowMs && event.startMs < earliest) earliest = event.startMs
+                if (event.endMs > nowMs && event.endMs < earliest) earliest = event.endMs
+            }
+            return if (earliest == Long.MAX_VALUE) null else earliest
+        }
+    }
 }

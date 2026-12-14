@@ -33,6 +33,7 @@ import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import kotlin.math.abs
@@ -114,6 +115,11 @@ class IconTileView @JvmOverloads constructor(
     private val popupCue = ImageView(context)
     private val labelView = TextView(context)
 
+    private val recentRingDrawable = GradientDrawable()
+    private val badgeDotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val removeBadgeDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val mergeHighlightDrawable = GradientDrawable()
+
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val swipeTriggerPx = 28f * resources.displayMetrics.density
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -150,7 +156,7 @@ class IconTileView @JvmOverloads constructor(
         if (pressed && !swipeUpFired && !editMode) {
             if (enableLongPressDrag) {
                 longPressArmed = true
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                OrbitUi.haptic(this, HapticFeedbackConstants.LONG_PRESS)
                 SpringPhysics.animate(
                     this,
                     DynamicAnimation.SCALE_X,
@@ -171,7 +177,7 @@ class IconTileView @JvmOverloads constructor(
                 longPressFired = true
                 pressed = false
                 SpringPhysics.releaseBounce(this)
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                OrbitUi.haptic(this, HapticFeedbackConstants.LONG_PRESS)
                 onLongPress?.invoke()
             }
         }
@@ -185,12 +191,14 @@ class IconTileView @JvmOverloads constructor(
         clipToPadding = false
 
         val iconSize = dp(59)
+        recentRing.background = recentRingDrawable
         recentRing.visibility = GONE
         iconFrame.addView(recentRing, FrameLayout.LayoutParams(iconSize + dp(6), iconSize + dp(6), Gravity.CENTER))
 
         iconView.scaleType = ImageView.ScaleType.FIT_CENTER
         iconFrame.addView(iconView, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
 
+        mergeHighlight.background = mergeHighlightDrawable
         mergeHighlight.visibility = GONE
         iconFrame.addView(
             mergeHighlight,
@@ -199,6 +207,7 @@ class IconTileView @JvmOverloads constructor(
 
         removeBadge.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
+            background = removeBadgeDrawable
             setPadding(dp(4), dp(4), dp(4), dp(4))
             elevation = dp(4).toFloat()
             visibility = GONE
@@ -213,6 +222,7 @@ class IconTileView @JvmOverloads constructor(
             }
         )
 
+        badgeDot.background = badgeDotDrawable
         badgeDot.visibility = GONE
         iconFrame.addView(
             badgeDot,
@@ -285,7 +295,7 @@ class IconTileView @JvmOverloads constructor(
                 width = ringSize
                 height = ringSize
             }
-            recentRing.background = GradientDrawable().apply {
+            recentRingDrawable.apply {
                 cornerRadius = innerPx * 0.315f + (ringSize - innerPx) / 2f
                 setColor((0x1E shl 24) or (palette.primary and 0x00FFFFFF))
                 setStroke(dp(2), (0xB8 shl 24) or (palette.primary and 0x00FFFFFF))
@@ -311,16 +321,7 @@ class IconTileView @JvmOverloads constructor(
             labelView.visibility = GONE
         }
 
-        if (badgeCount > 0) {
-            badgeDot.visibility = VISIBLE
-            badgeDot.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(palette.primary)
-                setStroke(dp(1), palette.surface)
-            }
-        } else {
-            badgeDot.visibility = GONE
-        }
+        updateBadgeCount(badgeCount, palette)
 
         if (hasPopupWidget) {
             popupCue.visibility = VISIBLE
@@ -394,12 +395,9 @@ class IconTileView @JvmOverloads constructor(
 
     fun updateBadgeCount(badgeCount: Int, palette: OrbitPalette) {
         if (badgeCount > 0) {
+            badgeDotDrawable.setColor(palette.primary)
+            badgeDotDrawable.setStroke(dp(1), palette.surface)
             badgeDot.visibility = VISIBLE
-            badgeDot.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(palette.primary)
-                setStroke(dp(1), palette.surface)
-            }
         } else {
             badgeDot.visibility = GONE
         }
@@ -409,13 +407,10 @@ class IconTileView @JvmOverloads constructor(
         editMode = enabled
         onEditRemove = onRemove
         if (enabled) {
-            removeBadge.visibility = VISIBLE
-            removeBadge.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(palette.primaryContainer)
-                setStroke(dp(1), palette.outlineVariant)
-            }
+            removeBadgeDrawable.setColor(palette.primaryContainer)
+            removeBadgeDrawable.setStroke(dp(1), palette.outlineVariant)
             removeBadge.setColorFilter(palette.onPrimaryContainer)
+            removeBadge.visibility = VISIBLE
             badgeDot.visibility = GONE
         } else {
             removeBadge.visibility = GONE
@@ -425,12 +420,12 @@ class IconTileView @JvmOverloads constructor(
 
     fun setMergeHighlight(active: Boolean, palette: OrbitPalette) {
         if (active) {
-            mergeHighlight.visibility = VISIBLE
-            mergeHighlight.background = GradientDrawable().apply {
+            mergeHighlightDrawable.apply {
                 cornerRadius = dp(20).toFloat()
                 setColor((0x28 shl 24) or (palette.primary and 0x00FFFFFF))
                 setStroke(dp(2), palette.primary)
             }
+            mergeHighlight.visibility = VISIBLE
             SpringPhysics.animate(
                 this,
                 DynamicAnimation.SCALE_X,
@@ -531,7 +526,7 @@ class IconTileView @JvmOverloads constructor(
                     mainHandler.removeCallbacks(longPressRunnable)
                     parent?.requestDisallowInterceptTouchEvent(true)
                     SpringPhysics.releaseBounce(this)
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     onSwipeUp?.invoke()
                 } else if (!longPressArmed && !swipeUpFired && !swipeDownFired && !longPressFired && onSwipeDown != null &&
                     dy > swipeTriggerPx && dy > abs(dx) * 1.35f
@@ -541,7 +536,7 @@ class IconTileView @JvmOverloads constructor(
                     mainHandler.removeCallbacks(longPressRunnable)
                     parent?.requestDisallowInterceptTouchEvent(true)
                     SpringPhysics.releaseBounce(this)
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     onSwipeDown?.invoke()
                 }
                 return true

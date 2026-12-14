@@ -21,6 +21,7 @@ import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import kotlin.math.hypot
@@ -356,7 +357,7 @@ class WorkspaceDragController(
         } else if (origin == DragOrigin.DOCK) {
             dockView?.setDragSourceHidden(itemId, true)
         }
-        rootOverlay.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        OrbitUi.haptic(rootOverlay, HapticFeedbackConstants.LONG_PRESS)
         dispatchHoverPreview(lastRootX, lastRootY, speedDpPerSec = 0f)
         return true
     }
@@ -457,7 +458,7 @@ class WorkspaceDragController(
                 hoveringDock = true
                 pageProvider(activePageIdx)?.clearExternalDragPreview()
                 dv.setDropHighlight(true)
-                rootOverlay.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                OrbitUi.haptic(rootOverlay, HapticFeedbackConstants.CLOCK_TICK)
             }
             dockDropIndex = dv.findDropInsertIndex(probeWindowX)
             pageProvider(activePageIdx)?.setDragStatusText("Release to pin to Dock")
@@ -535,7 +536,7 @@ class WorkspaceDragController(
 
         activePageIdx = targetIdx
         nextFlipAllowedAtMs = SystemClock.uptimeMillis() + 720L
-        rootOverlay.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        OrbitUi.haptic(rootOverlay, HapticFeedbackConstants.LONG_PRESS)
 
         // Post once so ViewPager2/RecyclerView binds the target HomeCockpitView if newly created.
         mainHandler.post {
@@ -627,7 +628,8 @@ class WorkspaceDragController(
 
         clearVisuals()
         if (target != null) {
-            rootOverlay.performHapticFeedback(
+            OrbitUi.haptic(
+                rootOverlay,
                 if (target.isMerge) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.KEYBOARD_TAP
             )
             runCommit()
@@ -650,7 +652,8 @@ class WorkspaceDragController(
         val destRootX = destWindow.first - rootWindowLoc[0]
         val destRootY = destWindow.second - rootWindowLoc[1]
 
-        rootOverlay.performHapticFeedback(
+        OrbitUi.haptic(
+            rootOverlay,
             if (isMerge) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.KEYBOARD_TAP
         )
 

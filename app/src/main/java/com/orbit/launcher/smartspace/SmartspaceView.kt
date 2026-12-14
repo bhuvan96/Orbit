@@ -222,7 +222,7 @@ class SmartspaceView @JvmOverloads constructor(
         if (cards.size <= 1) return
         currentIndex = (currentIndex + delta + cards.size) % cards.size
         userSelectedCard = currentIndex != 0
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
         renderCurrent()
     }
 
@@ -333,7 +333,7 @@ class SmartspaceView @JvmOverloads constructor(
                 actionChip.visibility = VISIBLE
                 actionChip.text = if (card.isPlaying) "Pause" else "Play"
                 actionChip.setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
                     it.scaleX = 0.92f
                     it.scaleY = 0.92f
                     SpringPhysics.releaseBounce(it)

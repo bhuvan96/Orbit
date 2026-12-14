@@ -170,10 +170,10 @@ class AppDrawerSheet @JvmOverloads constructor(
         })
 
         // Body: RecyclerView + EdgeAlphabetScrubber
-        val lm = GridLayoutManager(context, 4).apply {
+        val lm = GridLayoutManager(context, prefs.gridColumns.coerceIn(4, 5)).apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
                 override fun getSpanSize(position: Int): Int =
-                    if (adapter.isHeader(position)) 4 else 1
+                    if (adapter.isHeader(position)) spanCount else 1
             }
         }
         recycler.apply {
@@ -281,6 +281,12 @@ class AppDrawerSheet @JvmOverloads constructor(
         this.prefs = prefs
         this.launchCounts = launchCounts
         this.badgeCounts = badgeCounts
+        val desiredCols = prefs.gridColumns.coerceIn(4, 5)
+        (recycler.layoutManager as? GridLayoutManager)?.let { lm ->
+            if (lm.spanCount != desiredCols) {
+                lm.spanCount = desiredCols
+            }
+        }
         rebuildProfileChips()
         rebuildVisibleList()
     }
@@ -321,14 +327,16 @@ class AppDrawerSheet @JvmOverloads constructor(
             h * 0.36f,
             stiffness = SpringForce.STIFFNESS_HIGH,
             startVelocity = velocityY,
-            onEnd = {
-                visibility = GONE
-                translationY = 0f
-                alpha = 1f
-                bgView.alpha = 1f
-                contentCol.translationY = 0f
-                contentCol.alpha = 1f
-                onClosed?.invoke()
+            onEnd = { canceled ->
+                if (!canceled) {
+                    visibility = GONE
+                    translationY = 0f
+                    alpha = 1f
+                    bgView.alpha = 1f
+                    contentCol.translationY = 0f
+                    contentCol.alpha = 1f
+                    onClosed?.invoke()
+                }
             }
         )
     }

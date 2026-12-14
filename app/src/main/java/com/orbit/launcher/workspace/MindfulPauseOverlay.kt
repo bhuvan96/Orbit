@@ -104,7 +104,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setPadding(dp(16), dp(13), dp(16), dp(13))
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                 close()
             }
         }
@@ -224,7 +224,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
     private fun proceed(graceMinutes: Int) {
         val entry = pendingEntry ?: return
         val anchor = pendingAnchor
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
         close {
             onProceedLaunch?.invoke(entry, anchor, graceMinutes)
         }
@@ -245,11 +245,13 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             DynamicAnimation.ALPHA,
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
-            onEnd = {
-                visibility = GONE
-                alpha = 1f
-                onClosed?.invoke()
-                afterClose?.invoke()
+            onEnd = { canceled ->
+                if (!canceled) {
+                    visibility = GONE
+                    alpha = 1f
+                    onClosed?.invoke()
+                    afterClose?.invoke()
+                }
             }
         )
     }

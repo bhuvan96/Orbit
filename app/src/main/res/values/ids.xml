@@ -1,4 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="orbit_icon_tag" type="id" />
+    <item name="orbit_spring_alpha" type="id" />
+    <item name="orbit_spring_translation_x" type="id" />
+    <item name="orbit_spring_translation_y" type="id" />
+    <item name="orbit_spring_translation_z" type="id" />
+    <item name="orbit_spring_scale_x" type="id" />
+    <item name="orbit_spring_scale_y" type="id" />
+    <item name="orbit_spring_rotation" type="id" />
+    <item name="orbit_spring_rotation_x" type="id" />
+    <item name="orbit_spring_rotation_y" type="id" />
+    <item name="orbit_spring_x" type="id" />
+    <item name="orbit_spring_y" type="id" />
+    <item name="orbit_spring_z" type="id" />
+    <item name="orbit_spring_scroll_x" type="id" />
+    <item name="orbit_spring_scroll_y" type="id" />
+    <item name="orbit_spring_other" type="id" />
 </resources>

@@ -391,7 +391,7 @@ class WidgetStackView @JvmOverloads constructor(
         val count = config.widgetIds.size
         if (count <= 1) return
         val next = ((config.activeIndex + delta) % count + count) % count
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
         val nextId = config.widgetIds[next]
         config = config.copy(activeIndex = next)
         showWidget(nextId, animateDirection = delta, interactiveIncoming = interactiveIncoming)

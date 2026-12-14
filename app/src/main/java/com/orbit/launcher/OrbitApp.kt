@@ -9,13 +9,14 @@ import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.screenshot.ScreenshotWatcher
 import com.orbit.launcher.search.CommandPaletteEngine
 import com.orbit.launcher.search.ContactSearchProvider
-import com.orbit.launcher.search.NotificationSearchProvider
 import com.orbit.launcher.search.QuickCaptureStore
 import com.orbit.launcher.search.ShortcutSearchProvider
+import com.orbit.launcher.search.SystemCommands
 import com.orbit.launcher.smartspace.AudioOutputSource
 import com.orbit.launcher.smartspace.BluetoothBatterySource
 import com.orbit.launcher.smartspace.CalendarSource
 import com.orbit.launcher.smartspace.MediaSource
+import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceEngine
 import com.orbit.launcher.widgets.OrbitWidgetHost
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +27,11 @@ class AppGraph(app: Application) {
     val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val store = OrbitStore(app)
     val catalog = AppCatalog(app)
-    val iconPipeline = IconPipeline(app)
+    val iconPipeline = IconPipeline(app, catalog::activityInfoFor).also { pipeline ->
+        catalog.onPackagesChanged = { changedPackages ->
+            pipeline.invalidatePackages(changedPackages)
+        }
+    }
     val appLauncher = AppLauncher(app, store)
     val quickCapture = QuickCaptureStore(store)
 
@@ -34,14 +39,20 @@ class AppGraph(app: Application) {
     val mediaSource = MediaSource(app)
     val bluetoothSource = BluetoothBatterySource(app)
     val audioOutputSource = AudioOutputSource(app)
-    val smartspace = SmartspaceEngine(store, calendarSource, mediaSource, bluetoothSource, audioOutputSource)
+    val smartspace = SmartspaceEngine(
+        store = store,
+        calendarSource = calendarSource,
+        mediaSource = mediaSource,
+        bluetoothSource = bluetoothSource,
+        audioOutputSource = audioOutputSource,
+        context = app
+    )
     val screenshotWatcher = ScreenshotWatcher(app) { store.prefs.value }
 
     val commandPaletteEngine = CommandPaletteEngine(
         scope = processScope,
         asyncProviders = listOf(
             ShortcutSearchProvider(app, catalog),
-            NotificationSearchProvider(),
             ContactSearchProvider(app)
         ),
         appsProvider = { catalog.snapshot.value.apps },
@@ -49,7 +60,8 @@ class AppGraph(app: Application) {
         recentLaunchesProvider = { store.recentLaunches.value },
         hiddenAppsProvider = { store.prefs.value.hiddenApps },
         aliasesProvider = { store.prefs.value.appAliases },
-        notesProvider = { store.notes.value }
+        notesProvider = { store.notes.value },
+        notificationSnapshotProvider = { OrbitNotificationListener.snapshot.value }
     )
 
     val widgetManager: AppWidgetManager = AppWidgetManager.getInstance(app)
@@ -62,6 +74,7 @@ class OrbitApp : Application() {
             it.store.loadAsync()
             it.catalog.start()
             it.screenshotWatcher.start()
+            SystemCommands.ensureTorchObserver(this)
         }
     }
 }

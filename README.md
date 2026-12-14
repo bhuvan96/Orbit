@@ -16,3 +16,7 @@ A fast, battery-zero, offline-first Android launcher engineered specifically for
 ```bash
 JAVA_HOME=/opt/homebrew/opt/openjdk@17 ./gradlew testDebugUnitTest assembleDebug --no-daemon
 ```
+
+## Implementation Docs
+- [Phase 1: Critical Bug Fixes & 120Hz Performance Foundation](docs/PHASE_1_IMPLEMENTATION_PLAN.md)
+

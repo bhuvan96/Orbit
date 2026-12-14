@@ -30,7 +30,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppCatalog
@@ -86,6 +88,8 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     private var currentResults: List<SearchResult> = emptyList()
     private val expandedNotifGroups = HashSet<String>()
     private var lastRenderedQuery: String = ""
+    private var closing = false
+    private val stripTilePool = ArrayList<IconTileView>(4)
     var onBlurProgress: ((Float) -> Unit)? = null
     var onClosed: (() -> Unit)? = null
     var onOpenAudioOutput: (() -> Unit)? = null
@@ -328,6 +332,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     }
 
     fun open(initialQuery: String = "") {
+        closing = false
         expandedNotifGroups.clear()
         lastRenderedQuery = ""
         if (visibility != VISIBLE) {
@@ -397,15 +402,19 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         apps: List<SearchResult.AppResult>,
         pipeline: IconPipeline?
     ) {
-        recentRow.removeAllViews()
         if (apps.isEmpty()) {
             recentCard.visibility = GONE
+            recentRow.removeAllViews()
             return
         }
         recentHeader.text = title
         recentCard.visibility = VISIBLE
-        for (item in apps) {
-            val tile = IconTileView(context)
+        while (stripTilePool.size < apps.size) {
+            stripTilePool += IconTileView(context)
+        }
+        recentRow.removeAllViews()
+        apps.forEachIndexed { idx, item ->
+            val tile = stripTilePool[idx]
             if (pipeline != null) {
                 tile.bindApp(
                     entry = item.entry,
@@ -487,7 +496,8 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     }
 
     fun close() {
-        if (visibility != VISIBLE) return
+        if (visibility != VISIBLE || closing) return
+        closing = true
         engine?.cancel()
         expandedNotifGroups.clear()
         lastRenderedQuery = ""
@@ -506,6 +516,8 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
             onEnd = {
+                if (!closing) return@animate
+                closing = false
                 visibility = GONE
                 alpha = 1f
                 container.translationY = 0f
@@ -631,17 +643,21 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         }
     }
 
-    private inner class PaletteAdapter : RecyclerView.Adapter<PaletteVH>() {
-        private var items: List<SearchResult> = emptyList()
+    private object SearchResultDiffCallback : DiffUtil.ItemCallback<SearchResult>() {
+        override fun areItemsTheSame(oldItem: SearchResult, newItem: SearchResult): Boolean =
+            oldItem.id == newItem.id && oldItem::class == newItem::class
+
+        override fun areContentsTheSame(oldItem: SearchResult, newItem: SearchResult): Boolean =
+            oldItem == newItem
+    }
+
+    private inner class PaletteAdapter : ListAdapter<SearchResult, PaletteVH>(SearchResultDiffCallback) {
 
         fun submit(newItems: List<SearchResult>) {
-            items = newItems
-            notifyDataSetChanged()
+            submitList(newItems)
         }
 
-        fun indexOf(id: String): Int = items.indexOfFirst { it.id == id }
-
-        override fun getItemCount(): Int = items.size
+        fun indexOf(id: String): Int = currentList.indexOfFirst { it.id == id }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PaletteVH {
             val card = LinearLayout(parent.context).apply {
@@ -657,11 +673,17 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         }
 
         override fun onBindViewHolder(holder: PaletteVH, position: Int) {
-            holder.bind(items[position])
+            holder.bind(getItem(position))
         }
     }
 
     private inner class PaletteVH(val card: LinearLayout) : RecyclerView.ViewHolder(card) {
+        private val cardBg = GradientDrawable().apply {
+            cornerRadius = dp(20).toFloat()
+        }
+        private val pillBg = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+        }
         private val headerRow = LinearLayout(card.context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -693,6 +715,8 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         }
 
         init {
+            card.background = cardBg
+            pill.background = pillBg
             headerRow.addView(icon, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) })
             col.addView(title)
             col.addView(subtitle)
@@ -705,19 +729,15 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         }
 
         fun bind(item: SearchResult) {
-            card.background = GradientDrawable().apply {
-                cornerRadius = dp(20).toFloat()
-                setColor(palette.surfaceContainerHigh)
-            }
+            cardBg.setColor(palette.surfaceContainerHigh)
             title.setTextColor(palette.onSurface)
             subtitle.setTextColor(palette.onSurfaceVariant)
             subtitle.maxLines = 1
-            pill.background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                setColor(palette.primaryContainer)
-            }
+            pillBg.setColor(palette.primaryContainer)
             pill.setTextColor(palette.onPrimaryContainer)
-            expandedContainer.removeAllViews()
+            if (expandedContainer.childCount > 0) {
+                expandedContainer.removeAllViews()
+            }
             expandedContainer.visibility = GONE
             icon.clearColorFilter()
             icon.setTag(R.id.orbit_icon_tag, null)

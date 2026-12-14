@@ -1,21 +1,41 @@
 package com.orbit.launcher.core
 
 import android.view.View
+import androidx.annotation.IdRes
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
+import com.orbit.launcher.R
 
 /**
  * Reusable 120Hz Material 3 Expressive spring physics helpers.
- * Cancels any competing spring on the same property before starting a new one.
+ * Cancels any competing spring on the same property before starting a new one,
+ * using valid Android resource IDs for View tags.
  */
 object SpringPhysics {
 
-    private const val TAG_BASE = 0x4F524200
+    @IdRes
+    internal fun tagIdFor(property: DynamicAnimation.ViewProperty): Int = when (property) {
+        DynamicAnimation.ALPHA -> R.id.orbit_spring_alpha
+        DynamicAnimation.TRANSLATION_X -> R.id.orbit_spring_translation_x
+        DynamicAnimation.TRANSLATION_Y -> R.id.orbit_spring_translation_y
+        DynamicAnimation.TRANSLATION_Z -> R.id.orbit_spring_translation_z
+        DynamicAnimation.SCALE_X -> R.id.orbit_spring_scale_x
+        DynamicAnimation.SCALE_Y -> R.id.orbit_spring_scale_y
+        DynamicAnimation.ROTATION -> R.id.orbit_spring_rotation
+        DynamicAnimation.ROTATION_X -> R.id.orbit_spring_rotation_x
+        DynamicAnimation.ROTATION_Y -> R.id.orbit_spring_rotation_y
+        DynamicAnimation.X -> R.id.orbit_spring_x
+        DynamicAnimation.Y -> R.id.orbit_spring_y
+        DynamicAnimation.Z -> R.id.orbit_spring_z
+        DynamicAnimation.SCROLL_X -> R.id.orbit_spring_scroll_x
+        DynamicAnimation.SCROLL_Y -> R.id.orbit_spring_scroll_y
+        else -> R.id.orbit_spring_other
+    }
 
     fun cancel(view: View, property: DynamicAnimation.ViewProperty) {
-        val tagKey = TAG_BASE + property.hashCode() and 0x7FFFFFFF
+        val tagKey = tagIdFor(property)
         (view.getTag(tagKey) as? SpringAnimation)?.cancel()
     }
 
@@ -29,7 +49,7 @@ object SpringPhysics {
         onUpdate: ((Float) -> Unit)? = null,
         onEnd: ((Boolean) -> Unit)? = null
     ): SpringAnimation {
-        val tagKey = TAG_BASE + property.hashCode() and 0x7FFFFFFF
+        val tagKey = tagIdFor(property)
         (view.getTag(tagKey) as? SpringAnimation)?.cancel()
 
         val anim = SpringAnimation(view, property, target).apply {
@@ -113,7 +133,9 @@ object SpringPhysics {
                 this.stiffness = stiffness
             }
             if (onEnd != null) {
-                addEndListener { _, _, _, _ -> onEnd() }
+                addEndListener { _, canceled, _, _ ->
+                    if (!canceled) onEnd()
+                }
             }
             start()
         }

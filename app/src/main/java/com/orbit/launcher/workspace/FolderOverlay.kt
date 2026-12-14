@@ -267,10 +267,12 @@ class FolderOverlay @JvmOverloads constructor(
             DynamicAnimation.ALPHA,
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
-            onEnd = {
-                visibility = GONE
-                alpha = 1f
-                onClosed?.invoke()
+            onEnd = { canceled ->
+                if (!canceled) {
+                    visibility = GONE
+                    alpha = 1f
+                    onClosed?.invoke()
+                }
             }
         )
     }

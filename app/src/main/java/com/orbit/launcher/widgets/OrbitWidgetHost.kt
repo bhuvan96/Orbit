@@ -17,6 +17,7 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.RemoteViews
+import com.orbit.launcher.core.OrbitUi
 import kotlin.math.abs
 
 class OrbitWidgetHost(context: Context, hostId: Int = HOST_ID) : AppWidgetHost(context, hostId) {
@@ -57,7 +58,7 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
         longPressScheduled = false
         if (scheduled && isAttachedToWindow && hasWindowFocus() && onWidgetLongPress != null) {
             longPressFired = true
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            OrbitUi.haptic(this, HapticFeedbackConstants.LONG_PRESS)
             onWidgetLongPress?.invoke()
         }
     }

@@ -9,9 +9,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,28 +22,86 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private val Context.orbitDataStore: DataStore<Preferences> by preferencesDataStore(name = "orbit_store")
 
 /**
- * Single DataStore-backed persistence layer for Orbit.
- * Keeps hot state in memory StateFlows so UI reads are allocation-free and synchronous.
+ * Storage abstraction backing [OrbitStore].
+ * Production uses Jetpack DataStore; unit tests can supply a deterministic in-memory backend.
  */
-class OrbitStore(private val context: Context) {
+interface OrbitStorageBackend {
+    suspend fun readAll(): Map<String, String>
+    suspend fun write(entries: Map<String, String>)
+}
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private class DataStoreOrbitBackend(private val context: Context) : OrbitStorageBackend {
+    override suspend fun readAll(): Map<String, String> {
+        val snapshot = context.orbitDataStore.data.first()
+        val result = HashMap<String, String>(8)
+        for (name in OrbitStore.ALL_KEY_NAMES) {
+            val value = snapshot[stringPreferencesKey(name)]
+            if (value != null) result[name] = value
+        }
+        return result
+    }
+
+    override suspend fun write(entries: Map<String, String>) {
+        if (entries.isEmpty()) return
+        context.orbitDataStore.edit { mutable ->
+            for ((k, v) in entries) {
+                mutable[stringPreferencesKey(k)] = v
+            }
+        }
+    }
+}
+
+/**
+ * Single serialized persistence layer for Orbit.
+ *
+ * Concurrency guarantees:
+ * 1. Cold-start hydration gate: mutations issued before [loadAsync] finishes are queued behind
+ *    initial disk hydration so they never overwrite persisted user state with empty defaults or
+ *    get clobbered by a late load.
+ * 2. Strict FIFO write serialization: all disk writes run through a single sequential writer
+ *    channel, eliminating out-of-order DataStore commits during rapid drag/edit/undo actions.
+ * 3. Zero-latency reads: hot state lives in memory [StateFlow]s updated atomically under a lock.
+ */
+class OrbitStore internal constructor(
+    private val backend: OrbitStorageBackend,
+    private val defaultLayoutProvider: () -> OrbitLayout,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+) {
+
+    constructor(context: Context) : this(
+        backend = DataStoreOrbitBackend(context.applicationContext),
+        defaultLayoutProvider = { DefaultLayoutFactory.create(context.applicationContext) }
+    )
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    private object Keys {
-        val PREFS = stringPreferencesKey("orbit_prefs_v1")
-        val LAYOUT = stringPreferencesKey("orbit_layout_v1")
-        val COUNTS = stringPreferencesKey("orbit_launch_counts_v1")
-        val RECENTS = stringPreferencesKey("orbit_recent_launches_v1")
-        val NOTES = stringPreferencesKey("orbit_quick_notes_v1")
+    internal companion object Keys {
+        const val KEY_PREFS = "orbit_prefs_v1"
+        const val KEY_LAYOUT = "orbit_layout_v1"
+        const val KEY_COUNTS = "orbit_launch_counts_v1"
+        const val KEY_RECENTS = "orbit_recent_launches_v1"
+        const val KEY_NOTES = "orbit_quick_notes_v1"
+
+        val ALL_KEY_NAMES = listOf(KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES)
     }
+
+    private sealed interface WriteCommand {
+        data class PersistEntries(val entries: Map<String, String>) : WriteCommand
+        data class DeferredMutation(val action: () -> Map<String, String>) : WriteCommand
+    }
+
+    private val stateLock = Any()
+    private val loadStarted = AtomicBoolean(false)
+    private val hydrated = CompletableDeferred<Unit>()
+    private val writeQueue = Channel<WriteCommand>(Channel.UNLIMITED)
 
     private val _prefs = MutableStateFlow(OrbitPrefs())
     val prefs: StateFlow<OrbitPrefs> = _prefs.asStateFlow()
@@ -59,78 +119,110 @@ class OrbitStore(private val context: Context) {
     val notes: StateFlow<List<QuickNote>> = _notes.asStateFlow()
 
     @Volatile
-    private var loaded = false
+    private var isHydrated: Boolean = false
 
-    fun loadAsync() {
-        if (loaded) return
+    init {
         scope.launch {
-            val snapshot = context.orbitDataStore.data.first()
-            val decodedPrefs = snapshot[Keys.PREFS]?.let {
-                runCatching { json.decodeFromString<OrbitPrefs>(it) }.getOrNull()
-            } ?: OrbitPrefs()
-
-            val decodedLayout = snapshot[Keys.LAYOUT]?.let {
-                runCatching { json.decodeFromString<OrbitLayout>(it) }.getOrNull()
-            } ?: DefaultLayoutFactory.create(context).also { initial ->
-                context.orbitDataStore.edit { it[Keys.LAYOUT] = json.encodeToString(initial) }
+            hydrated.await()
+            for (cmd in writeQueue) {
+                val entries = when (cmd) {
+                    is WriteCommand.PersistEntries -> cmd.entries
+                    is WriteCommand.DeferredMutation -> synchronized(stateLock) { cmd.action() }
+                }
+                if (entries.isNotEmpty()) {
+                    runCatching { backend.write(entries) }
+                }
             }
-
-            val decodedCounts = snapshot[Keys.COUNTS]?.let {
-                runCatching { json.decodeFromString<Map<String, Int>>(it) }.getOrNull()
-            } ?: emptyMap()
-
-            val decodedRecents = snapshot[Keys.RECENTS]?.let {
-                runCatching { json.decodeFromString<List<String>>(it) }.getOrNull()
-            } ?: emptyList()
-
-            val decodedNotes = snapshot[Keys.NOTES]?.let {
-                runCatching { json.decodeFromString<List<QuickNote>>(it) }.getOrNull()
-            } ?: emptyList()
-
-            _prefs.value = decodedPrefs
-            _layout.value = decodedLayout
-            _launchCounts.value = decodedCounts
-            _recentLaunches.value = decodedRecents
-            _notes.value = decodedNotes
-            loaded = true
         }
     }
 
-    fun updatePrefs(transform: (OrbitPrefs) -> OrbitPrefs) {
-        val updated = transform(_prefs.value)
-        _prefs.value = updated
+    fun loadAsync() {
+        if (!loadStarted.compareAndSet(false, true)) return
         scope.launch {
-            context.orbitDataStore.edit { it[Keys.PREFS] = json.encodeToString(updated) }
+            try {
+                val snapshot = runCatching { backend.readAll() }.getOrDefault(emptyMap())
+                val decodedPrefs = snapshot[KEY_PREFS]?.let {
+                    runCatching { json.decodeFromString<OrbitPrefs>(it) }.getOrNull()
+                } ?: OrbitPrefs()
+
+                val existingLayout = snapshot[KEY_LAYOUT]?.let {
+                    runCatching { json.decodeFromString<OrbitLayout>(it) }.getOrNull()
+                }
+                val decodedLayout = existingLayout ?: defaultLayoutProvider().also { initial ->
+                    runCatching {
+                        backend.write(mapOf(KEY_LAYOUT to json.encodeToString(initial)))
+                    }
+                }
+
+                val decodedCounts = snapshot[KEY_COUNTS]?.let {
+                    runCatching { json.decodeFromString<Map<String, Int>>(it) }.getOrNull()
+                } ?: emptyMap()
+
+                val decodedRecents = snapshot[KEY_RECENTS]?.let {
+                    runCatching { json.decodeFromString<List<String>>(it) }.getOrNull()
+                } ?: emptyList()
+
+                val decodedNotes = snapshot[KEY_NOTES]?.let {
+                    runCatching { json.decodeFromString<List<QuickNote>>(it) }.getOrNull()
+                } ?: emptyList()
+
+                synchronized(stateLock) {
+                    _prefs.value = decodedPrefs
+                    OrbitUi.hapticsEnabled = decodedPrefs.hapticsEnabled
+                    _layout.value = decodedLayout
+                    _launchCounts.value = decodedCounts
+                    _recentLaunches.value = decodedRecents
+                    _notes.value = decodedNotes
+                    isHydrated = true
+                }
+            } finally {
+                hydrated.complete(Unit)
+            }
+        }
+    }
+
+    /** Suspends until initial disk hydration has finished (useful for tests & startup barriers). */
+    suspend fun awaitLoaded() {
+        loadAsync()
+        hydrated.await()
+    }
+
+    fun updatePrefs(transform: (OrbitPrefs) -> OrbitPrefs) {
+        mutateAndPersist {
+            val updated = transform(_prefs.value)
+            _prefs.value = updated
+            OrbitUi.hapticsEnabled = updated.hapticsEnabled
+            mapOf(KEY_PREFS to json.encodeToString(updated))
         }
     }
 
     fun updateLayout(transform: (OrbitLayout) -> OrbitLayout) {
-        val updated = transform(_layout.value)
-        _layout.value = updated
-        scope.launch {
-            context.orbitDataStore.edit { it[Keys.LAYOUT] = json.encodeToString(updated) }
+        mutateAndPersist {
+            val updated = transform(_layout.value)
+            _layout.value = updated
+            mapOf(KEY_LAYOUT to json.encodeToString(updated))
         }
     }
 
     fun recordLaunch(key: AppKey) {
         val id = key.storageKey
-        val nextCounts = _launchCounts.value.toMutableMap()
-        nextCounts[id] = (nextCounts[id] ?: 0) + 1
-        _launchCounts.value = nextCounts
+        mutateAndPersist {
+            val nextCounts = _launchCounts.value.toMutableMap()
+            nextCounts[id] = (nextCounts[id] ?: 0) + 1
+            _launchCounts.value = nextCounts
 
-        val nextRecents = buildList(20) {
-            add(id)
-            for (existing in _recentLaunches.value) {
-                if (existing != id && size < 20) add(existing)
+            val nextRecents = buildList(20) {
+                add(id)
+                for (existing in _recentLaunches.value) {
+                    if (existing != id && size < 20) add(existing)
+                }
             }
-        }
-        _recentLaunches.value = nextRecents
+            _recentLaunches.value = nextRecents
 
-        scope.launch {
-            context.orbitDataStore.edit {
-                it[Keys.COUNTS] = json.encodeToString(nextCounts)
-                it[Keys.RECENTS] = json.encodeToString(nextRecents)
-            }
+            mapOf(
+                KEY_COUNTS to json.encodeToString(nextCounts),
+                KEY_RECENTS to json.encodeToString(nextRecents)
+            )
         }
     }
 
@@ -144,49 +236,71 @@ class OrbitStore(private val context: Context) {
             done = false,
             createdAtMs = System.currentTimeMillis()
         )
-        val updated = listOf(note) + _notes.value
-        _notes.value = updated
-        persistNotes(updated)
+        mutateAndPersist {
+            val updated = listOf(note) + _notes.value
+            _notes.value = updated
+            mapOf(KEY_NOTES to json.encodeToString(updated))
+        }
     }
 
     fun toggleNoteDone(id: String) {
-        val updated = _notes.value.map {
-            if (it.id == id) it.copy(done = !it.done) else it
+        mutateAndPersist {
+            val updated = _notes.value.map {
+                if (it.id == id) it.copy(done = !it.done) else it
+            }
+            _notes.value = updated
+            mapOf(KEY_NOTES to json.encodeToString(updated))
         }
-        _notes.value = updated
-        persistNotes(updated)
     }
 
     fun deleteNote(id: String) {
-        val updated = _notes.value.filterNot { it.id == id }
-        _notes.value = updated
-        persistNotes(updated)
-    }
-
-    fun exportBackupJson(): String {
-        return OrbitBackupManager.encodeBackup(
-            prefs = _prefs.value,
-            layout = _layout.value,
-            notes = _notes.value
-        )
-    }
-
-    fun restoreFromBackup(payload: OrbitBackupPayload) {
-        _prefs.value = payload.prefs
-        _layout.value = payload.layout
-        _notes.value = payload.notes
-        scope.launch {
-            context.orbitDataStore.edit {
-                it[Keys.PREFS] = json.encodeToString(payload.prefs)
-                it[Keys.LAYOUT] = json.encodeToString(payload.layout)
-                it[Keys.NOTES] = json.encodeToString(payload.notes)
-            }
+        mutateAndPersist {
+            val updated = _notes.value.filterNot { it.id == id }
+            _notes.value = updated
+            mapOf(KEY_NOTES to json.encodeToString(updated))
         }
     }
 
-    private fun persistNotes(list: List<QuickNote>) {
-        scope.launch {
-            context.orbitDataStore.edit { it[Keys.NOTES] = json.encodeToString(list) }
+    fun exportBackupJson(): String {
+        return synchronized(stateLock) {
+            OrbitBackupManager.encodeBackup(
+                prefs = _prefs.value,
+                layout = _layout.value,
+                notes = _notes.value
+            )
+        }
+    }
+
+    fun restoreFromBackup(payload: OrbitBackupPayload) {
+        mutateAndPersist {
+            _prefs.value = payload.prefs
+            OrbitUi.hapticsEnabled = payload.prefs.hapticsEnabled
+            _layout.value = payload.layout
+            _notes.value = payload.notes
+            mapOf(
+                KEY_PREFS to json.encodeToString(payload.prefs),
+                KEY_LAYOUT to json.encodeToString(payload.layout),
+                KEY_NOTES to json.encodeToString(payload.notes)
+            )
+        }
+    }
+
+    private fun mutateAndPersist(action: () -> Map<String, String>) {
+        // Ensure hydration has been triggered so queued mutations never deadlock.
+        if (!loadStarted.get()) {
+            loadAsync()
+        }
+        val immediateEntries: Map<String, String>? = synchronized(stateLock) {
+            if (isHydrated) {
+                action()
+            } else {
+                null
+            }
+        }
+        if (immediateEntries != null) {
+            writeQueue.trySend(WriteCommand.PersistEntries(immediateEntries))
+        } else {
+            writeQueue.trySend(WriteCommand.DeferredMutation(action))
         }
     }
 }

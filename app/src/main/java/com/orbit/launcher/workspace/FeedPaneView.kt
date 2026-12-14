@@ -291,7 +291,7 @@ class FeedPaneView @JvmOverloads constructor(
                 )
                 setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     updateFocusMode(mode)
                     onSelectFocusMode?.invoke(mode)
                 }
@@ -470,7 +470,7 @@ class FeedPaneView @JvmOverloads constructor(
                 }
             }
             row.setOnLongClickListener {
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                OrbitUi.haptic(this, HapticFeedbackConstants.LONG_PRESS)
                 if (!notesSelectionMode) {
                     notesSelectionMode = true
                     selectedNoteIds.clear()
@@ -716,7 +716,7 @@ class FeedPaneView @JvmOverloads constructor(
         mediaPlayBtn.apply {
             setPadding(dp(9), dp(9), dp(9), dp(9))
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
                 it.scaleX = 0.90f
                 it.scaleY = 0.90f
                 SpringPhysics.releaseBounce(it)
@@ -727,7 +727,7 @@ class FeedPaneView @JvmOverloads constructor(
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_next))
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
                 onMediaNext?.invoke()
             }
         }

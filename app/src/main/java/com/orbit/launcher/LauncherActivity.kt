@@ -30,6 +30,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.orbit.launcher.apps.AppEntry
@@ -121,6 +122,8 @@ class LauncherActivity : AppCompatActivity() {
     private var feedPageEnabled: Boolean = true
     private var currentPagerPageIds: List<String> = emptyList()
     private var currentHomePageCount: Int = 1
+    private val pagerAdapter = OrbitPagerAdapter()
+    private var unregisterWallpaperColors: (() -> Unit)? = null
 
     private var lastTopInset: Int = 0
     private var lastBottomInset: Int = 0
@@ -184,6 +187,7 @@ class LauncherActivity : AppCompatActivity() {
         pager = ViewPager2(this).apply {
             offscreenPageLimit = 2
             overScrollMode = View.OVER_SCROLL_NEVER
+            adapter = pagerAdapter
         }
         feedPane = FeedPaneView(this)
         pageIndicatorView = PageIndicatorView(this)
@@ -407,6 +411,9 @@ class LauncherActivity : AppCompatActivity() {
             jumpToHome = true
         )
         observeState()
+        unregisterWallpaperColors = OrbitTheme.addWallpaperColorsListener(this) {
+            applyPaletteToAll()
+        }
         setupBackNavigation()
         ViewCompat.requestApplyInsets(rootFrame)
     }
@@ -469,6 +476,8 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        unregisterWallpaperColors?.invoke()
+        unregisterWallpaperColors = null
         if (::dragController.isInitialized) dragController.destroy()
         super.onDestroy()
     }
@@ -489,6 +498,7 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        OrbitTheme.invalidateCache()
         applyPaletteToAll()
     }
 
@@ -1049,7 +1059,7 @@ class LauncherActivity : AppCompatActivity() {
             }
         }
         view.onHomeEmptyLongPress = {
-            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            OrbitUi.haptic(view, HapticFeedbackConstants.LONG_PRESS)
             setHomeEditMode(page.id, true)
         }
 
@@ -1127,9 +1137,71 @@ class LauncherActivity : AppCompatActivity() {
         return view
     }
 
+    private data class PagerSlot(val id: String, val view: View)
+
+    private class OrbitPagerAdapter : RecyclerView.Adapter<OrbitPagerAdapter.PageVH>() {
+
+        class PageVH(val container: FrameLayout) : RecyclerView.ViewHolder(container)
+
+        private var slots: List<PagerSlot> = emptyList()
+
+        init {
+            setHasStableIds(true)
+        }
+
+        fun submitPages(nextSlots: List<PagerSlot>) {
+            val oldSlots = slots
+            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldSlots.size
+                override fun getNewListSize(): Int = nextSlots.size
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldSlots[oldItemPosition].id == nextSlots[newItemPosition].id
+
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldSlots[oldItemPosition].view === nextSlots[newItemPosition].view
+            })
+            slots = nextSlots
+            diff.dispatchUpdatesTo(this)
+        }
+
+        override fun getItemCount(): Int = slots.size
+
+        override fun getItemId(position: Int): Long = slots[position].id.hashCode().toLong()
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
+            val container = FrameLayout(parent.context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            return PageVH(container)
+        }
+
+        override fun onBindViewHolder(holder: PageVH, position: Int) {
+            val pageView = slots[position].view
+            if (pageView.parent !== holder.container) {
+                (pageView.parent as? ViewGroup)?.removeView(pageView)
+                holder.container.removeAllViews()
+                holder.container.addView(
+                    pageView,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+        }
+
+        override fun onViewRecycled(holder: PageVH) {
+            holder.container.removeAllViews()
+            super.onViewRecycled(holder)
+        }
+    }
+
     private fun setupPager(showFeed: Boolean, pages: List<HomePage>, jumpToHome: Boolean = false) {
         val pageIds = pages.map { it.id }
-        if (showFeed == feedPageEnabled && pageIds == currentPagerPageIds && pager.adapter != null) {
+        if (showFeed == feedPageEnabled && pageIds == currentPagerPageIds && pagerAdapter.itemCount > 0) {
             return
         }
 
@@ -1143,21 +1215,11 @@ class LauncherActivity : AppCompatActivity() {
         val activeSet = pageIds.toSet()
         homePageViews.keys.retainAll(activeSet)
 
-        val pagerViews = ArrayList<View>(pages.size + 1)
-        if (showFeed) pagerViews += feedPane
-        pages.forEachIndexed { idx, p -> pagerViews += obtainHomePageView(p, idx) }
+        val nextSlots = ArrayList<PagerSlot>(pages.size + 1)
+        if (showFeed) nextSlots += PagerSlot("__feed__", feedPane)
+        pages.forEachIndexed { idx, p -> nextSlots += PagerSlot(p.id, obtainHomePageView(p, idx)) }
 
-        pager.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-            override fun getItemCount(): Int = pagerViews.size
-            override fun getItemViewType(position: Int): Int = position
-            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-                val page = pagerViews[viewType]
-                (page.parent as? ViewGroup)?.removeView(page)
-                page.layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
-                return object : RecyclerView.ViewHolder(page) {}
-            }
-            override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) = Unit
-        }
+        pagerAdapter.submitPages(nextSlots)
 
         val homeStart = if (showFeed) 1 else 0
         val targetPos = if (jumpToHome) {
@@ -1166,7 +1228,9 @@ class LauncherActivity : AppCompatActivity() {
             val prevHomeIdx = (prevItem - if (wasFeedEnabled) 1 else 0).coerceIn(0, pages.lastIndex)
             homeStart + prevHomeIdx
         }
-        pager.setCurrentItem(targetPos, false)
+        if (pager.currentItem != targetPos) {
+            pager.setCurrentItem(targetPos, false)
+        }
         pageIndicatorView.setState(pages.size, (targetPos - homeStart).coerceAtLeast(0))
         applyHomeInsetsToAll()
         feedPane.applySystemInsets(lastTopInset, lastBottomInset)
@@ -1694,7 +1758,7 @@ class LauncherActivity : AppCompatActivity() {
                 isFocusable = true
                 setPadding(dp(6), dp(9), dp(6), dp(9))
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
                     onClick()
                 }
             }

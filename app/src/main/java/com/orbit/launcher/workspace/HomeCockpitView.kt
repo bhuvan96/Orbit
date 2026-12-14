@@ -773,7 +773,7 @@ class HomeCockpitView @JvmOverloads constructor(
             placementDragStartRawY = startDragRawY
             placementStartCol = safeCol
             placementStartRow = safeRow
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
         } else {
             placementDraggingBox = false
         }
@@ -805,7 +805,7 @@ class HomeCockpitView @JvmOverloads constructor(
         val returnToEdit = placementReturnToEditMode
         clearPlacementOverlayState()
         if (returnToEdit) setEditMode(true)
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
         onCommitWidgetPlacement?.invoke(pending, wasNew)
     }
 
@@ -956,7 +956,7 @@ class HomeCockpitView @JvmOverloads constructor(
                         .occupiedSlots(currentCols, currentRows)
                     if (occ.none { it in placementOtherBlocked }) {
                         placementWidget = w.copy(col = newCol, row = newRow, colSpan = newColSpan, rowSpan = newRowSpan)
-                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
                         updatePlacementBoxLayout()
                     }
                 }
@@ -992,7 +992,7 @@ class HomeCockpitView @JvmOverloads constructor(
                         .occupiedSlots(currentCols, currentRows)
                     if (occ.none { it in placementOtherBlocked }) {
                         placementWidget = w.copy(col = targetCol, row = targetRow)
-                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
                         updatePlacementBoxLayout()
                     }
                 }
@@ -1006,9 +1006,28 @@ class HomeCockpitView @JvmOverloads constructor(
         return true
     }
 
+    private val tilePool = HashMap<String, IconTileView>(24)
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (h > 0 && h != oldh) {
+            post {
+                val page = lastRenderedPage
+                val layout = lastRenderedLayout
+                val catalog = lastRenderedCatalog
+                val pipeline = lastRenderedPipeline
+                val prefs = lastRenderedPrefs
+                if (page != null && layout != null && catalog != null && pipeline != null && prefs != null) {
+                    lastGridSignature = null
+                    renderPage(page, layout, catalog, pipeline, prefs, renderedBadges)
+                }
+            }
+        }
+    }
+
     private fun computeSharedCellHeightPx(totalRows: Int): Int {
-        val screenH = resources.displayMetrics.heightPixels
-        val baseAvailH = (screenH - lastTopInset - effectiveBottomReservePx() - dp(16)).coerceAtLeast(dp(360))
+        val containerH = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val baseAvailH = (containerH - lastTopInset - effectiveBottomReservePx() - dp(16)).coerceAtLeast(dp(360))
         val smartspaceReserve = if (isPrimaryPage) {
             (smartspaceView.height.takeIf { it > 0 } ?: dp(92)) + dp(8)
         } else {
@@ -1145,11 +1164,12 @@ class HomeCockpitView @JvmOverloads constructor(
             )
         }
 
-        // Bind app and folder tiles onto unblocked slots
+        // Bind app and folder tiles onto unblocked slots, reusing pooled IconTileViews by stable item.id
         val itemsOut = ArrayList<WorkspaceItem>(slotEntries.size)
         val slotsOut = ArrayList<Int>(slotEntries.size)
         val tilesOut = ArrayList<IconTileView>(slotEntries.size)
         val slotLookupMap = HashMap<Int, Int>(slotEntries.size)
+        val activeTileIds = HashSet<String>(slotEntries.size * 2)
 
         for ((renderedIdx, triple) in slotEntries.withIndex()) {
             val (slotIdx, item, resolvedApp) = triple
@@ -1157,7 +1177,11 @@ class HomeCockpitView @JvmOverloads constructor(
             val col = slotIdx % cols
             if (row !in 0 until rows || col !in 0 until cols) continue
 
-            val tile = IconTileView(context)
+            activeTileIds += item.id
+            val tile = tilePool.getOrPut(item.id) { IconTileView(context) }
+            tile.cancelPendingLongPress()
+            tile.translationX = 0f
+            tile.translationY = 0f
             tile.enableLongPressDrag = true
             tile.onLongPressArmed = {
                 if (!editMode && !isInWidgetPlacementMode() && touchMode == TouchMode.IDLE && renderedIdx in renderedTiles.indices) {
@@ -1208,15 +1232,18 @@ class HomeCockpitView @JvmOverloads constructor(
                         tile.onSwipeUp = { onFolderClick?.invoke(item, tile) }
                     } else {
                         tile.onClick = { onFolderClick?.invoke(item, tile) }
+                        tile.onSwipeUp = null
                     }
+                    tile.onSwipeDown = null
                     tile.onLongPress = { onFolderLongPress?.invoke(item, tile) }
                 }
             }
 
-            if (editMode) {
-                tile.setEditMode(true, palette) {
-                    onRemoveItem?.invoke(item)
-                }
+            tile.setEditMode(editMode, palette) {
+                onRemoveItem?.invoke(item)
+            }
+            if (!editMode) {
+                tile.updateBadgeCount(badgeCountFor(item, badges), palette)
             }
             tile.alpha = expectedTileAlpha(item, resolvedApp)
 
@@ -1226,6 +1253,7 @@ class HomeCockpitView @JvmOverloads constructor(
             tilesOut += tile
             slotLookupMap[slotIdx] = renderedIdx
         }
+        tilePool.keys.retainAll(activeTileIds)
 
         renderedItems = itemsOut
         renderedSlots = slotsOut
@@ -1566,7 +1594,7 @@ class HomeCockpitView @JvmOverloads constructor(
                 MotionEvent.ACTION_MOVE -> {
                     if (!swipeDownTriggered && event.y - interceptDownY >= dp(28)) {
                         swipeDownTriggered = true
-                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
                         onSwipeDown?.invoke()
                     }
                 }
@@ -1702,7 +1730,7 @@ class HomeCockpitView @JvmOverloads constructor(
                 if (extHoveredMerge) disarmExternalMerge()
 
                 if (nearestCell != extHoveredCell || extDropTarget?.isMerge != false) {
-                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
                 }
                 extHoveredCell = nearestCell
                 showDropHighlight(cellRect)
@@ -1788,7 +1816,7 @@ class HomeCockpitView @JvmOverloads constructor(
             capacity = currentCapacity,
             blockedSlots = currentBlockedSlots
         )
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
         animateTilesToTargetCells(shiftedTargets, extMergeSourceId, cells)
     }
 
@@ -1884,7 +1912,7 @@ class HomeCockpitView @JvmOverloads constructor(
         resetTilePreviewPositions()
         targetTile.setMergeHighlight(true, palette)
         onMergePreviewChanged?.invoke(true)
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        OrbitUi.haptic(this, HapticFeedbackConstants.LONG_PRESS)
         editModeLabel.text = "Release to group into folder"
         extDropTarget = ExternalDropTarget(
             slotIndex = candCell,

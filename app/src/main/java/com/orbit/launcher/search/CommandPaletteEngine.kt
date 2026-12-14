@@ -2,10 +2,15 @@ package com.orbit.launcher.search
 
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.core.QuickNote
+import com.orbit.launcher.smartspace.NotificationSnapshot
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,8 +95,8 @@ object AppSearchRanker {
 
 /**
  * Two-tier Raycast-style search orchestrator:
- * 1) Synchronous 0ms tier (ExpressionEngine, QuickCapture, SystemCommands, AppSearchRanker, Notes)
- * 2) Cancellable background IO tier (Shortcuts, Notifications, Contacts) with generation guard.
+ * 1) Synchronous 0ms tier (ExpressionEngine, QuickCapture, SystemCommands, AppSearchRanker, Notifications, Notes)
+ * 2) Debounced parallel cancellable background IO tier (Shortcuts, Contacts) with generation guard.
  */
 class CommandPaletteEngine(
     private val scope: CoroutineScope,
@@ -103,7 +108,9 @@ class CommandPaletteEngine(
     private val aliasesProvider: () -> Map<String, String> = { emptyMap() },
     private val notesProvider: () -> List<QuickNote> = { emptyList() },
     private val backgroundDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val notificationSnapshotProvider: (() -> NotificationSnapshot)? = null,
+    private val asyncDebounceMs: Long = 70L
 ) {
     private var asyncJob: Job? = null
     private var generation = 0
@@ -128,11 +135,16 @@ class CommandPaletteEngine(
             .mapTo(HashSet()) { it.entry.key.packageName }
 
         asyncJob = scope.launch(backgroundDispatcher) {
-            val asyncItems = ArrayList<SearchResult>()
-            for (provider in asyncProviders) {
-                ensureActive()
-                val items = runCatching { provider.search(trimmed, matchedAppPackages) }.getOrDefault(emptyList())
-                asyncItems += items
+            if (asyncDebounceMs > 0L) {
+                delay(asyncDebounceMs)
+            }
+            ensureActive()
+            val asyncItems = coroutineScope {
+                asyncProviders.map { provider ->
+                    async {
+                        runCatching { provider.search(trimmed, matchedAppPackages) }.getOrDefault(emptyList())
+                    }
+                }.awaitAll().flatten()
             }
             ensureActive()
             if (asyncItems.isEmpty()) return@launch
@@ -242,13 +254,28 @@ class CommandPaletteEngine(
         out += SystemCommands.match(query)
 
         // Apps
-        out += AppSearchRanker.rank(
+        val appResults = AppSearchRanker.rank(
             apps = appsProvider(),
             query = query,
             launchCounts = launchCountsProvider(),
             hiddenApps = hiddenAppsProvider(),
             aliases = aliasesProvider()
         )
+        out += appResults
+
+        // In-memory active notifications (0ms sync tier)
+        if (notificationSnapshotProvider != null && query.length >= 2) {
+            val snap = notificationSnapshotProvider.invoke()
+            if (snap.notifications.isNotEmpty()) {
+                val matchedPkgs = appResults.mapTo(HashSet(appResults.size)) { it.entry.key.packageName }
+                out += NotificationGrouper.group(
+                    notifications = snap.notifications,
+                    query = query,
+                    packageSummaries = snap.packageSystemSummaries,
+                    matchedAppPackages = matchedPkgs
+                )
+            }
+        }
 
         // Saved quick notes
         val qLower = query.lowercase()

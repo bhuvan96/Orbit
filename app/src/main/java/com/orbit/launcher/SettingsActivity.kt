@@ -27,6 +27,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
@@ -40,6 +41,10 @@ import com.orbit.launcher.core.SwipeDownAction
 import com.orbit.launcher.screenshot.ScreenshotHelper
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.workspace.AppPickerSheet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
 /**
@@ -83,15 +88,20 @@ class SettingsActivity : AppCompatActivity() {
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        runCatching {
-            val payload = graph.store.exportBackupJson()
-            contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(payload.toByteArray(Charsets.UTF_8))
-            } ?: error("Cannot write output stream")
-        }.onSuccess {
-            Toast.makeText(this, "Orbit backup exported", Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            Toast.makeText(this, "Export failed", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = graph.store.exportBackupJson()
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                    } ?: error("Cannot write output stream")
+                }
+            }
+            if (result.isSuccess) {
+                Toast.makeText(this@SettingsActivity, "Orbit backup exported", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@SettingsActivity, "Export failed", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -99,17 +109,37 @@ class SettingsActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        val raw = runCatching {
-            contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-        }.getOrNull()
-        val parsed = raw?.let { OrbitBackupManager.decodeBackup(it) }
-        if (parsed == null) {
-            Toast.makeText(this, "Invalid Orbit backup file", Toast.LENGTH_SHORT).show()
-            return@registerForActivityResult
+        lifecycleScope.launch {
+            val parsed = withContext(Dispatchers.IO) {
+                val raw = readBoundedUtf8(uri, OrbitBackupManager.MAX_BACKUP_BYTES) ?: return@withContext null
+                OrbitBackupManager.decodeBackup(raw)
+            }
+            if (parsed == null) {
+                Toast.makeText(this@SettingsActivity, "Invalid or oversized Orbit backup file", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            graph.store.restoreFromBackup(parsed)
+            Toast.makeText(this@SettingsActivity, "Orbit backup restored", Toast.LENGTH_SHORT).show()
+            rebuildUi()
         }
-        graph.store.restoreFromBackup(parsed)
-        Toast.makeText(this, "Orbit backup restored", Toast.LENGTH_SHORT).show()
-        rebuildUi()
+    }
+
+    private fun readBoundedUtf8(uri: Uri, maxBytes: Int): String? {
+        return runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) return@runCatching null
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
+        }.getOrNull()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -674,11 +704,12 @@ class SettingsActivity : AppCompatActivity() {
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setTextColor(palette.onSurface)
         })
-        col.addView(TextView(this).apply {
+        val descView = TextView(this).apply {
             text = FocusModeFilter.description(active)
             textSize = 12.5f
             setTextColor(palette.onSurfaceVariant)
-        })
+        }
+        col.addView(descView)
         labelRow.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(labelRow)
 
@@ -688,30 +719,43 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(0, dp(10), 0, 0)
         }
         val modes = FocusMode.values()
+        var currentActive = active
+        val chips = ArrayList<Pair<FocusMode, TextView>>(modes.size)
+
+        fun syncFocusChips(selectedMode: FocusMode) {
+            currentActive = selectedMode
+            descView.text = FocusModeFilter.description(selectedMode)
+            for ((m, chipView) in chips) {
+                val selected = m == selectedMode
+                chipView.background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette
+                )
+                chipView.setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            }
+        }
+
         modes.forEachIndexed { idx, mode ->
-            val selected = mode == active
             val chip = TextView(this).apply {
                 text = FocusModeFilter.label(mode)
                 textSize = 12.5f
                 gravity = Gravity.CENTER
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = OrbitUi.rippleCard(
-                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
-                    radiusPx = dp(14).toFloat(),
-                    palette = palette
-                )
-                setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (currentActive == mode) return@setOnClickListener
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     graph.store.updatePrefs { it.copy(focusMode = mode) }
-                    rebuildUi()
+                    syncFocusChips(mode)
                 }
             }
+            chips += mode to chip
             segRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (idx < modes.lastIndex) marginEnd = dp(6)
             })
         }
+        syncFocusChips(active)
         card.addView(segRow)
         contentCol.addView(card)
     }
@@ -792,11 +836,12 @@ class SettingsActivity : AppCompatActivity() {
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setTextColor(palette.onSurface)
         })
-        col.addView(TextView(this).apply {
+        val summaryView = TextView(this).apply {
             text = "Current: ${cols}×${rows} (${cols * rows} slots per screen)"
             textSize = 12.5f
             setTextColor(palette.onSurfaceVariant)
-        })
+        }
+        col.addView(summaryView)
         labelRow.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(labelRow)
 
@@ -806,29 +851,45 @@ class SettingsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, 0)
         }
-        options.forEachIndexed { idx, (c, r) ->
-            val selected = cols == c && rows == r
+        var activePair = cols to rows
+        val chips = ArrayList<Pair<Pair<Int, Int>, TextView>>(options.size)
+
+        fun syncGridChips(selectedPair: Pair<Int, Int>) {
+            activePair = selectedPair
+            val (c, r) = selectedPair
+            summaryView.text = "Current: ${c}×${r} (${c * r} slots per screen)"
+            for ((opt, chipView) in chips) {
+                val selected = opt == selectedPair
+                chipView.background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette
+                )
+                chipView.setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            }
+        }
+
+        options.forEachIndexed { idx, opt ->
+            val (c, r) = opt
             val chip = TextView(this).apply {
                 text = "${c}×${r}"
                 textSize = 13f
                 gravity = Gravity.CENTER
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = OrbitUi.rippleCard(
-                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
-                    radiusPx = dp(14).toFloat(),
-                    palette = palette
-                )
-                setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
                 setOnClickListener {
+                    if (activePair == opt) return@setOnClickListener
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     graph.store.updatePrefs { it.copy(gridColumns = c, gridRows = r) }
-                    rebuildUi()
+                    syncGridChips(opt)
                 }
             }
+            chips += opt to chip
             segRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (idx < options.lastIndex) marginEnd = dp(6)
             })
         }
+        syncGridChips(activePair)
         card.addView(segRow)
         contentCol.addView(card)
     }

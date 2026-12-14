@@ -28,6 +28,14 @@ import kotlin.math.roundToInt
  */
 object OrbitUi {
 
+    @Volatile
+    var hapticsEnabled: Boolean = true
+
+    fun haptic(view: View, feedbackConstant: Int): Boolean {
+        if (!hapticsEnabled) return false
+        return view.performHapticFeedback(feedbackConstant)
+    }
+
     enum class SegmentPos {
         SINGLE,
         TOP,

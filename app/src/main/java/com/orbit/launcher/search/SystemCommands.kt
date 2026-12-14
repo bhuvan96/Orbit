@@ -4,11 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
 import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.SettingsActivity
 import com.orbit.launcher.smartspace.AudioOutputController
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class SystemCommandSpec(
     val id: String,
@@ -19,8 +23,34 @@ data class SystemCommandSpec(
 
 object SystemCommands {
 
-    private var torchOn = false
+    private val torchStateByCamera = ConcurrentHashMap<String, Boolean>()
+    private val torchCallbackRegistered = AtomicBoolean(false)
     private val wordSplitRegex = Regex("[^a-z0-9]+")
+
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            torchStateByCamera[cameraId] = enabled
+        }
+
+        override fun onTorchModeUnavailable(cameraId: String) {
+            torchStateByCamera[cameraId] = false
+        }
+    }
+
+    fun ensureTorchObserver(context: Context) {
+        if (!torchCallbackRegistered.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext ?: context
+        val cm = appCtx.getSystemService(CameraManager::class.java)
+        if (cm == null) {
+            torchCallbackRegistered.set(false)
+            return
+        }
+        runCatching {
+            cm.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper()))
+        }.onFailure {
+            torchCallbackRegistered.set(false)
+        }
+    }
 
     private fun matchesPrefixOrWordStart(text: String, q: String): Boolean {
         val lower = text.lowercase()
@@ -89,6 +119,7 @@ object SystemCommands {
     }
 
     private fun toggleFlashlight(context: Context) {
+        ensureTorchObserver(context)
         val cm = context.getSystemService(CameraManager::class.java) ?: return
         runCatching {
             val backCamera = cm.cameraIdList.firstOrNull { id ->
@@ -96,9 +127,10 @@ object SystemCommands {
                 chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
                     chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
             } ?: cm.cameraIdList.firstOrNull() ?: return
-            torchOn = !torchOn
-            cm.setTorchMode(backCamera, torchOn)
-            Toast.makeText(context, if (torchOn) "Flashlight on" else "Flashlight off", Toast.LENGTH_SHORT).show()
+            val nextState = !(torchStateByCamera[backCamera] ?: false)
+            cm.setTorchMode(backCamera, nextState)
+            torchStateByCamera[backCamera] = nextState
+            Toast.makeText(context, if (nextState) "Flashlight on" else "Flashlight off", Toast.LENGTH_SHORT).show()
         }.onFailure {
             Toast.makeText(context, "Flashlight unavailable", Toast.LENGTH_SHORT).show()
         }

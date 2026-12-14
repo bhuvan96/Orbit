@@ -11,11 +11,14 @@ import android.os.UserManager
 import com.orbit.launcher.core.AppKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 enum class ProfileKind {
     PERSONAL,
@@ -63,17 +66,38 @@ class AppCatalog(private val context: Context) {
     private val _snapshot = MutableStateFlow(CatalogSnapshot())
     val snapshot: StateFlow<CatalogSnapshot> = _snapshot.asStateFlow()
 
+    /** Cached LauncherActivityInfo keyed by AppKey.storageKey so IconPipeline avoids repeated IPC. */
+    private val activityInfoCache = ConcurrentHashMap<String, LauncherActivityInfo>()
+
+    /** Optional listener invoked with affected package names whenever LauncherApps reports changes. */
+    @Volatile
+    var onPackagesChanged: ((Set<String>) -> Unit)? = null
+
     @Volatile
     private var callbackRegistered = false
 
+    private val refreshLock = Any()
+    private var refreshJob: Job? = null
+
     private val callback = object : LauncherApps.Callback() {
-        override fun onPackageRemoved(packageName: String, user: UserHandle) = refresh()
-        override fun onPackageAdded(packageName: String, user: UserHandle) = refresh()
-        override fun onPackageChanged(packageName: String, user: UserHandle) = refresh()
-        override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) = refresh()
-        override fun onPackagesUnavailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) = refresh()
-        override fun onPackagesSuspended(packageNames: Array<out String>, user: UserHandle) = refresh()
-        override fun onPackagesUnsuspended(packageNames: Array<out String>, user: UserHandle) = refresh()
+        override fun onPackageRemoved(packageName: String, user: UserHandle) = notifyAndRefresh(setOf(packageName))
+        override fun onPackageAdded(packageName: String, user: UserHandle) = notifyAndRefresh(setOf(packageName))
+        override fun onPackageChanged(packageName: String, user: UserHandle) = notifyAndRefresh(setOf(packageName))
+        override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) =
+            notifyAndRefresh(packageNames.toSet())
+        override fun onPackagesUnavailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) =
+            notifyAndRefresh(packageNames.toSet())
+        override fun onPackagesSuspended(packageNames: Array<out String>, user: UserHandle) =
+            notifyAndRefresh(packageNames.toSet())
+        override fun onPackagesUnsuspended(packageNames: Array<out String>, user: UserHandle) =
+            notifyAndRefresh(packageNames.toSet())
+    }
+
+    private fun notifyAndRefresh(packages: Set<String>) {
+        if (packages.isNotEmpty()) {
+            onPackagesChanged?.invoke(packages)
+        }
+        refresh()
     }
 
     fun start() {
@@ -87,58 +111,71 @@ class AppCatalog(private val context: Context) {
     }
 
     fun refresh() {
-        scope.launch {
-            val la = launcherApps ?: return@launch
-            val um = userManager ?: return@launch
-            val myUser = Process.myUserHandle()
-            val profiles = runCatching { la.profiles }.getOrDefault(listOf(myUser))
+        synchronized(refreshLock) {
+            refreshJob?.cancel()
+            refreshJob = scope.launch {
+                val la = launcherApps ?: return@launch
+                val um = userManager ?: return@launch
+                val myUser = Process.myUserHandle()
+                val profiles = runCatching { la.profiles }.getOrDefault(listOf(myUser))
 
-            val entries = ArrayList<AppEntry>(128)
-            var hasWork = false
-            var hasPrivate = false
-            var privateLocked = false
+                val entries = ArrayList<AppEntry>(128)
+                val freshActivityMap = HashMap<String, LauncherActivityInfo>(128)
+                var hasWork = false
+                var hasPrivate = false
+                var privateLocked = false
 
-            for (user in profiles) {
-                val kind = classifyProfile(la, um, user, myUser)
-                if (kind == ProfileKind.WORK) hasWork = true
-                if (kind == ProfileKind.PRIVATE) {
-                    hasPrivate = true
-                    privateLocked = runCatching { um.isQuietModeEnabled(user) }.getOrDefault(false)
-                }
-                val serial = um.getSerialNumberForUser(user)
-                val activities = runCatching { la.getActivityList(null, user) }.getOrDefault(emptyList())
-                for (info in activities) {
-                    if (info.componentName.packageName == context.packageName &&
-                        info.componentName.className.endsWith("LauncherActivity")
-                    ) {
-                        continue
+                for (user in profiles) {
+                    ensureActive()
+                    val kind = classifyProfile(la, user, myUser)
+                    if (kind == ProfileKind.WORK) hasWork = true
+                    if (kind == ProfileKind.PRIVATE) {
+                        hasPrivate = true
+                        privateLocked = runCatching { um.isQuietModeEnabled(user) }.getOrDefault(false)
                     }
-                    entries += toEntry(info, serial, user, kind)
+                    val serial = um.getSerialNumberForUser(user)
+                    val activities = runCatching { la.getActivityList(null, user) }.getOrDefault(emptyList())
+                    for (info in activities) {
+                        if (info.componentName.packageName == context.packageName &&
+                            info.componentName.className.endsWith("LauncherActivity")
+                        ) {
+                            continue
+                        }
+                        val entry = toEntry(info, serial, user, kind)
+                        entries += entry
+                        freshActivityMap[entry.key.storageKey] = info
+                    }
                 }
-            }
 
-            entries.sortWith(compareBy<AppEntry>({ it.normalizedLabel }, { it.key.userSerial }))
-            val map = HashMap<String, AppEntry>(entries.size * 2)
-            for (entry in entries) {
-                map[entry.key.storageKey] = entry
-            }
+                ensureActive()
+                entries.sortWith(compareBy<AppEntry>({ it.normalizedLabel }, { it.key.userSerial }))
+                val map = HashMap<String, AppEntry>(entries.size * 2)
+                for (entry in entries) {
+                    map[entry.key.storageKey] = entry
+                }
 
-            _snapshot.value = CatalogSnapshot(
-                apps = entries,
-                byKey = map,
-                hasWorkProfile = hasWork,
-                hasPrivateSpace = hasPrivate,
-                isPrivateSpaceLocked = privateLocked
-            )
+                activityInfoCache.clear()
+                activityInfoCache.putAll(freshActivityMap)
+
+                _snapshot.value = CatalogSnapshot(
+                    apps = entries,
+                    byKey = map,
+                    hasWorkProfile = hasWork,
+                    hasPrivateSpace = hasPrivate,
+                    isPrivateSpaceLocked = privateLocked
+                )
+            }
         }
     }
+
+    fun activityInfoFor(key: AppKey): LauncherActivityInfo? = activityInfoCache[key.storageKey]
 
     fun lockOrUnlockPrivateSpace(unlock: Boolean): Boolean {
         val la = launcherApps ?: return false
         val um = userManager ?: return false
         val myUser = Process.myUserHandle()
         val privateUser = runCatching { la.profiles }.getOrNull()
-            ?.firstOrNull { classifyProfile(la, um, it, myUser) == ProfileKind.PRIVATE }
+            ?.firstOrNull { classifyProfile(la, it, myUser) == ProfileKind.PRIVATE }
             ?: return false
 
         val ok = runCatching {
@@ -152,7 +189,6 @@ class AppCatalog(private val context: Context) {
 
     private fun classifyProfile(
         la: LauncherApps,
-        um: UserManager,
         user: UserHandle,
         myUser: UserHandle
     ): ProfileKind {
@@ -162,7 +198,8 @@ class AppCatalog(private val context: Context) {
             if (type == UserManager.USER_TYPE_PROFILE_PRIVATE) return ProfileKind.PRIVATE
             if (type == UserManager.USER_TYPE_PROFILE_MANAGED) return ProfileKind.WORK
         }
-        return if (um.isManagedProfile) ProfileKind.WORK else ProfileKind.WORK
+        // On Android 13–14 (prior to Private Space), secondary profiles returned by LauncherApps are managed Work profiles.
+        return ProfileKind.WORK
     }
 
     private fun toEntry(
