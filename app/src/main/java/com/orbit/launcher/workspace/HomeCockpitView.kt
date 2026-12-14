@@ -1098,8 +1098,10 @@ class HomeCockpitView @JvmOverloads constructor(
     fun setExternalDragSourceHidden(itemId: String, hidden: Boolean) {
         externalHiddenItemId = if (hidden) itemId else null
         for (i in renderedItems.indices) {
-            if (renderedItems[i].id == itemId) {
-                renderedTiles.getOrNull(i)?.alpha = if (hidden) 0f else 1f
+            val item = renderedItems[i]
+            if (item.id == itemId) {
+                val appEntry = (item as? WorkspaceItem.App)?.let { lastRenderedCatalog?.find(it.key) }
+                renderedTiles.getOrNull(i)?.alpha = expectedTileAlpha(item, appEntry)
             }
         }
     }

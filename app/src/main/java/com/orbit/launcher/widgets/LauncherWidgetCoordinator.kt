@@ -157,13 +157,14 @@ internal class LauncherWidgetCoordinator(
                 val prefs = graph.store.prefs.value
                 val curLayout = graph.store.layout.value
                 val pages = curLayout.effectivePages()
-                val page = pages.getOrNull(pIdx) ?: pages.firstOrNull()
+                val resolvedIdx = if (pIdx in pages.indices) pIdx else 0
+                val page = pages.getOrNull(resolvedIdx)
                 if (page != null) {
                     val cols = prefs.gridColumns.coerceIn(3, 6)
-                    val rows = page.gridRows(pIdx == 0, prefs.gridRows)
+                    val rows = page.gridRows(resolvedIdx == 0, prefs.gridRows)
                     if (stackTargetId != null) {
                         graph.store.updateLayout { layout ->
-                            layout.withUpdatedPage(pIdx) { p ->
+                            layout.withUpdatedPage(resolvedIdx) { p ->
                                 p.addWidgetToExistingItem(stackTargetId, widgetId, cols, rows)
                             }
                         }
@@ -179,8 +180,8 @@ internal class LauncherWidgetCoordinator(
                             colSpan = colSpan,
                             rowSpan = rowSpan
                         )
-                        onNavigateToHomePage(pIdx) {
-                            obtainHomePageView(page, pIdx).beginWidgetPlacement(newWidget, isNew = true)
+                        onNavigateToHomePage(resolvedIdx) {
+                            obtainHomePageView(page, resolvedIdx).beginWidgetPlacement(newWidget, isNew = true)
                         }
                     }
                 }

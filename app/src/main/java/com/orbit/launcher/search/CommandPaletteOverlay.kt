@@ -345,8 +345,10 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         clearBtn.setColorFilter(palette.onSurfaceVariant)
         inputField.setTextColor(palette.onSurface)
         inputField.setHintTextColor(palette.onSurfaceVariant)
-        adapter.notifyDataSetChanged()
         if (isOpen) {
+            if (adapter.itemCount > 0) {
+                adapter.notifyDataSetChanged()
+            }
             renderResults(inputField.text?.toString().orEmpty(), currentResults)
         }
     }

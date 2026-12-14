@@ -890,11 +890,9 @@ class LauncherActivity : AppCompatActivity() {
             }
         }
         view.onAppSwipeDown = { entry, source -> workspaceActions.executeSwipeDownShortcut(entry, source) }
-        view.onAppLongPress = { entry, _, source ->
-            dockView.onAppLongPress?.invoke(entry, WorkspaceItem.App("tmp", entry.key), source)
-        }
-        view.onFolderClick = { folder, source -> dockView.onFolderClick?.invoke(folder, source) }
-        view.onFolderLongPress = { folder, source -> dockView.onFolderLongPress?.invoke(folder, source) }
+        view.onAppLongPress = { entry, _, _ -> workspaceActions.showAppActionMenu(entry) }
+        view.onFolderClick = { folder, source -> openFolderOverlay(folder, source) }
+        view.onFolderLongPress = { folder, _ -> workspaceActions.showFolderMenu(folder) }
         view.onBeginExternalDrag = { item, tile, rawX, rawY, offsetX, offsetY ->
             val srcIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
             if (srcIdx >= 0) {
