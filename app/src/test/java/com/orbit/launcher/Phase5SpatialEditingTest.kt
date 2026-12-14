@@ -409,4 +409,29 @@ class Phase5SpatialEditingTest {
         )
         assertTrue(previewScore > plainScore)
     }
+
+    @Test
+    fun backTargetResolver_honorsNonZeroPrimaryPageIndexWithAndWithoutFeed() {
+        val withFeedPrimary2 = BackNavigationState(
+            mindfulOpen = false,
+            paletteOpen = false,
+            popupWidgetOpen = false,
+            folderOpen = false,
+            drawerOpen = false,
+            feedPageEnabled = true,
+            currentPagerItem = 3, // feed(0), p0(1), p1(2), p2(3)
+            primaryPageIndex = 2
+        )
+        assertEquals(PredictiveBackTarget.NONE, BackTargetResolver.resolve(withFeedPrimary2))
+        assertEquals(PredictiveBackTarget.PAGER_RETURN, BackTargetResolver.resolve(withFeedPrimary2.copy(currentPagerItem = 1)))
+        assertEquals(PredictiveBackTarget.PAGER_RETURN, BackTargetResolver.resolve(withFeedPrimary2.copy(currentPagerItem = 0)))
+
+        val noFeedPrimary1 = withFeedPrimary2.copy(
+            feedPageEnabled = false,
+            primaryPageIndex = 1,
+            currentPagerItem = 1
+        )
+        assertEquals(PredictiveBackTarget.NONE, BackTargetResolver.resolve(noFeedPrimary1))
+        assertEquals(PredictiveBackTarget.PAGER_RETURN, BackTargetResolver.resolve(noFeedPrimary1.copy(currentPagerItem = 0)))
+    }
 }

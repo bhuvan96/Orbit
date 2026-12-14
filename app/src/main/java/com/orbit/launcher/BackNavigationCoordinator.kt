@@ -32,7 +32,8 @@ internal data class BackNavigationState(
     val folderOpen: Boolean,
     val drawerOpen: Boolean,
     val feedPageEnabled: Boolean,
-    val currentPagerItem: Int
+    val currentPagerItem: Int,
+    val primaryPageIndex: Int = 0
 )
 
 /**
@@ -46,7 +47,7 @@ internal object BackTargetResolver {
         state.folderOpen -> PredictiveBackTarget.FOLDER
         state.drawerOpen -> PredictiveBackTarget.DRAWER
         else -> {
-            val homeIndex = if (state.feedPageEnabled) 1 else 0
+            val homeIndex = (if (state.feedPageEnabled) 1 else 0) + state.primaryPageIndex.coerceAtLeast(0)
             if (state.currentPagerItem != homeIndex) PredictiveBackTarget.PAGER_RETURN else PredictiveBackTarget.NONE
         }
     }
@@ -64,10 +65,14 @@ internal class BackNavigationCoordinator(
     private val folderOverlay: FolderOverlay,
     private val drawerSheet: AppDrawerSheet,
     private val feedPageEnabledProvider: () -> Boolean,
+    private val primaryPageIndexProvider: () -> Int = { 0 },
     private val homePagesProvider: () -> Collection<HomeCockpitView>,
     private val closeAllOverlays: () -> Boolean,
     private val exitAllEditModes: () -> Boolean
 ) {
+
+    private fun homePagerIndex(): Int =
+        (if (feedPageEnabledProvider()) 1 else 0) + primaryPageIndexProvider().coerceAtLeast(0)
 
     fun createCallback(): OnBackPressedCallback = object : OnBackPressedCallback(true) {
         private var activeTarget: PredictiveBackTarget = PredictiveBackTarget.NONE
@@ -98,7 +103,7 @@ internal class BackNavigationCoordinator(
                 PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.PAGER_RETURN -> {
-                    val homeIndex = if (feedPageEnabledProvider()) 1 else 0
+                    val homeIndex = homePagerIndex()
                     val towardHome = if (pager.currentItem < homeIndex) -1f else 1f
                     val shiftPx = (28 * pager.resources.displayMetrics.density).roundToInt()
                     pager.translationX = towardHome * shiftPx * p
@@ -144,7 +149,7 @@ internal class BackNavigationCoordinator(
             }
             if (canceledPlacement) return
             if (exitAllEditModes()) return
-            val homeIndex = if (feedPageEnabledProvider()) 1 else 0
+            val homeIndex = homePagerIndex()
             if (pager.currentItem != homeIndex) {
                 pager.setCurrentItem(homeIndex, true)
             }
@@ -159,7 +164,8 @@ internal class BackNavigationCoordinator(
             folderOpen = folderOverlay.isOpen,
             drawerOpen = drawerSheet.isOpen,
             feedPageEnabled = feedPageEnabledProvider(),
-            currentPagerItem = pager.currentItem
+            currentPagerItem = pager.currentItem,
+            primaryPageIndex = primaryPageIndexProvider()
         )
     )
 }

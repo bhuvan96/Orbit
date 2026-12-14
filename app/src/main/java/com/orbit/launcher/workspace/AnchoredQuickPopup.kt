@@ -677,7 +677,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
 
     fun dismiss() {
         if (!isOpen) return
-        ++showToken
+        val dismissToken = ++showToken
         interactiveScrim = false
         scrim.isClickable = false
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
@@ -687,7 +687,8 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
             DynamicAnimation.ALPHA,
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
-            onEnd = {
+            onEnd = { canceled ->
+                if (canceled || dismissToken != showToken) return@animate
                 visibility = GONE
                 card.alpha = 1f
                 card.scaleX = 1f
@@ -695,6 +696,14 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
                 onDismissed?.invoke()
             }
         )
+    }
+
+    override fun onDetachedFromWindow() {
+        mainHandler.removeCallbacksAndMessages(null)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
+        super.onDetachedFromWindow()
     }
 
     fun dismissImmediate() {

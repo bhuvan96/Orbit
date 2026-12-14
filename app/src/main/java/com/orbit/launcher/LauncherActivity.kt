@@ -1822,10 +1822,20 @@ class LauncherActivity : AppCompatActivity() {
             prefs.gridColumns.coerceIn(3, 6),
             deletedPage.gridRows(false, prefs.gridRows)
         ).flatMap { it.widgetIds }
-        widgetIdsToDelete.forEach { wid -> runCatching { graph.widgetHost.deleteAppWidgetId(wid) } }
-        updateLayoutWithEditUndo { cur ->
-            val remaining = cur.effectivePages().filterIndexed { i, _ -> i != pageIdx }
-            cur.withPages(remaining)
+        if (widgetIdsToDelete.isEmpty()) {
+            updateLayoutWithEditUndo { cur ->
+                val remaining = cur.effectivePages().filterIndexed { i, _ -> i != pageIdx }
+                cur.withPages(remaining)
+            }
+        } else {
+            // Destroyed AppWidgetIds cannot be resurrected via Undo; commit permanently and clear history.
+            widgetIdsToDelete.forEach { wid -> runCatching { graph.widgetHost.deleteAppWidgetId(wid) } }
+            graph.store.updateLayout { cur ->
+                val remaining = cur.effectivePages().filterIndexed { i, _ -> i != pageIdx }
+                cur.withPages(remaining)
+            }
+            editModeUndoStack.clear()
+            refreshUndoButtons()
         }
     }
 
@@ -2193,6 +2203,7 @@ class LauncherActivity : AppCompatActivity() {
             folderOverlay = folderOverlay,
             drawerSheet = drawerSheet,
             feedPageEnabledProvider = { feedPageEnabled },
+            primaryPageIndexProvider = { graph.store.layout.value.primaryPageIndex() },
             homePagesProvider = { homePageViews.values },
             closeAllOverlays = { closeAllOverlays() },
             exitAllEditModes = { exitAllEditModes() }

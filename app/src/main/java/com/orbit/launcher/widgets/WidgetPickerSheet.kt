@@ -207,7 +207,7 @@ object WidgetPickerSheet {
             onBeginDragOut != null ->
                 "${groupedAll.size} apps • Tap to add or hold & drag onto Home"
             else ->
-                "${groupedAll.size} apps • Tap any app to preview its widgets"
+                "${groupedAll.size} apps • Tap any widget to place & resize on Home"
         }
 
         val dialog = OrbitUi.createBottomSheet(

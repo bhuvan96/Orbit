@@ -165,7 +165,9 @@ internal class ExternalDragPreviewController(
         probeWindowY: Float,
         colSpan: Int,
         rowSpan: Int,
-        sourceWidgetId: String?
+        sourceWidgetId: String?,
+        allowStacking: Boolean = true,
+        statusText: String? = null
     ): WidgetDragDropTarget? {
         hostView.getLocationInWindow(winLoc)
         val localX = probeWindowX - winLoc[0]
@@ -195,33 +197,35 @@ internal class ExternalDragPreviewController(
         val targetRow = centerRowFloat.roundToInt().coerceIn(0, (rows - safeRowSpan).coerceAtLeast(0))
 
         // Check overlap with existing widgets to support iOS-style drag-to-stack auto-stacking
-        val dragLeft = localX - safeColSpan * cellW * 0.5f
-        val dragTop = localY - safeRowSpan * cellH * 0.5f
-        val dragRight = dragLeft + safeColSpan * cellW
-        val dragBottom = dragTop + safeRowSpan * cellH
-
+        val palette = paletteProvider()
+        val wViews = widgetViewsProvider()
         var bestStackTarget: HomeWidgetItem? = null
-        var bestOverlap = 0f
-        for (existing in widgetsProvider()) {
-            if (existing.id == sourceWidgetId) continue
-            val tlSlot = (existing.row * cols + existing.col).coerceIn(0, cells.lastIndex)
-            val brRow = (existing.row + existing.rowSpan - 1).coerceIn(0, rows - 1)
-            val brCol = (existing.col + existing.colSpan - 1).coerceIn(0, cols - 1)
-            val brSlot = (brRow * cols + brCol).coerceIn(0, cells.lastIndex)
-            val rTl = cells[tlSlot]
-            val rBr = cells[brSlot]
-            val overlap = SpatialReflowEngine.computeRectOverlapFraction(
-                a = DragSlotRect(dragLeft, dragTop, dragRight, dragBottom),
-                b = DragSlotRect(rTl.left, rTl.top, rBr.right, rBr.bottom)
-            )
-            if (SpatialReflowEngine.shouldTriggerWidgetStack(overlap) && overlap > bestOverlap) {
-                bestOverlap = overlap
-                bestStackTarget = existing
+        if (allowStacking) {
+            val dragLeft = localX - safeColSpan * cellW * 0.5f
+            val dragTop = localY - safeRowSpan * cellH * 0.5f
+            val dragRight = dragLeft + safeColSpan * cellW
+            val dragBottom = dragTop + safeRowSpan * cellH
+
+            var bestOverlap = 0f
+            for (existing in widgetsProvider()) {
+                if (existing.id == sourceWidgetId) continue
+                val tlSlot = (existing.row * cols + existing.col).coerceIn(0, cells.lastIndex)
+                val brRow = (existing.row + existing.rowSpan - 1).coerceIn(0, rows - 1)
+                val brCol = (existing.col + existing.colSpan - 1).coerceIn(0, cols - 1)
+                val brSlot = (brRow * cols + brCol).coerceIn(0, cells.lastIndex)
+                val rTl = cells[tlSlot]
+                val rBr = cells[brSlot]
+                val overlap = SpatialReflowEngine.computeRectOverlapFraction(
+                    a = DragSlotRect(dragLeft, dragTop, dragRight, dragBottom),
+                    b = DragSlotRect(rTl.left, rTl.top, rBr.right, rBr.bottom)
+                )
+                if (SpatialReflowEngine.shouldTriggerWidgetStack(overlap) && overlap > bestOverlap) {
+                    bestOverlap = overlap
+                    bestStackTarget = existing
+                }
             }
         }
 
-        val palette = paletteProvider()
-        val wViews = widgetViewsProvider()
         if (bestStackTarget != null) {
             if (hoveredStackWidgetId != bestStackTarget.id) {
                 hoveredStackWidgetId?.let { prev -> wViews[prev]?.setStackDropHighlight(false, palette) }
@@ -248,23 +252,56 @@ internal class ExternalDragPreviewController(
             hoveredStackWidgetId = null
         }
 
-        val tlSlot = (targetRow * cols + targetCol).coerceIn(0, cells.lastIndex)
-        val brSlot = (((targetRow + safeRowSpan - 1) * cols) + (targetCol + safeColSpan - 1)).coerceIn(0, cells.lastIndex)
+        var resolvedRow = targetRow
+        var resolvedCol = targetCol
+        if (!allowStacking) {
+            val widgetBlocked = HashSet<Int>()
+            for (w in widgetsProvider()) {
+                for (r in w.row until (w.row + w.rowSpan).coerceAtMost(rows)) {
+                    for (c in w.col until (w.col + w.colSpan).coerceAtMost(cols)) {
+                        widgetBlocked += r * cols + c
+                    }
+                }
+            }
+            val anchorSlot = SpatialReflowEngine.findBestLargeFolderAnchor(
+                preferredSlot = targetRow * cols + targetCol,
+                widgetBlockedSlots = widgetBlocked,
+                occupiedItemSlots = emptySet(),
+                cols = cols,
+                rows = rows,
+                spanCols = safeColSpan,
+                spanRows = safeRowSpan
+            )
+            if (anchorSlot == null) {
+                dropHighlightView.visibility = View.GONE
+                resetTilePreviewPositions()
+                setDragStatusText("No ${safeColSpan}×${safeRowSpan} space free")
+                lastWidgetDropTarget = null
+                extDropTarget = null
+                return null
+            }
+            resolvedRow = anchorSlot / cols
+            resolvedCol = anchorSlot % cols
+            extDropTarget = ExternalDropTarget(slotIndex = anchorSlot, isMerge = false, targetItemId = null)
+        }
+
+        val tlSlot = (resolvedRow * cols + resolvedCol).coerceIn(0, cells.lastIndex)
+        val brSlot = (((resolvedRow + safeRowSpan - 1) * cols) + (resolvedCol + safeColSpan - 1)).coerceIn(0, cells.lastIndex)
         val spanRect = DragSlotRect(
             left = cells[tlSlot].left,
             top = cells[tlSlot].top,
             right = cells[brSlot].right,
             bottom = cells[brSlot].bottom
         )
-        if (lastWidgetDropTarget?.row != targetRow || lastWidgetDropTarget?.col != targetCol || lastWidgetDropTarget?.stackTargetWidgetId != null) {
+        if (lastWidgetDropTarget?.row != resolvedRow || lastWidgetDropTarget?.col != resolvedCol || lastWidgetDropTarget?.stackTargetWidgetId != null) {
             OrbitUi.haptic(hostView, HapticFeedbackConstants.CLOCK_TICK)
         }
         showDropHighlight(spanRect)
-        applyPartingForSpan(targetRow, targetCol, safeColSpan, safeRowSpan, excludeWidgetId = sourceWidgetId)
-        setDragStatusText("Release to place ${safeColSpan}×${safeRowSpan} widget")
+        applyPartingForSpan(resolvedRow, resolvedCol, safeColSpan, safeRowSpan, excludeWidgetId = sourceWidgetId)
+        setDragStatusText(statusText ?: "Release to place ${safeColSpan}×${safeRowSpan} widget")
         val target = WidgetDragDropTarget(
-            row = targetRow,
-            col = targetCol,
+            row = resolvedRow,
+            col = resolvedCol,
             colSpan = safeColSpan,
             rowSpan = safeRowSpan,
             stackTargetWidgetId = null

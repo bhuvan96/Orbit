@@ -100,15 +100,13 @@ internal class LauncherWidgetCoordinator(
         if (target == WidgetTarget.POPUP_APP) {
             pendingPopupApp = popupApp
         }
-        val dragOutHandler = if (target == WidgetTarget.STACK && stackTargetWidgetId == null) {
-            onBeginWidgetDragOut
-        } else {
-            null
-        }
+        // Keep WidgetPickerSheet tap-to-place in its own BottomSheetDialog window: Android's InputDispatcher
+        // cannot transfer an active touch stream across windows after sheet.dismiss() into DragRootFrameLayout.
+        // Tapping any widget hands straight off into the in-window WidgetPlacementOverlay with live auto-parting.
         WidgetPickerSheet.show(
             context = activity,
             filterPackage = filterPackage,
-            onBeginDragOut = dragOutHandler
+            onBeginDragOut = null
         ) { info ->
             allocateAndBind(
                 info = info,

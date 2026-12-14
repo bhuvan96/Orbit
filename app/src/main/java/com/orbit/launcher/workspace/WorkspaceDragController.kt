@@ -798,6 +798,20 @@ class WorkspaceDragController(
             return
         }
 
+        // 2b. 2×2 Large Folder drag preview: show true 2×2 footprint & live neighbor auto-parting
+        if (dragOrigin == DragOrigin.HOME_PAGE && draggingWidgetColSpan >= 2 && draggingWidgetRowSpan >= 2) {
+            pageProvider(activePageIdx)?.updateExternalWidgetDrag(
+                probeWindowX = probeWindowX,
+                probeWindowY = probeWindowY,
+                colSpan = draggingWidgetColSpan,
+                rowSpan = draggingWidgetRowSpan,
+                sourceWidgetId = null,
+                allowStacking = false,
+                statusText = "Release to place ${draggingWidgetColSpan}×${draggingWidgetRowSpan} folder"
+            )
+            return
+        }
+
         // 3. Dock hover (only when single-item dock drops are allowed)
         val dv = dockView
         if (allowsDockForDrag && dv != null && onCommitDropToDock != null && dv.isWindowPointInDock(probeWindowX, probeWindowY)) {

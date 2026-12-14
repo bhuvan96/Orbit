@@ -1475,13 +1475,17 @@ class HomeCockpitView @JvmOverloads constructor(
         probeWindowY: Float,
         colSpan: Int,
         rowSpan: Int,
-        sourceWidgetId: String?
+        sourceWidgetId: String?,
+        allowStacking: Boolean = true,
+        statusText: String? = null
     ): WidgetDragDropTarget? = externalDragController.updateWidgetDragPreview(
         probeWindowX = probeWindowX,
         probeWindowY = probeWindowY,
         colSpan = colSpan,
         rowSpan = rowSpan,
-        sourceWidgetId = sourceWidgetId
+        sourceWidgetId = sourceWidgetId,
+        allowStacking = allowStacking,
+        statusText = statusText
     )
 
     fun getTapToMoveCellRects(): Pair<List<Pair<Int, DragSlotRect>>, List<Pair<Int, DragSlotRect>>> {
