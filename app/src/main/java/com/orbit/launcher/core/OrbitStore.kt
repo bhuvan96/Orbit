@@ -169,6 +169,7 @@ class OrbitStore internal constructor(
                 synchronized(stateLock) {
                     _prefs.value = decodedPrefs
                     OrbitUi.hapticsEnabled = decodedPrefs.hapticsEnabled
+                    OrbitUi.blurEnabled = decodedPrefs.blurEnabled
                     _layout.value = decodedLayout
                     _launchCounts.value = decodedCounts
                     _recentLaunches.value = decodedRecents
@@ -192,6 +193,7 @@ class OrbitStore internal constructor(
             val updated = transform(_prefs.value)
             _prefs.value = updated
             OrbitUi.hapticsEnabled = updated.hapticsEnabled
+            OrbitUi.blurEnabled = updated.blurEnabled
             mapOf(KEY_PREFS to json.encodeToString(updated))
         }
     }
@@ -275,6 +277,7 @@ class OrbitStore internal constructor(
         mutateAndPersist {
             _prefs.value = payload.prefs
             OrbitUi.hapticsEnabled = payload.prefs.hapticsEnabled
+            OrbitUi.blurEnabled = payload.prefs.blurEnabled
             _layout.value = payload.layout
             _notes.value = payload.notes
             mapOf(

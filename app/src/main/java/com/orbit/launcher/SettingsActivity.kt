@@ -10,7 +10,6 @@ import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -18,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -29,8 +29,13 @@ import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.orbit.launcher.apps.ExpressiveIconShapes
+import com.orbit.launcher.apps.IconRenderStyle
+import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
+import com.orbit.launcher.core.HapticPreset
+import com.orbit.launcher.core.IconShape
 import com.orbit.launcher.core.OrbitBackupManager
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
@@ -56,6 +61,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private enum class SettingsPage(val title: String) {
         HUB("Orbit Settings"),
+        APPEARANCE("Icons & Appearance"),
         HOME_LAYOUT("Home & Layout"),
         GESTURES("Gestures & Shortcuts"),
         SMARTSPACE("Smartspace & Feed"),
@@ -161,7 +167,25 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(rootScroll)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                if (currentPage != SettingsPage.HUB) {
+                    val p = backEvent.progress.coerceIn(0f, 1f)
+                    val dir = if (backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                    contentCol.translationX = dir * dp(28) * p
+                    contentCol.alpha = 1f - 0.16f * p
+                }
+            }
+
+            override fun handleOnBackCancelled() {
+                if (currentPage != SettingsPage.HUB) {
+                    SpringPhysics.animate(contentCol, DynamicAnimation.TRANSLATION_X, 0f)
+                    SpringPhysics.animate(contentCol, DynamicAnimation.ALPHA, 1f)
+                }
+            }
+
             override fun handleOnBackPressed() {
+                contentCol.translationX = 0f
+                contentCol.alpha = 1f
                 if (currentPage != SettingsPage.HUB) {
                     navigateTo(SettingsPage.HUB)
                 } else {
@@ -238,6 +262,7 @@ class SettingsActivity : AppCompatActivity() {
 
         when (currentPage) {
             SettingsPage.HUB -> renderHub(prefs, pageCount)
+            SettingsPage.APPEARANCE -> renderAppearancePage(prefs)
             SettingsPage.HOME_LAYOUT -> renderHomeLayoutPage(prefs, pageCount)
             SettingsPage.GESTURES -> renderGesturesPage(prefs)
             SettingsPage.SMARTSPACE -> renderSmartspacePage(prefs)
@@ -262,12 +287,23 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         val grantedCount = countGrantedPermissions()
+        val themeSummary = when {
+            prefs.themedIcons && prefs.autoMonochrome -> "Universal themed"
+            prefs.themedIcons -> "Themed icons"
+            else -> "Full color"
+        }
         val categories = listOf(
+            HubCategory(
+                page = SettingsPage.APPEARANCE,
+                iconRes = R.drawable.ic_wallpaper,
+                title = "Icons & Appearance",
+                subtitle = "${iconShapeLabel(prefs.iconShape)} • $themeSummary • ${if (prefs.blurEnabled) "Frosted blur" else "Solid"}"
+            ),
             HubCategory(
                 page = SettingsPage.HOME_LAYOUT,
                 iconRes = R.drawable.ic_apps,
                 title = "Home & Layout",
-                subtitle = "${prefs.gridColumns}×${prefs.gridRows} grid • $pageCount screens • ${if (prefs.blurEnabled) "Blur on" else "Blur off"}"
+                subtitle = "${prefs.gridColumns}×${prefs.gridRows} grid • $pageCount screens • ${if (prefs.showHomeLabels) "Labels on" else "Icon-only"}"
             ),
             HubCategory(
                 page = SettingsPage.GESTURES,
@@ -313,6 +349,89 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderAppearancePage(prefs: OrbitPrefs) {
+        addIconShapePicker(prefs.iconShape, OrbitUi.SegmentPos.TOP)
+
+        var themedSwitchRef: MaterialSwitch? = null
+        var autoMonoSwitchRef: MaterialSwitch? = null
+        var syncingSwitches = false
+
+        themedSwitchRef = addSwitch(
+            iconRes = R.drawable.ic_sparkle,
+            title = "Material You Themed Icons",
+            subtitle = "Tint icons with your live wallpaper palette across Home, Dock & Drawer",
+            checked = prefs.themedIcons,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            if (syncingSwitches) return@addSwitch
+            OrbitUi.haptic(contentCol, HapticPreset.TAP)
+            graph.store.updatePrefs { it.copy(themedIcons = on) }
+            syncIconPipelineStyle()
+            autoMonoSwitchRef?.alpha = if (on) 1f else 0.55f
+        }
+
+        autoMonoSwitchRef = addSwitch(
+            iconRes = R.drawable.ic_apps,
+            title = "Universal Auto-Monochrome",
+            subtitle = "Extract crisp monochrome glyphs for apps without native themed icons",
+            checked = prefs.autoMonochrome,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            if (syncingSwitches) return@addSwitch
+            OrbitUi.haptic(contentCol, HapticPreset.TAP)
+            val enableThemed = on && !graph.store.prefs.value.themedIcons
+            graph.store.updatePrefs {
+                it.copy(
+                    autoMonochrome = on,
+                    themedIcons = if (enableThemed) true else it.themedIcons
+                )
+            }
+            if (enableThemed) {
+                syncingSwitches = true
+                themedSwitchRef?.isChecked = true
+                syncingSwitches = false
+                autoMonoSwitchRef?.alpha = 1f
+            }
+            syncIconPipelineStyle()
+        }
+        autoMonoSwitchRef.alpha = if (prefs.themedIcons) 1f else 0.55f
+
+        addSwitch(
+            iconRes = R.drawable.ic_tune,
+            title = "Show Home App Labels",
+            subtitle = "Turn off for a clean Android 17 minimalist icon-only Home grid",
+            checked = prefs.showHomeLabels,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            OrbitUi.haptic(contentCol, HapticPreset.TAP)
+            graph.store.updatePrefs { it.copy(showHomeLabels = on) }
+        }
+
+        addDockSearchActionPicker(prefs.dockSearchAction, OrbitUi.SegmentPos.MIDDLE)
+
+        addSwitch(
+            iconRes = R.drawable.ic_wallpaper,
+            title = "Wallpaper Parallax & Depth",
+            subtitle = "Continuous wallpaper glide across screens & zoom-out depth behind overlays",
+            checked = prefs.wallpaperParallaxEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            OrbitUi.haptic(contentCol, HapticPreset.TAP)
+            graph.store.updatePrefs { it.copy(wallpaperParallaxEnabled = on) }
+        }
+
+        addSwitch(
+            iconRes = R.drawable.ic_sparkle,
+            title = "Frosted Glass & Blur Effects",
+            subtitle = "Android 17 translucent surfaces & hardware blur behind Search, Drawer & Sheets",
+            checked = prefs.blurEnabled,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) { on ->
+            OrbitUi.haptic(contentCol, HapticPreset.TAP)
+            graph.store.updatePrefs { it.copy(blurEnabled = on) }
+        }
+    }
+
     private fun renderHomeLayoutPage(prefs: OrbitPrefs, pageCount: Int) {
         addGridSizeSelector(prefs.gridColumns, prefs.gridRows, OrbitUi.SegmentPos.TOP)
         addActionRow(
@@ -353,18 +472,9 @@ class SettingsActivity : AppCompatActivity() {
             graph.store.updatePrefs { it.copy(smartAudioDockEnabled = on) }
         }
         addSwitch(
-            iconRes = R.drawable.ic_wallpaper,
-            title = "Background Blur Effects",
-            subtitle = "Hardware-accelerated wallpaper blur behind Search & Drawer",
-            checked = prefs.blurEnabled,
-            pos = OrbitUi.SegmentPos.MIDDLE
-        ) { on ->
-            graph.store.updatePrefs { it.copy(blurEnabled = on) }
-        }
-        addSwitch(
             iconRes = R.drawable.ic_tune,
             title = "Haptic Feedback",
-            subtitle = "Crisp vibration feedback on gestures and actions",
+            subtitle = "Crisp Pixel vibration feedback on gestures and actions",
             checked = prefs.hapticsEnabled,
             pos = OrbitUi.SegmentPos.BOTTOM
         ) { on ->
@@ -745,7 +855,7 @@ class SettingsActivity : AppCompatActivity() {
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 setOnClickListener {
                     if (currentActive == mode) return@setOnClickListener
-                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                    OrbitUi.haptic(this, HapticPreset.TAP)
                     graph.store.updatePrefs { it.copy(focusMode = mode) }
                     syncFocusChips(mode)
                 }
@@ -879,7 +989,7 @@ class SettingsActivity : AppCompatActivity() {
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 setOnClickListener {
                     if (activePair == opt) return@setOnClickListener
-                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                    OrbitUi.haptic(this, HapticPreset.TAP)
                     graph.store.updatePrefs { it.copy(gridColumns = c, gridRows = r) }
                     syncGridChips(opt)
                 }
@@ -894,6 +1004,249 @@ class SettingsActivity : AppCompatActivity() {
         contentCol.addView(card)
     }
 
+    private fun addIconShapePicker(active: IconShape, pos: OrbitUi.SegmentPos) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+        }
+        val labelRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        labelRow.addView(iconBadge(R.drawable.ic_apps), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            marginEnd = dp(12)
+        })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(this).apply {
+            text = "Material 3 Expressive Icon Shape"
+            textSize = 15f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        val summaryView = TextView(this).apply {
+            text = "Selected: ${iconShapeLabel(active)}"
+            textSize = 12.5f
+            setTextColor(palette.onSurfaceVariant)
+        }
+        col.addView(summaryView)
+        labelRow.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(labelRow)
+
+        val shapes = IconShape.values()
+        var currentActive = active
+        val tileRefs = ArrayList<Triple<IconShape, LinearLayout, Pair<ImageView, TextView>>>(shapes.size)
+
+        fun syncShapeTiles(selectedShape: IconShape) {
+            currentActive = selectedShape
+            summaryView.text = "Selected: ${iconShapeLabel(selectedShape)}"
+            for ((shape, container, views) in tileRefs) {
+                val (previewView, titleView) = views
+                val selected = shape == selectedShape
+                container.background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(16).toFloat(),
+                    palette = palette,
+                    strokeColor = if (selected) palette.primary else 0,
+                    strokePx = if (selected) dp(1) else 0
+                )
+                previewView.setImageDrawable(
+                    ExpressiveIconShapes.previewDrawable(
+                        shape = shape,
+                        fillColor = if (selected) palette.primary else ((0x38 shl 24) or (palette.primary and 0x00FFFFFF)),
+                        strokeColor = if (selected) palette.onPrimaryContainer else palette.outlineVariant,
+                        strokeWidthPx = dp(1).toFloat()
+                    )
+                )
+                titleView.setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            }
+        }
+
+        // 2 rows of 3 expressive shapes
+        for (rowStart in shapes.indices step 3) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, 0)
+            }
+            for (c in 0 until 3) {
+                val idx = rowStart + c
+                if (idx >= shapes.size) break
+                val shape = shapes[idx]
+                val preview = ImageView(this)
+                val label = TextView(this).apply {
+                    text = iconShapeLabel(shape)
+                    textSize = 11.5f
+                    maxLines = 1
+                    gravity = Gravity.CENTER
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                }
+                val tile = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(10), dp(8), dp(8))
+                    addView(preview, LinearLayout.LayoutParams(dp(30), dp(30)).apply { bottomMargin = dp(6) })
+                    addView(label)
+                    setOnClickListener {
+                        if (currentActive == shape) return@setOnClickListener
+                        OrbitUi.haptic(this, HapticPreset.TAP)
+                        scaleX = 0.93f
+                        scaleY = 0.93f
+                        SpringPhysics.releaseBounce(this)
+                        graph.store.updatePrefs { it.copy(iconShape = shape) }
+                        syncIconPipelineStyle()
+                        syncShapeTiles(shape)
+                    }
+                }
+                tileRefs += Triple(shape, tile, preview to label)
+                row.addView(tile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (c < 2) marginEnd = dp(8)
+                })
+            }
+            card.addView(row)
+        }
+        syncShapeTiles(active)
+        contentCol.addView(card)
+    }
+
+    private fun addDockSearchActionPicker(active: DockSearchAction, pos: OrbitUi.SegmentPos) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+        }
+        val labelRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        labelRow.addView(iconBadge(R.drawable.ic_search), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            marginEnd = dp(12)
+        })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(this).apply {
+            text = "Dock Search Shortcut Chip"
+            textSize = 15f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        val summaryView = TextView(this).apply {
+            text = "Quick action inside Dock search bar: ${dockActionLabel(active)}"
+            textSize = 12.5f
+            setTextColor(palette.onSurfaceVariant)
+        }
+        col.addView(summaryView)
+        labelRow.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(labelRow)
+
+        val actions = DockSearchAction.values()
+        var currentActive = active
+        val chipRefs = ArrayList<Triple<DockSearchAction, LinearLayout, Pair<ImageView, TextView>>>(actions.size)
+
+        fun syncActionChips(selectedAction: DockSearchAction) {
+            currentActive = selectedAction
+            summaryView.text = "Quick action inside Dock search bar: ${dockActionLabel(selectedAction)}"
+            for ((act, container, views) in chipRefs) {
+                val (iv, tv) = views
+                val selected = act == selectedAction
+                container.background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette
+                )
+                val fg = if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant
+                iv.setColorFilter(fg)
+                tv.setTextColor(fg)
+            }
+        }
+
+        for (rowStart in actions.indices step 3) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, 0)
+            }
+            for (c in 0 until 3) {
+                val idx = rowStart + c
+                if (idx >= actions.size) break
+                val action = actions[idx]
+                val iv = ImageView(this).apply {
+                    setImageDrawable(ContextCompat.getDrawable(this@SettingsActivity, dockActionIconRes(action)))
+                }
+                val tv = TextView(this).apply {
+                    text = dockActionLabel(action)
+                    textSize = 11.5f
+                    maxLines = 1
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                }
+                val chip = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(9), dp(8), dp(9))
+                    addView(iv, LinearLayout.LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(5) })
+                    addView(tv)
+                    setOnClickListener {
+                        if (currentActive == action) return@setOnClickListener
+                        OrbitUi.haptic(this, HapticPreset.TAP)
+                        graph.store.updatePrefs { it.copy(dockSearchAction = action) }
+                        syncActionChips(action)
+                    }
+                }
+                chipRefs += Triple(action, chip, iv to tv)
+                row.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (c < 2) marginEnd = dp(6)
+                })
+            }
+            card.addView(row)
+        }
+        syncActionChips(active)
+        contentCol.addView(card)
+    }
+
+    private fun syncIconPipelineStyle() {
+        graph.iconPipeline.updateStyle(IconRenderStyle.from(graph.store.prefs.value, palette))
+    }
+
+    private fun iconShapeLabel(shape: IconShape): String = when (shape) {
+        IconShape.SQUIRCLE -> "Squircle"
+        IconShape.CIRCLE -> "Circle"
+        IconShape.COOKIE_4 -> "4-Cookie"
+        IconShape.COOKIE_7 -> "7-Cookie"
+        IconShape.ARCH -> "Arch"
+        IconShape.CLOVER -> "Clover"
+    }
+
+    private fun dockActionLabel(action: DockSearchAction): String = when (action) {
+        DockSearchAction.LENS -> "Lens"
+        DockSearchAction.VOICE -> "Voice"
+        DockSearchAction.SONG_SEARCH -> "Song"
+        DockSearchAction.TRANSLATE -> "Translate"
+        DockSearchAction.FLASHLIGHT -> "Light"
+        DockSearchAction.QUICK_NOTE -> "Note"
+    }
+
+    private fun dockActionIconRes(action: DockSearchAction): Int = when (action) {
+        DockSearchAction.LENS -> R.drawable.ic_lens
+        DockSearchAction.VOICE -> R.drawable.ic_mic
+        DockSearchAction.SONG_SEARCH -> R.drawable.ic_music_note
+        DockSearchAction.TRANSLATE -> R.drawable.ic_translate
+        DockSearchAction.FLASHLIGHT -> R.drawable.ic_flashlight
+        DockSearchAction.QUICK_NOTE -> R.drawable.ic_note
+    }
+
     private fun addSwitch(
         iconRes: Int,
         title: String,
@@ -901,7 +1254,7 @@ class SettingsActivity : AppCompatActivity() {
         checked: Boolean,
         pos: OrbitUi.SegmentPos,
         onChange: (Boolean) -> Unit
-    ) {
+    ): MaterialSwitch {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -939,6 +1292,7 @@ class SettingsActivity : AppCompatActivity() {
         })
         row.addView(sw)
         contentCol.addView(row)
+        return sw
     }
 
     private fun addActionRow(

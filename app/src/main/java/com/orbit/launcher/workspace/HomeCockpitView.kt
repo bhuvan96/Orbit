@@ -1010,17 +1010,24 @@ class HomeCockpitView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (h > 0 && h != oldh) {
-            post {
-                val page = lastRenderedPage
-                val layout = lastRenderedLayout
-                val catalog = lastRenderedCatalog
-                val pipeline = lastRenderedPipeline
-                val prefs = lastRenderedPrefs
-                if (page != null && layout != null && catalog != null && pipeline != null && prefs != null) {
+        if (h <= 0 || h == oldh) return
+        val isPostLayoutResize = oldh > 0
+        if (!isPostLayoutResize && currentRows > 0 &&
+            computeSharedCellHeightPx(currentRows) == unifiedGrid.cellHeightPx
+        ) {
+            return
+        }
+        post {
+            val page = lastRenderedPage
+            val layout = lastRenderedLayout
+            val catalog = lastRenderedCatalog
+            val pipeline = lastRenderedPipeline
+            val prefs = lastRenderedPrefs
+            if (page != null && layout != null && catalog != null && pipeline != null && prefs != null) {
+                if (isPostLayoutResize) {
                     lastGridSignature = null
-                    renderPage(page, layout, catalog, pipeline, prefs, renderedBadges)
                 }
+                renderPage(page, layout, catalog, pipeline, prefs, renderedBadges)
             }
         }
     }
@@ -1088,6 +1095,9 @@ class HomeCockpitView @JvmOverloads constructor(
             append(cols).append('|').append(rows).append('|').append(cellH).append('|')
             append(editMode).append('|').append(palette.paletteHash).append('|')
             append(prefs.focusMode.name).append('|').append(prefs.mindfulPackages.size).append('|')
+            append(prefs.showHomeLabels).append('|').append(prefs.iconShape.name).append('|')
+            append(prefs.themedIcons).append('|').append(prefs.autoMonochrome).append('|')
+            append(prefs.blurEnabled).append('|')
             for (w in effectiveWidgets) {
                 append("W:").append(w.id).append('@').append(w.col).append(',').append(w.row)
                     .append(',').append(w.colSpan).append('x').append(w.rowSpan)
@@ -1180,8 +1190,8 @@ class HomeCockpitView @JvmOverloads constructor(
             activeTileIds += item.id
             val tile = tilePool.getOrPut(item.id) { IconTileView(context) }
             tile.cancelPendingLongPress()
-            tile.translationX = 0f
-            tile.translationY = 0f
+            SpringPhysics.resetTransforms(tile)
+            tile.alpha = 1f
             tile.enableLongPressDrag = true
             tile.onLongPressArmed = {
                 if (!editMode && !isInWidgetPlacementMode() && touchMode == TouchMode.IDLE && renderedIdx in renderedTiles.indices) {
@@ -1203,7 +1213,7 @@ class HomeCockpitView @JvmOverloads constructor(
                         prefs = prefs,
                         badgeCount = count,
                         hasPopupWidget = hasPopup,
-                        showLabel = true,
+                        showLabel = prefs.showHomeLabels,
                         iconSizeDp = 59
                     )
                     tile.onClick = { onAppClick?.invoke(entry, tile) }
@@ -1221,7 +1231,7 @@ class HomeCockpitView @JvmOverloads constructor(
                         palette = palette,
                         prefs = prefs,
                         badgeCount = folderBadges,
-                        showLabel = true,
+                        showLabel = prefs.showHomeLabels,
                         iconSizeDp = 59
                     )
                     if (item.isCoverFolder) {

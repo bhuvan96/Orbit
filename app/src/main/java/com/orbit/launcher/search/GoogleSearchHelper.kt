@@ -86,6 +86,37 @@ object GoogleSearchHelper {
         return false
     }
 
+    fun openSongSearch(context: Context): Boolean {
+        val googleMusic = Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH").apply {
+            setPackage(GOOGLE_APP_PACKAGE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (tryStart(context, googleMusic)) return true
+
+        val genericMusic = Intent("android.intent.action.MUSIC_SEARCH").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (tryStart(context, genericMusic)) return true
+
+        return openVoiceSearch(context)
+    }
+
+    fun openTranslate(context: Context): Boolean {
+        val translateLaunch = context.packageManager
+            .getLaunchIntentForPackage("com.google.android.apps.translate")
+            ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        if (translateLaunch != null && tryStart(context, translateLaunch)) return true
+
+        val lensTranslate = Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens")).apply {
+            setPackage(GOOGLE_APP_PACKAGE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (tryStart(context, lensTranslate)) return true
+
+        Toast.makeText(context, "Google Translate not installed", Toast.LENGTH_SHORT).show()
+        return false
+    }
+
     private fun tryStart(context: Context, intent: Intent): Boolean =
         runCatching {
             context.startActivity(intent)

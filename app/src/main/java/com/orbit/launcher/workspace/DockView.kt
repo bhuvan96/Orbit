@@ -15,11 +15,14 @@ import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.DockSearchAction
+import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -127,10 +130,11 @@ class DockView @JvmOverloads constructor(
     private val googleBtn = ImageView(context)
     private val searchText = TextView(context)
     private val micBtn = ImageView(context)
-    private val lensBtn = ImageView(context)
+    private val quickActionBtn = ImageView(context)
     private val settingsBtn = ImageView(context)
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
+    private var activeSearchAction: DockSearchAction = DockSearchAction.LENS
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val winLoc = IntArray(2)
     private val dockTiles = ArrayList<IconTileView>(5)
@@ -156,6 +160,7 @@ class DockView @JvmOverloads constructor(
     var onOpenGoogleSearch: (() -> Unit)? = null
     var onOpenVoiceSearch: (() -> Unit)? = null
     var onOpenGoogleLens: (() -> Unit)? = null
+    var onQuickActionClick: ((DockSearchAction) -> Unit)? = null
     var onOpenSettings: (() -> Unit)? = null
 
     init {
@@ -173,83 +178,124 @@ class DockView @JvmOverloads constructor(
         }
         addView(dockRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
+        // Android 17 slimmer frosted search capsule
         searchPill.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            setOnClickListener { onOpenPalette?.invoke("") }
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticPreset.TAP)
+                onOpenPalette?.invoke("")
+            }
         }
         googleBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_google_g))
+            contentDescription = "Google Search"
             setPadding(dp(5), dp(5), dp(5), dp(5))
-            setOnClickListener { onOpenGoogleSearch?.invoke() }
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticPreset.TAP)
+                onOpenGoogleSearch?.invoke()
+            }
         }
         searchText.apply {
             text = context.getString(R.string.dock_search_hint)
-            textSize = 14.5f
+            textSize = 14f
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         micBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_mic))
+            contentDescription = "Voice Search"
             setPadding(dp(6), dp(6), dp(6), dp(6))
-            setOnClickListener { onOpenVoiceSearch?.invoke() }
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticPreset.TAP)
+                onOpenVoiceSearch?.invoke()
+            }
         }
-        lensBtn.apply {
-            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_lens))
+        quickActionBtn.apply {
             setPadding(dp(6), dp(6), dp(6), dp(6))
-            setOnClickListener { onOpenGoogleLens?.invoke() }
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticPreset.TAP)
+                val custom = onQuickActionClick
+                if (custom != null) {
+                    custom.invoke(activeSearchAction)
+                } else {
+                    onOpenGoogleLens?.invoke()
+                }
+            }
         }
         settingsBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_settings))
+            contentDescription = "Orbit Settings"
             setPadding(dp(6), dp(6), dp(6), dp(6))
-            setOnClickListener { onOpenSettings?.invoke() }
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticPreset.TAP)
+                onOpenSettings?.invoke()
+            }
         }
 
-        searchPill.addView(googleBtn, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(6) })
+        searchPill.addView(googleBtn, LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(6) })
         searchPill.addView(searchText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        searchPill.addView(micBtn, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(2) })
-        searchPill.addView(lensBtn, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(2) })
-        searchPill.addView(settingsBtn, LayoutParams(dp(32), dp(32)))
+        searchPill.addView(micBtn, LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(3) })
+        searchPill.addView(quickActionBtn, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(3) })
+        searchPill.addView(settingsBtn, LayoutParams(dp(30), dp(30)))
 
         addView(searchPill, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(10)
+            topMargin = dp(8)
         })
 
+        applyQuickActionChip(activeSearchAction)
         applyPalette(palette)
+    }
+
+    private fun applyQuickActionChip(action: DockSearchAction) {
+        activeSearchAction = action
+        val iconRes = when (action) {
+            DockSearchAction.LENS -> R.drawable.ic_lens
+            DockSearchAction.VOICE -> R.drawable.ic_mic
+            DockSearchAction.SONG_SEARCH -> R.drawable.ic_music_note
+            DockSearchAction.TRANSLATE -> R.drawable.ic_translate
+            DockSearchAction.FLASHLIGHT -> R.drawable.ic_flashlight
+            DockSearchAction.QUICK_NOTE -> R.drawable.ic_note
+        }
+        quickActionBtn.setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+        quickActionBtn.contentDescription = action.displayName
+        // Avoid duplicating the mic button when Voice Search is chosen as the primary action chip
+        micBtn.visibility = if (action == DockSearchAction.VOICE) GONE else VISIBLE
     }
 
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
         applyDockRowBackground()
 
-        val pillAlpha = if (palette.isNightMode) 0xCC else 0xE6
-        searchPill.background = OrbitUi.rippleCard(
-            fillColor = (pillAlpha shl 24) or (palette.surfaceContainerHighest and 0x00FFFFFF),
-            radiusPx = dp(28).toFloat(),
+        searchPill.background = OrbitUi.frostedCard(
             palette = palette,
-            strokeColor = (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF),
-            strokePx = dp(1)
+            radiusPx = dp(24).toFloat(),
+            strokePx = dp(1),
+            elevated = true
         )
         searchText.setTextColor(palette.onSurfaceVariant)
-        googleBtn.background = OrbitUi.rippleCard(0x00000000, dp(16).toFloat(), palette)
+        googleBtn.background = OrbitUi.rippleCard(0x00000000, dp(15).toFloat(), palette)
         micBtn.setColorFilter(palette.onSurfaceVariant)
-        micBtn.background = OrbitUi.rippleCard(0x00000000, dp(16).toFloat(), palette)
-        lensBtn.setColorFilter(palette.onSurfaceVariant)
-        lensBtn.background = OrbitUi.rippleCard(0x00000000, dp(16).toFloat(), palette)
+        micBtn.background = OrbitUi.rippleCard(0x00000000, dp(15).toFloat(), palette)
+        quickActionBtn.setColorFilter(palette.onPrimaryContainer)
+        quickActionBtn.background = OrbitUi.rippleCard(
+            fillColor = (0xCC shl 24) or (palette.primaryContainer and 0x00FFFFFF),
+            radiusPx = dp(16).toFloat(),
+            palette = palette
+        )
         settingsBtn.setColorFilter(palette.onSurfaceVariant)
-        settingsBtn.background = OrbitUi.rippleCard(0x00000000, dp(16).toFloat(), palette)
+        settingsBtn.background = OrbitUi.rippleCard(0x00000000, dp(15).toFloat(), palette)
     }
 
     private fun applyDockRowBackground() {
-        val dockAlpha = if (palette.isNightMode) 0xB8 else 0xD2
         dockRow.background = GradientDrawable().apply {
             cornerRadius = dp(28).toFloat()
-            setColor((dockAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF))
+            setColor(OrbitUi.frostedSurfaceFill(palette, elevated = false))
             if (dropHighlighted) {
                 setStroke(dp(2), (0xCC shl 24) or (palette.primary and 0x00FFFFFF))
             } else {
-                setStroke(dp(1), (0x24 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+                setStroke(dp(1), OrbitUi.frostedStrokeColor(palette))
             }
         }
     }
@@ -357,6 +403,9 @@ class DockView @JvmOverloads constructor(
         audioAppPackages: Set<String> = emptySet()
     ) {
         searchPill.visibility = if (prefs.showDockSearchPill) VISIBLE else GONE
+        if (activeSearchAction != prefs.dockSearchAction) {
+            applyQuickActionChip(prefs.dockSearchAction)
+        }
 
         val slots = DockResolver.resolve(
             dockItems = layout.dock,
@@ -400,6 +449,9 @@ class DockView @JvmOverloads constructor(
 
         val sig = buildString {
             append(palette.paletteHash).append('|').append(prefs.showDockSearchPill).append('|')
+            append(prefs.iconShape.name).append('|').append(prefs.themedIcons).append('|')
+            append(prefs.autoMonochrome).append('|').append(prefs.dockSearchAction.name).append('|')
+            append(prefs.blurEnabled).append('|')
             for ((slot, entry) in resolvedPairs) {
                 when (slot) {
                     is ResolvedDockSlot.Pinned -> when (val item = slot.item) {
@@ -465,6 +517,7 @@ class DockView @JvmOverloads constructor(
             activePoolKeys += poolKey
             val tile = dockTilePool.getOrPut(poolKey) { IconTileView(context) }
             tile.cancelPendingLongPress()
+            SpringPhysics.resetTransforms(tile)
             tile.alpha = 1f
 
             when (slot) {

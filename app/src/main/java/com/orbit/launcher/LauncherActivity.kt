@@ -20,6 +20,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -27,6 +28,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -34,9 +37,11 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.IconRenderStyle
 import com.orbit.launcher.apps.ProfileKind
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.BlurEngine
+import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.HomePage
@@ -44,13 +49,17 @@ import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.PopupWidgetBinding
+import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.SwipeDownAction
+import com.orbit.launcher.core.WallpaperDepthEngine
 import com.orbit.launcher.core.WidgetPlacement
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.search.ClipboardVault
 import com.orbit.launcher.search.CommandPaletteOverlay
 import com.orbit.launcher.search.GoogleSearchHelper
+import com.orbit.launcher.search.SystemCommands
 import com.orbit.launcher.smartspace.AudioOutputDevice
 import com.orbit.launcher.smartspace.AudioRouteKind
 import com.orbit.launcher.smartspace.OrbitNotificationListener
@@ -96,6 +105,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var popupWidgetOverlay: PopupWidgetOverlay
     private lateinit var mindfulPauseOverlay: MindfulPauseOverlay
     private lateinit var blurEngine: BlurEngine
+    private lateinit var wallpaperDepthEngine: WallpaperDepthEngine
     private lateinit var dragController: WorkspaceDragController
 
     private val clipboardVault = ClipboardVault()
@@ -402,6 +412,10 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         blurEngine = BlurEngine(this, pager, bottomChrome)
+        wallpaperDepthEngine = WallpaperDepthEngine(this, rootFrame)
+        blurEngine.setProgressListener { progress ->
+            wallpaperDepthEngine.setOverlayProgress(progress)
+        }
 
         wireCockpit()
         setupInsets()
@@ -440,6 +454,8 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onPause() {
         blurEngine.clear()
+        if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.clearZoom()
+        PlatformCapabilities.clearRefreshRateHint(pager)
         super.onPause()
     }
 
@@ -472,6 +488,7 @@ class LauncherActivity : AppCompatActivity() {
         graph.smartspace.onInactive()
         runCatching { graph.widgetHost.stopListening() }
         blurEngine.clear()
+        if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.clearZoom()
         super.onStop()
     }
 
@@ -758,6 +775,16 @@ class LauncherActivity : AppCompatActivity() {
         dockView.onOpenGoogleSearch = { GoogleSearchHelper.openGoogleSearchBox(this) }
         dockView.onOpenVoiceSearch = { GoogleSearchHelper.openVoiceSearch(this) }
         dockView.onOpenGoogleLens = { GoogleSearchHelper.openGoogleLens(this) }
+        dockView.onQuickActionClick = { action ->
+            when (action) {
+                DockSearchAction.LENS -> GoogleSearchHelper.openGoogleLens(this)
+                DockSearchAction.VOICE -> GoogleSearchHelper.openVoiceSearch(this)
+                DockSearchAction.SONG_SEARCH -> GoogleSearchHelper.openSongSearch(this)
+                DockSearchAction.TRANSLATE -> GoogleSearchHelper.openTranslate(this)
+                DockSearchAction.FLASHLIGHT -> SystemCommands.execute(this, "flashlight")
+                DockSearchAction.QUICK_NOTE -> paletteOverlay.open("note ")
+            }
+        }
         dockView.onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
 
         drawerSheet.onAppClick = { entry, v ->
@@ -773,14 +800,16 @@ class LauncherActivity : AppCompatActivity() {
         drawerSheet.onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
         drawerSheet.onTogglePrivateSpace = { unlock -> graph.catalog.lockOrUnlockPrivateSpace(unlock) }
 
-        val openFolder: (WorkspaceItem.Folder, View) -> Unit = { folder, _ ->
+        val openFolder: (WorkspaceItem.Folder, View) -> Unit = { folder, sourceView ->
+            val anchorRect = Rect().apply { sourceView.getGlobalVisibleRect(this) }
             folderOverlay.open(
                 folder = folder,
                 layout = graph.store.layout.value,
                 catalog = graph.catalog,
                 iconPipeline = graph.iconPipeline,
                 prefs = graph.store.prefs.value,
-                badges = OrbitNotificationListener.snapshot.value.badgeCounts
+                badges = OrbitNotificationListener.snapshot.value.badgeCounts,
+                anchorRect = anchorRect.takeUnless { it.isEmpty }
             )
         }
         val folderMenu: (WorkspaceItem.Folder, View) -> Unit = { folder, _ ->
@@ -948,6 +977,9 @@ class LauncherActivity : AppCompatActivity() {
 
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+                if (::wallpaperDepthEngine.isInitialized) {
+                    wallpaperDepthEngine.onPageScrolled(position, positionOffset, currentPagerPageIds.size)
+                }
                 if (!feedPageEnabled) {
                     bottomChrome.visibility = View.VISIBLE
                     bottomChrome.alpha = 1f
@@ -979,10 +1011,18 @@ class LauncherActivity : AppCompatActivity() {
             }
 
             override fun onPageScrollStateChanged(state: Int) {
-                if (state == ViewPager2.SCROLL_STATE_DRAGGING) {
-                    homePageViews.values.forEach { it.cancelAllPendingTouches() }
-                } else if (state == ViewPager2.SCROLL_STATE_IDLE) {
-                    if (::dragController.isInitialized) dragController.onPagerSettled()
+                when (state) {
+                    ViewPager2.SCROLL_STATE_DRAGGING -> {
+                        PlatformCapabilities.requestHighRefreshRate(pager)
+                        homePageViews.values.forEach { it.cancelAllPendingTouches() }
+                    }
+                    ViewPager2.SCROLL_STATE_SETTLING -> {
+                        PlatformCapabilities.requestHighRefreshRate(pager)
+                    }
+                    ViewPager2.SCROLL_STATE_IDLE -> {
+                        PlatformCapabilities.clearRefreshRateHint(pager)
+                        if (::dragController.isInitialized) dragController.onPagerSettled()
+                    }
                 }
             }
         })
@@ -1144,6 +1184,8 @@ class LauncherActivity : AppCompatActivity() {
         class PageVH(val container: FrameLayout) : RecyclerView.ViewHolder(container)
 
         private var slots: List<PagerSlot> = emptyList()
+        private val stableIds = HashMap<String, Long>(16)
+        private var nextStableId = 1L
 
         init {
             setHasStableIds(true)
@@ -1166,7 +1208,8 @@ class LauncherActivity : AppCompatActivity() {
 
         override fun getItemCount(): Int = slots.size
 
-        override fun getItemId(position: Int): Long = slots[position].id.hashCode().toLong()
+        override fun getItemId(position: Int): Long =
+            stableIds.getOrPut(slots[position].id) { nextStableId++ }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
             val container = FrameLayout(parent.context).apply {
@@ -1266,7 +1309,20 @@ class LauncherActivity : AppCompatActivity() {
                         RenderPayload(prefs, layout, catalogSnap, badgeCounts, counts, recents)
                     }.distinctUntilChanged().collect { payload ->
                         latestRenderPayload = payload
+                        val currentPalette = OrbitTheme.resolve(this@LauncherActivity)
+                        val iconStyleChanged = graph.iconPipeline.updateStyle(
+                            IconRenderStyle.from(payload.prefs, currentPalette)
+                        )
                         blurEngine.setEnabled(payload.prefs.blurEnabled)
+                        if (::wallpaperDepthEngine.isInitialized) {
+                            wallpaperDepthEngine.setParallaxEnabled(payload.prefs.wallpaperParallaxEnabled)
+                            wallpaperDepthEngine.setZoomEnabled(payload.prefs.blurEnabled)
+                        }
+                        if (iconStyleChanged) {
+                            drawerSheet.applyTheme(currentPalette, payload.prefs)
+                            paletteOverlay.applyTheme(currentPalette, payload.prefs)
+                            dockView.applyPalette(currentPalette)
+                        }
                         feedPane.updateFocusMode(payload.prefs.focusMode)
                         val pages = payload.layout.effectivePages()
                         currentHomePageCount = pages.size
@@ -1356,6 +1412,7 @@ class LauncherActivity : AppCompatActivity() {
     private fun applyPaletteToAll() {
         val palette = OrbitTheme.resolve(this)
         val prefs = graph.store.prefs.value
+        val iconStyleChanged = graph.iconPipeline.updateStyle(IconRenderStyle.from(prefs, palette))
         homePageViews.values.forEach { it.applyPalette(palette) }
         dockView.applyPalette(palette)
         applyEditBottomBarPalette(palette)
@@ -1368,6 +1425,23 @@ class LauncherActivity : AppCompatActivity() {
         mindfulPauseOverlay.applyPalette(palette)
         if (::dragController.isInitialized) {
             dragController.applyPalette(palette)
+        }
+        // Rebind Home & Dock icons live when wallpaper colors change while Themed Icons are active
+        if (iconStyleChanged) {
+            latestRenderPayload?.let { payload ->
+                val filteredBadges = filteredBadgesFor(payload)
+                renderDock(payload, filteredBadges)
+                payload.layout.effectivePages().forEachIndexed { idx, page ->
+                    obtainHomePageView(page, idx).renderPage(
+                        page = page,
+                        layout = payload.layout,
+                        catalog = graph.catalog,
+                        iconPipeline = graph.iconPipeline,
+                        prefs = payload.prefs,
+                        badges = filteredBadges
+                    )
+                }
+            }
         }
     }
 
@@ -2152,9 +2226,94 @@ class LauncherActivity : AppCompatActivity() {
         return closed
     }
 
+    private enum class PredictiveBackTarget {
+        NONE,
+        MINDFUL,
+        PALETTE,
+        POPUP_WIDGET,
+        FOLDER,
+        DRAWER,
+        PAGER_RETURN
+    }
+
+    private fun resolveActiveBackTarget(): PredictiveBackTarget = when {
+        mindfulPauseOverlay.isOpen -> PredictiveBackTarget.MINDFUL
+        paletteOverlay.isOpen -> PredictiveBackTarget.PALETTE
+        popupWidgetOverlay.isOpen -> PredictiveBackTarget.POPUP_WIDGET
+        folderOverlay.isOpen -> PredictiveBackTarget.FOLDER
+        drawerSheet.isOpen -> PredictiveBackTarget.DRAWER
+        else -> {
+            val homeIndex = if (feedPageEnabled) 1 else 0
+            if (pager.currentItem != homeIndex) PredictiveBackTarget.PAGER_RETURN else PredictiveBackTarget.NONE
+        }
+    }
+
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            private var activeTarget: PredictiveBackTarget = PredictiveBackTarget.NONE
+
+            override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                activeTarget = resolveActiveBackTarget()
+                when (activeTarget) {
+                    PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackStart()
+                    PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackStart()
+                    PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackStart()
+                    PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackStart()
+                    PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackStart()
+                    PredictiveBackTarget.PAGER_RETURN -> {
+                        PlatformCapabilities.requestHighRefreshRate(pager)
+                        SpringPhysics.cancel(pager, DynamicAnimation.TRANSLATION_X)
+                    }
+                    PredictiveBackTarget.NONE -> Unit
+                }
+            }
+
+            override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                val p = backEvent.progress.coerceIn(0f, 1f)
+                val fromLeft = backEvent.swipeEdge == BackEventCompat.EDGE_LEFT
+                when (activeTarget) {
+                    PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackProgress(p, fromLeft)
+                    PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackProgress(p, fromLeft)
+                    PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackProgress(p, fromLeft)
+                    PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackProgress(p, fromLeft)
+                    PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackProgress(p, fromLeft)
+                    PredictiveBackTarget.PAGER_RETURN -> {
+                        val homeIndex = if (feedPageEnabled) 1 else 0
+                        val towardHome = if (pager.currentItem < homeIndex) -1f else 1f
+                        pager.translationX = towardHome * dp(28) * p
+                    }
+                    PredictiveBackTarget.NONE -> Unit
+                }
+            }
+
+            override fun handleOnBackCancelled() {
+                when (activeTarget) {
+                    PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackCancel()
+                    PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackCancel()
+                    PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackCancel()
+                    PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackCancel()
+                    PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackCancel()
+                    PredictiveBackTarget.PAGER_RETURN -> {
+                        SpringPhysics.animate(
+                            pager,
+                            DynamicAnimation.TRANSLATION_X,
+                            0f,
+                            stiffness = SpringForce.STIFFNESS_MEDIUM,
+                            onEnd = { PlatformCapabilities.clearRefreshRateHint(pager) }
+                        )
+                    }
+                    PredictiveBackTarget.NONE -> Unit
+                }
+                activeTarget = PredictiveBackTarget.NONE
+            }
+
             override fun handleOnBackPressed() {
+                if (activeTarget == PredictiveBackTarget.PAGER_RETURN && pager.translationX != 0f) {
+                    SpringPhysics.cancel(pager, DynamicAnimation.TRANSLATION_X)
+                    pager.translationX = 0f
+                    PlatformCapabilities.clearRefreshRateHint(pager)
+                }
+                activeTarget = PredictiveBackTarget.NONE
                 if (closeAllOverlays()) return
                 val canceledPlacement = homePageViews.values.any { page ->
                     if (page.isInWidgetPlacementMode()) {

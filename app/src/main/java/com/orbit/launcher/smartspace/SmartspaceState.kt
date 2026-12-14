@@ -1,6 +1,7 @@
 package com.orbit.launcher.smartspace
 
 import android.app.PendingIntent
+import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.OrbitPrefs
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -36,7 +37,8 @@ sealed interface SmartspaceCard {
         val title: String,
         val text: String,
         val chipText: String = "LIVE",
-        val contentIntent: PendingIntent? = null
+        val contentIntent: PendingIntent? = null,
+        val progress: LiveProgressInfo? = null
     ) : SmartspaceCard {
         override val priorityRank: Int = 1
         override val id: String = "live_$key"
@@ -143,7 +145,8 @@ object SmartspacePrioritizer {
                     title = live.title,
                     text = live.text,
                     chipText = live.chipText,
-                    contentIntent = live.contentIntent
+                    contentIntent = live.contentIntent,
+                    progress = live.progress
                 )
             }
         }

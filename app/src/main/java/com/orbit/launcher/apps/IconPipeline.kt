@@ -9,12 +9,13 @@ import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -22,6 +23,9 @@ import android.util.LruCache
 import android.widget.ImageView
 import com.orbit.launcher.R
 import com.orbit.launcher.core.AppKey
+import com.orbit.launcher.core.IconShape
+import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitPrefs
 import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -30,26 +34,54 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Two-lane priority off-UI-thread icon renderer with bounded LruCache.
- *
- * Improvements for 120Hz fluidity:
- * - Visible UI icon binds ([PRIORITY_UI]) always preempt background [prewarm] tasks.
- * - Zero blank-flash on cache miss: keeps existing bitmap when rebinding the same app,
- *   or displays a subtle reused squircle placeholder when recycling a view to a different app.
- * - Reuses cached [LauncherActivityInfo] from [AppCatalog] to avoid per-icon IPC.
- * - Supports targeted package invalidation when apps update or change icons.
+ * Active global rendering configuration for [IconPipeline].
+ */
+data class IconRenderStyle(
+    val shape: IconShape = IconShape.SQUIRCLE,
+    val themedIcons: Boolean = false,
+    val autoMonochrome: Boolean = false,
+    val paletteHash: Int = 0,
+    val plateColor: Int = 0xFF1F2B3D.toInt(),
+    val glyphColor: Int = 0xFFD8E6FF.toInt()
+) {
+    val effectivePaletteHash: Int
+        get() = if (themedIcons) paletteHash else 0
+
+    companion object {
+        fun from(prefs: OrbitPrefs, palette: OrbitPalette): IconRenderStyle = IconRenderStyle(
+            shape = prefs.iconShape,
+            themedIcons = prefs.themedIcons,
+            autoMonochrome = prefs.autoMonochrome,
+            paletteHash = palette.paletteHash,
+            plateColor = palette.primaryContainer,
+            glyphColor = palette.onPrimaryContainer
+        )
+    }
+}
+
+/**
+ * Cache key uniquely identifying a rendered icon bitmap across shape, Material You theming,
+ * auto-monochrome synthesis, and live wallpaper palette changes.
+ */
+data class IconCacheKey(
+    val storageKey: String,
+    val packageName: String,
+    val sizePx: Int,
+    val paused: Boolean,
+    val shape: IconShape,
+    val themedIcons: Boolean,
+    val autoMonochrome: Boolean,
+    val paletteHash: Int
+)
+
+/**
+ * Two-lane priority off-UI-thread icon renderer with bounded LruCache,
+ * Material 3 Expressive icon shape masks, and Universal Auto-Monochrome Material You icons.
  */
 class IconPipeline(
     private val context: Context,
     private val activityInfoLookup: ((AppKey) -> LauncherActivityInfo?)? = null
 ) {
-
-    private data class IconKey(
-        val storageKey: String,
-        val packageName: String,
-        val sizePx: Int,
-        val paused: Boolean
-    )
 
     private class PriorityTask(
         val priority: Int,
@@ -67,6 +99,9 @@ class IconPipeline(
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val seqGen = AtomicLong(0L)
+
+    @Volatile
+    private var activeStyle: IconRenderStyle = IconRenderStyle()
 
     private val executor = ThreadPoolExecutor(
         1,
@@ -86,32 +121,51 @@ class IconPipeline(
         (Runtime.getRuntime().maxMemory() / 12L).toInt()
     )
 
-    private val cache = object : LruCache<IconKey, Bitmap>(maxCacheBytes) {
-        override fun sizeOf(key: IconKey, value: Bitmap): Int = value.allocationByteCount
+    private val cache = object : LruCache<IconCacheKey, Bitmap>(maxCacheBytes) {
+        override fun sizeOf(key: IconCacheKey, value: Bitmap): Int = value.allocationByteCount
     }
 
-    private val placeholderDrawable: GradientDrawable by lazy {
-        val density = context.resources.displayMetrics.density
-        GradientDrawable().apply {
-            cornerRadius = 16f * density
-            setColor(0x22808694)
+    /**
+     * Updates the active icon shape, theming mode, and wallpaper palette tokens.
+     * Returns true when visual styling changed so callers can rebind visible views.
+     */
+    fun updateStyle(style: IconRenderStyle): Boolean {
+        if (activeStyle == style) return false
+        val previous = activeStyle
+        activeStyle = style
+        // Evict stale entries when palette or shape changes to respect Android 17 memory budgets
+        if (previous.shape != style.shape ||
+            previous.themedIcons != style.themedIcons ||
+            previous.autoMonochrome != style.autoMonochrome ||
+            previous.effectivePaletteHash != style.effectivePaletteHash
+        ) {
+            cache.evictAll()
         }
+        return true
     }
 
-    private fun keyFor(entry: AppEntry, sizePx: Int): IconKey = IconKey(
+    fun currentStyle(): IconRenderStyle = activeStyle
+
+    fun keyFor(
+        entry: AppEntry,
+        sizePx: Int,
+        style: IconRenderStyle = activeStyle
+    ): IconCacheKey = buildCacheKey(
         storageKey = entry.key.storageKey,
         packageName = entry.key.packageName,
         sizePx = sizePx,
-        paused = entry.isPaused
+        paused = entry.isPaused,
+        style = style
     )
 
     fun getCached(entry: AppEntry, sizePx: Int): Bitmap? {
-        return cache.get(keyFor(entry, sizePx))
+        return cache.get(keyFor(entry, sizePx, activeStyle))
     }
 
     fun bind(imageView: ImageView, entry: AppEntry, sizePx: Int) {
-        val key = keyFor(entry, sizePx)
-        val prevKey = imageView.getTag(R.id.orbit_icon_tag) as? IconKey
+        val style = activeStyle
+        val key = keyFor(entry, sizePx, style)
+        val prevKey = imageView.getTag(R.id.orbit_icon_tag) as? IconCacheKey
         imageView.setTag(R.id.orbit_icon_tag, key)
 
         val cached = cache.get(key)
@@ -120,14 +174,19 @@ class IconPipeline(
             return
         }
 
-        // Zero-flicker cache miss: preserve current image if rebinding the same app;
-        // otherwise show a subtle placeholder so recycled tiles never show a stale neighbor icon.
+        // Zero-flicker cache miss: preserve current image if rebinding the same app (e.g. live
+        // wallpaper or shape update); otherwise show a subtle matching-shape placeholder.
         if (prevKey?.storageKey != key.storageKey || imageView.drawable == null) {
-            imageView.setImageDrawable(placeholderDrawable)
+            imageView.setImageDrawable(
+                ExpressiveIconShapes.previewDrawable(
+                    shape = style.shape,
+                    fillColor = 0x24808694
+                )
+            )
         }
 
         enqueue(PRIORITY_UI) {
-            val bitmap = cache.get(key) ?: renderIcon(entry, sizePx)?.also {
+            val bitmap = cache.get(key) ?: renderIcon(entry, sizePx, style)?.also {
                 cache.put(key, it)
             }
             if (bitmap != null && !bitmap.isRecycled) {
@@ -141,8 +200,9 @@ class IconPipeline(
     }
 
     fun loadSyncForDrawable(entry: AppEntry, sizePx: Int): Bitmap? {
-        val key = keyFor(entry, sizePx)
-        return cache.get(key) ?: renderIcon(entry, sizePx)?.also {
+        val style = activeStyle
+        val key = keyFor(entry, sizePx, style)
+        return cache.get(key) ?: renderIcon(entry, sizePx, style)?.also {
             cache.put(key, it)
         }
     }
@@ -152,9 +212,15 @@ class IconPipeline(
         sizePx: Int,
         onLoaded: (List<Bitmap?>) -> Unit
     ) {
+        val style = activeStyle
         enqueue(PRIORITY_UI) {
             val bitmaps = entries.map { entry ->
-                if (entry == null) null else loadSyncForDrawable(entry, sizePx)
+                if (entry == null) {
+                    null
+                } else {
+                    val key = keyFor(entry, sizePx, style)
+                    cache.get(key) ?: renderIcon(entry, sizePx, style)?.also { cache.put(key, it) }
+                }
             }
             mainHandler.post { onLoaded(bitmaps) }
         }
@@ -176,13 +242,14 @@ class IconPipeline(
 
     fun prewarm(entries: List<AppEntry>, sizePx: Int) {
         if (entries.isEmpty()) return
+        val style = activeStyle
         // Enqueue per-item low-priority tasks so visible UI bind() requests always preempt prewarming.
         for (entry in entries) {
-            val key = keyFor(entry, sizePx)
+            val key = keyFor(entry, sizePx, style)
             if (cache.get(key) != null) continue
             enqueue(PRIORITY_PREWARM) {
-                if (cache.get(key) == null) {
-                    renderIcon(entry, sizePx)?.let { cache.put(key, it) }
+                if (cache.get(key) == null && activeStyle == style) {
+                    renderIcon(entry, sizePx, style)?.let { cache.put(key, it) }
                 }
             }
         }
@@ -192,10 +259,41 @@ class IconPipeline(
         executor.execute(PriorityTask(priority, seqGen.incrementAndGet(), action))
     }
 
-    private fun renderIcon(entry: AppEntry, sizePx: Int): Bitmap? {
+    private fun renderIcon(entry: AppEntry, sizePx: Int, style: IconRenderStyle): Bitmap? {
         val safeSize = sizePx.coerceIn(48, 256)
         val rawDrawable = resolveRawDrawable(entry) ?: return null
 
+        val themedBitmap = if (style.themedIcons) {
+            renderThemedOrNull(rawDrawable, safeSize, style)
+        } else {
+            null
+        }
+
+        val shaped = themedBitmap ?: renderFullColorShaped(rawDrawable, safeSize, style.shape)
+
+        val finalBitmap = if (entry.profile != ProfileKind.PERSONAL) {
+            val user = entry.user ?: Process.myUserHandle()
+            val badged = runCatching {
+                context.packageManager.getUserBadgedIcon(BitmapDrawable(context.resources, shaped), user)
+            }.getOrNull()
+            if (badged != null) {
+                val badgedOut = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+                val bc = Canvas(badgedOut)
+                badged.setBounds(0, 0, safeSize, safeSize)
+                badged.draw(bc)
+                shaped.recycle()
+                badgedOut
+            } else shaped
+        } else shaped
+
+        return applyPausedIfNeeded(finalBitmap, entry.isPaused)
+    }
+
+    private fun renderFullColorShaped(
+        rawDrawable: Drawable,
+        safeSize: Int,
+        shape: IconShape
+    ): Bitmap {
         val rawBmp = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
         val rawCanvas = Canvas(rawBmp)
         if (rawDrawable is AdaptiveIconDrawable) {
@@ -218,34 +316,117 @@ class IconPipeline(
 
         val out = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        val radius = safeSize * PIXEL_CORNER_RADIUS_FRACTION
         val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             shader = BitmapShader(rawBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         }
-        canvas.drawRoundRect(
-            RectF(0f, 0f, safeSize.toFloat(), safeSize.toFloat()),
-            radius,
-            radius,
-            shaderPaint
-        )
+        canvas.drawPath(ExpressiveIconShapes.getPath(shape, safeSize), shaderPaint)
         rawBmp.recycle()
+        return out
+    }
 
-        val finalBitmap = if (entry.profile != ProfileKind.PERSONAL) {
-            val user = entry.user ?: Process.myUserHandle()
-            val badged = runCatching {
-                context.packageManager.getUserBadgedIcon(BitmapDrawable(context.resources, out), user)
-            }.getOrNull()
-            if (badged != null) {
-                val badgedOut = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
-                val bc = Canvas(badgedOut)
-                badged.setBounds(0, 0, safeSize, safeSize)
-                badged.draw(bc)
-                out.recycle()
-                badgedOut
-            } else out
-        } else out
+    private fun renderThemedOrNull(
+        rawDrawable: Drawable,
+        safeSize: Int,
+        style: IconRenderStyle
+    ): Bitmap? {
+        // Path 1: Native Android 13+ AdaptiveIconDrawable <monochrome> layer
+        if (rawDrawable is AdaptiveIconDrawable) {
+            val mono = rawDrawable.monochrome
+            if (mono != null) {
+                return renderNativeMonochrome(mono, safeSize, style)
+            }
+        }
 
-        return applyPausedIfNeeded(finalBitmap, entry.isPaused)
+        // Path 2: Universal Auto-Monochrome silhouette synthesis (Android 16 QPR2 / 17 parity)
+        if (!style.autoMonochrome) return null
+        return renderAutoMonochrome(rawDrawable, safeSize, style)
+    }
+
+    private fun renderNativeMonochrome(
+        monochromeDrawable: Drawable,
+        safeSize: Int,
+        style: IconRenderStyle
+    ): Bitmap {
+        val out = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val shapePath = ExpressiveIconShapes.getPath(style.shape, safeSize)
+
+        val platePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.FILL
+            color = style.plateColor
+        }
+        canvas.drawPath(shapePath, platePaint)
+
+        val copy = monochromeDrawable.constantState?.newDrawable(context.resources)?.mutate()
+            ?: monochromeDrawable.mutate()
+        copy.colorFilter = PorterDuffColorFilter(style.glyphColor, PorterDuff.Mode.SRC_IN)
+        val pad = (safeSize * 0.25f).roundToInt()
+
+        canvas.save()
+        canvas.clipPath(shapePath)
+        copy.setBounds(-pad, -pad, safeSize + pad, safeSize + pad)
+        copy.draw(canvas)
+        canvas.restore()
+        return out
+    }
+
+    private fun renderAutoMonochrome(
+        rawDrawable: Drawable,
+        safeSize: Int,
+        style: IconRenderStyle
+    ): Bitmap {
+        // Sample at a compact working resolution (max 96px) for fast off-UI-thread extraction
+        val sampleSize = safeSize.coerceAtMost(96)
+        val scratch = Bitmap.createBitmap(sampleSize, sampleSize, Bitmap.Config.ARGB_8888)
+        val sc = Canvas(scratch)
+        val isAdaptiveFgOnly = rawDrawable is AdaptiveIconDrawable && rawDrawable.foreground != null
+
+        if (isAdaptiveFgOnly) {
+            val fg = (rawDrawable as AdaptiveIconDrawable).foreground!!
+            val copyFg = fg.constantState?.newDrawable(context.resources)?.mutate() ?: fg.mutate()
+            val pad = (sampleSize * 0.22f).roundToInt()
+            copyFg.setBounds(-pad, -pad, sampleSize + pad, sampleSize + pad)
+            copyFg.draw(sc)
+        } else {
+            val copy = rawDrawable.constantState?.newDrawable(context.resources)?.mutate() ?: rawDrawable.mutate()
+            copy.setBounds(0, 0, sampleSize, sampleSize)
+            copy.draw(sc)
+        }
+
+        val pixels = IntArray(sampleSize * sampleSize)
+        scratch.getPixels(pixels, 0, sampleSize, 0, 0, sampleSize, sampleSize)
+        scratch.recycle()
+
+        val alphaMask = AutoMonochromeEngine.extractSilhouetteAlpha(pixels, sampleSize, sampleSize)
+        val tintedPixels = AutoMonochromeEngine.tintMask(alphaMask, style.glyphColor)
+        val glyphBmp = Bitmap.createBitmap(tintedPixels, sampleSize, sampleSize, Bitmap.Config.ARGB_8888)
+
+        val out = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val shapePath = ExpressiveIconShapes.getPath(style.shape, safeSize)
+
+        val platePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.FILL
+            color = style.plateColor
+        }
+        canvas.drawPath(shapePath, platePaint)
+
+        // Adaptive foregrounds already contain safe-zone padding; legacy icons get a clean 16% inset
+        val inset = if (isAdaptiveFgOnly) {
+            (safeSize * 0.04f).roundToInt()
+        } else {
+            (safeSize * 0.16f).roundToInt()
+        }
+        val dstRect = Rect(inset, inset, safeSize - inset, safeSize - inset)
+        val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        canvas.save()
+        canvas.clipPath(shapePath)
+        canvas.drawBitmap(glyphBmp, null, dstRect, drawPaint)
+        canvas.restore()
+        glyphBmp.recycle()
+
+        return out
     }
 
     private fun resolveRawDrawable(entry: AppEntry): Drawable? {
@@ -272,9 +453,25 @@ class IconPipeline(
         return dimmed
     }
 
-    private companion object {
-        const val PRIORITY_UI = 0
-        const val PRIORITY_PREWARM = 1
-        const val PIXEL_CORNER_RADIUS_FRACTION = 0.315f
+    companion object {
+        private const val PRIORITY_UI = 0
+        private const val PRIORITY_PREWARM = 1
+
+        fun buildCacheKey(
+            storageKey: String,
+            packageName: String,
+            sizePx: Int,
+            paused: Boolean,
+            style: IconRenderStyle
+        ): IconCacheKey = IconCacheKey(
+            storageKey = storageKey,
+            packageName = packageName,
+            sizePx = sizePx,
+            paused = paused,
+            shape = style.shape,
+            themedIcons = style.themedIcons,
+            autoMonochrome = style.autoMonochrome,
+            paletteHash = style.effectivePaletteHash
+        )
     }
 }

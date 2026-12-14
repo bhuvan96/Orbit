@@ -58,7 +58,7 @@ object OrbitTheme {
     private val wallpaperColorsListener = WallpaperManager.OnColorsChangedListener { colors, which ->
         if ((which and WallpaperManager.FLAG_SYSTEM) != 0) {
             updateDarkWallpaperHint(colors)
-            invalidateCache()
+            invalidateCache(clearWallpaperHint = false)
             mainHandler.post {
                 for (listener in wallpaperListeners) {
                     listener.invoke()
@@ -77,9 +77,12 @@ object OrbitTheme {
         return { wallpaperListeners.remove(onChanged) }
     }
 
-    fun invalidateCache() {
+    fun invalidateCache(clearWallpaperHint: Boolean = true) {
         cachedKey = null
         cachedPalette = null
+        if (clearWallpaperHint) {
+            cachedDarkTextOnWallpaper = null
+        }
     }
 
     fun resolve(context: Context): OrbitPalette {

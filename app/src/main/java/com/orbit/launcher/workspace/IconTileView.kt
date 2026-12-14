@@ -29,7 +29,10 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.ExpressiveIconShapes
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.HapticPreset
+import com.orbit.launcher.core.IconShape
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
@@ -40,11 +43,12 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * 2x2 live mini-icon folder drawable rendered from cached app bitmaps.
+ * 2x2 live mini-icon folder drawable rendered inside the active Material 3 Expressive shape.
  */
 class FolderIconDrawable(
     private val bgColor: Int,
     private val strokeColor: Int,
+    private val shape: IconShape,
     private val miniBitmaps: List<Bitmap?>
 ) : Drawable() {
 
@@ -52,33 +56,39 @@ class FolderIconDrawable(
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = strokeColor
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 2.2f
     }
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rect = RectF()
 
     override fun draw(canvas: Canvas) {
         val b = bounds
-        val w = b.width().toFloat()
-        val h = b.height().toFloat()
-        val r = w * 0.315f
-        rect.set(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
-        canvas.drawRoundRect(rect, r, r, bgPaint)
-        canvas.drawRoundRect(rect, r, r, strokePaint)
+        val side = minOf(b.width(), b.height()).coerceAtLeast(16)
+        val path = ExpressiveIconShapes.getPath(shape, side)
+        val dx = b.left + (b.width() - side) * 0.5f
+        val dy = b.top + (b.height() - side) * 0.5f
 
-        val pad = w * 0.16f
+        canvas.save()
+        canvas.translate(dx, dy)
+        canvas.drawPath(path, bgPaint)
+        canvas.drawPath(path, strokePaint)
+        canvas.clipPath(path)
+
+        val w = side.toFloat()
+        val pad = w * 0.17f
         val gap = w * 0.08f
-        val cell = (w - pad * 2 - gap) / 2f
+        val cell = (w - pad * 2f - gap) / 2f
         for (i in 0 until minOf(4, miniBitmaps.size)) {
             val bmp = miniBitmaps[i] ?: continue
             if (bmp.isRecycled) continue
             val col = i % 2
             val row = i / 2
-            val left = b.left + pad + col * (cell + gap)
-            val top = b.top + pad + row * (cell + gap)
+            val left = pad + col * (cell + gap)
+            val top = pad + row * (cell + gap)
             rect.set(left, top, left + cell, top + cell)
             canvas.drawBitmap(bmp, null, rect, bmpPaint)
         }
+        canvas.restore()
     }
 
     override fun setAlpha(alpha: Int) {
@@ -156,7 +166,7 @@ class IconTileView @JvmOverloads constructor(
         if (pressed && !swipeUpFired && !editMode) {
             if (enableLongPressDrag) {
                 longPressArmed = true
-                OrbitUi.haptic(this, HapticFeedbackConstants.LONG_PRESS)
+                OrbitUi.haptic(this, HapticPreset.LONG_PRESS)
                 SpringPhysics.animate(
                     this,
                     DynamicAnimation.SCALE_X,
@@ -177,7 +187,7 @@ class IconTileView @JvmOverloads constructor(
                 longPressFired = true
                 pressed = false
                 SpringPhysics.releaseBounce(this)
-                OrbitUi.haptic(this, HapticFeedbackConstants.LONG_PRESS)
+                OrbitUi.haptic(this, HapticPreset.LONG_PRESS)
                 onLongPress?.invoke()
             }
         }
@@ -307,6 +317,7 @@ class IconTileView @JvmOverloads constructor(
 
         iconPipeline.bind(iconView, entry, innerPx)
 
+        gravity = if (showLabel) Gravity.CENTER_HORIZONTAL else Gravity.CENTER
         if (showLabel) {
             labelView.visibility = VISIBLE
             labelView.text = entry.label
@@ -361,26 +372,27 @@ class IconTileView @JvmOverloads constructor(
             popupCue.visibility = VISIBLE
             popupCue.setColorFilter(OrbitTheme.homeLabelColor(palette))
         } else {
-            val folderTag = "folder_${folder.id}_${px}_${entries.joinToString(",") { it?.key?.storageKey.orEmpty() }}"
+            val folderTag = "folder_${folder.id}_${px}_${prefs.iconShape}_${prefs.themedIcons}_${prefs.autoMonochrome}_${palette.paletteHash}_${entries.joinToString(",") { it?.key?.storageKey.orEmpty() }}"
             iconView.setTag(R.id.orbit_icon_tag, folderTag)
 
-            val bg = (0xCC shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
-            val stroke = (0x44 shl 24) or (palette.outlineVariant and 0x00FFFFFF)
+            val bg = OrbitUi.frostedSurfaceFill(palette, elevated = false, blurActive = prefs.blurEnabled)
+            val stroke = OrbitUi.frostedStrokeColor(palette)
             val cachedMinis = entries.map { entry ->
                 entry?.let { iconPipeline.getCached(it, px / 2) }
             }
-            iconView.setImageDrawable(FolderIconDrawable(bg, stroke, cachedMinis))
+            iconView.setImageDrawable(FolderIconDrawable(bg, stroke, prefs.iconShape, cachedMinis))
 
             if (entries.any { it != null } && cachedMinis.zip(entries).any { (bmp, entry) -> entry != null && (bmp == null || bmp.isRecycled) }) {
                 iconPipeline.loadFolderIconsAsync(entries, px / 2) { loaded ->
                     if (iconView.getTag(R.id.orbit_icon_tag) == folderTag) {
-                        iconView.setImageDrawable(FolderIconDrawable(bg, stroke, loaded))
+                        iconView.setImageDrawable(FolderIconDrawable(bg, stroke, prefs.iconShape, loaded))
                     }
                 }
             }
             popupCue.visibility = GONE
         }
 
+        gravity = if (showLabel) Gravity.CENTER_HORIZONTAL else Gravity.CENTER
         if (showLabel) {
             labelView.visibility = VISIBLE
             labelView.text = folder.title
@@ -526,7 +538,7 @@ class IconTileView @JvmOverloads constructor(
                     mainHandler.removeCallbacks(longPressRunnable)
                     parent?.requestDisallowInterceptTouchEvent(true)
                     SpringPhysics.releaseBounce(this)
-                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                    OrbitUi.haptic(this, HapticPreset.GESTURE_START)
                     onSwipeUp?.invoke()
                 } else if (!longPressArmed && !swipeUpFired && !swipeDownFired && !longPressFired && onSwipeDown != null &&
                     dy > swipeTriggerPx && dy > abs(dx) * 1.35f
@@ -536,7 +548,7 @@ class IconTileView @JvmOverloads constructor(
                     mainHandler.removeCallbacks(longPressRunnable)
                     parent?.requestDisallowInterceptTouchEvent(true)
                     SpringPhysics.releaseBounce(this)
-                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                    OrbitUi.haptic(this, HapticPreset.GESTURE_START)
                     onSwipeDown?.invoke()
                 }
                 return true

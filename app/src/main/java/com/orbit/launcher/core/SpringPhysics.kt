@@ -39,6 +39,17 @@ object SpringPhysics {
         (view.getTag(tagKey) as? SpringAnimation)?.cancel()
     }
 
+    fun resetTransforms(view: View) {
+        cancel(view, DynamicAnimation.SCALE_X)
+        cancel(view, DynamicAnimation.SCALE_Y)
+        cancel(view, DynamicAnimation.TRANSLATION_X)
+        cancel(view, DynamicAnimation.TRANSLATION_Y)
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.translationX = 0f
+        view.translationY = 0f
+    }
+
     fun animate(
         view: View,
         property: DynamicAnimation.ViewProperty,

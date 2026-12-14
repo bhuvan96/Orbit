@@ -1,6 +1,7 @@
 package com.orbit.launcher.workspace
 
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
 import android.view.Gravity
@@ -21,11 +22,13 @@ import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import kotlin.math.abs
@@ -53,6 +56,7 @@ class FolderOverlay @JvmOverloads constructor(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var currentFolder: WorkspaceItem.Folder? = null
+    private var lastAnchorRect: Rect? = null
     private var armedEntry: AppEntry? = null
     private var armedTile: IconTileView? = null
     private var armedDownX = 0f
@@ -178,12 +182,13 @@ class FolderOverlay @JvmOverloads constructor(
 
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
-        scrim.setBackgroundColor(if (palette.isNightMode) 0x88080A0F.toInt() else 0x66EDF0F7.toInt())
-        card.background = GradientDrawable().apply {
-            cornerRadius = dp(28).toFloat()
-            setColor(palette.surfaceContainerHigh)
-            setStroke(dp(1), (0x44 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
-        }
+        scrim.setBackgroundColor(if (palette.isNightMode) 0x80080A0F.toInt() else 0x60EDF0F7.toInt())
+        card.background = OrbitUi.frostedPanelDrawable(
+            palette = palette,
+            radiusPx = dp(28).toFloat(),
+            strokePx = dp(1),
+            elevated = false
+        )
         titleEdit.setTextColor(palette.onSurface)
         updateCoverButtonUi(currentFolder?.isCoverFolder == true)
         ungroupBtn.setTextColor(palette.onSurface)
@@ -194,15 +199,30 @@ class FolderOverlay @JvmOverloads constructor(
         closeBtn.background = OrbitUi.rippleCard(0x00000000, dp(17).toFloat(), palette)
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val maxCardW = dp(460)
+        val lp = card.layoutParams as? LayoutParams ?: return
+        val desiredW = if (w > maxCardW + dp(48)) maxCardW else LayoutParams.MATCH_PARENT
+        if (lp.width != desiredW) {
+            lp.width = desiredW
+            lp.gravity = Gravity.CENTER
+            card.layoutParams = lp
+        }
+    }
+
     fun open(
         folder: WorkspaceItem.Folder,
         layout: OrbitLayout,
         catalog: AppCatalog,
         iconPipeline: IconPipeline,
         prefs: OrbitPrefs,
-        badges: Map<String, Int>
+        badges: Map<String, Int>,
+        anchorRect: Rect? = null
     ) {
+        PlatformCapabilities.requestHighRefreshRate(this)
         currentFolder = folder
+        lastAnchorRect = anchorRect?.let { Rect(it) }
         armedEntry = null
         armedTile = null
         titleEdit.setText(folder.title)
@@ -247,34 +267,114 @@ class FolderOverlay @JvmOverloads constructor(
         }
 
         visibility = VISIBLE
+        OrbitUi.haptic(this, HapticPreset.GESTURE_START)
+
+        val (startDx, startDy) = computeAnchorDelta(anchorRect)
         alpha = 0f
-        card.scaleX = 0.85f
-        card.scaleY = 0.85f
+        card.scaleX = if (anchorRect != null) 0.34f else 0.85f
+        card.scaleY = if (anchorRect != null) 0.34f else 0.85f
+        card.translationX = startDx
+        card.translationY = startDy
+
         onBlurProgress?.invoke(1f)
         SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
-        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
-        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_X, 0f, dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            card,
+            DynamicAnimation.TRANSLATION_Y,
+            0f,
+            dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+        )
     }
 
     fun close() {
         if (visibility != VISIBLE) return
+        PlatformCapabilities.requestHighRefreshRate(this)
         commitRename()
         onBlurProgress?.invoke(0f)
-        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
-        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
+
+        val anchor = lastAnchorRect
+        val (endDx, endDy) = computeAnchorDelta(anchor)
+        val endScale = if (anchor != null) 0.36f else 0.88f
+
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, endScale, stiffness = SpringForce.STIFFNESS_HIGH)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, endScale, stiffness = SpringForce.STIFFNESS_HIGH)
+        SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_X, endDx, stiffness = SpringForce.STIFFNESS_HIGH)
+        SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_Y, endDy, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(
             this,
             DynamicAnimation.ALPHA,
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
             onEnd = { canceled ->
+                PlatformCapabilities.clearRefreshRateHint(this)
                 if (!canceled) {
                     visibility = GONE
                     alpha = 1f
+                    card.scaleX = 1f
+                    card.scaleY = 1f
+                    card.translationX = 0f
+                    card.translationY = 0f
                     onClosed?.invoke()
                 }
             }
         )
+    }
+
+    fun onPredictiveBackStart() {
+        if (!isOpen) return
+        PlatformCapabilities.requestHighRefreshRate(this)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_Y)
+    }
+
+    fun onPredictiveBackProgress(progress: Float, fromLeftEdge: Boolean) {
+        if (!isOpen) return
+        val p = progress.coerceIn(0f, 1f)
+        val (anchorDx, anchorDy) = computeAnchorDelta(lastAnchorRect)
+        val dir = if (fromLeftEdge) 1f else -1f
+        val scale = 1f - 0.16f * p
+        card.scaleX = scale
+        card.scaleY = scale
+        card.translationX = anchorDx * 0.25f * p + dir * dp(18) * p
+        card.translationY = anchorDy * 0.25f * p
+        alpha = (1f - 0.38f * p).coerceIn(0.4f, 1f)
+        onBlurProgress?.invoke((1f - 0.65f * p).coerceIn(0.25f, 1f))
+    }
+
+    fun onPredictiveBackCancel() {
+        if (!isOpen) return
+        onBlurProgress?.invoke(1f)
+        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_X, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            card,
+            DynamicAnimation.TRANSLATION_Y,
+            0f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+        )
+    }
+
+    private fun computeAnchorDelta(anchorRect: Rect?): Pair<Float, Float> {
+        if (anchorRect == null || anchorRect.isEmpty) return 0f to 0f
+        val winLoc = IntArray(2)
+        getLocationInWindow(winLoc)
+        val w = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
+        val h = (height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels).toFloat()
+        val centerX = winLoc[0] + w * 0.5f
+        val centerY = winLoc[1] + h * 0.5f
+        val dx = (anchorRect.exactCenterX() - centerX).coerceIn(-w * 0.45f, w * 0.45f)
+        val dy = (anchorRect.exactCenterY() - centerY).coerceIn(-h * 0.45f, h * 0.45f)
+        return dx to dy
     }
 
     private fun updateCoverButtonUi(isCover: Boolean) {

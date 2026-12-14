@@ -21,6 +21,11 @@ class BlurEngine(
     private var lastWindowBlurPx = -1
     private var enabled = true
     private var blurFlagApplied = false
+    private var progressListener: ((Float) -> Unit)? = null
+
+    fun setProgressListener(listener: ((Float) -> Unit)?) {
+        progressListener = listener
+    }
 
     fun setEnabled(enabled: Boolean) {
         this.enabled = enabled
@@ -37,6 +42,8 @@ class BlurEngine(
             clear()
             return
         }
+
+        progressListener?.invoke(clamped)
 
         val radiusPx = clamped * MAX_BLUR_RADIUS_PX
         if (kotlin.math.abs(radiusPx - lastRadius) >= 0.75f || lastRadius < 0f) {
@@ -71,6 +78,7 @@ class BlurEngine(
     }
 
     fun clear() {
+        progressListener?.invoke(0f)
         if (lastRadius == 0f && lastWindowBlurPx == 0 && !blurFlagApplied) return
         lastRadius = 0f
         lastWindowBlurPx = 0

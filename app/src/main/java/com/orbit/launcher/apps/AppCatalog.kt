@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
 
 enum class ProfileKind {
     PERSONAL,
@@ -66,10 +65,11 @@ class AppCatalog(private val context: Context) {
     private val _snapshot = MutableStateFlow(CatalogSnapshot())
     val snapshot: StateFlow<CatalogSnapshot> = _snapshot.asStateFlow()
 
-    /** Cached LauncherActivityInfo keyed by AppKey.storageKey so IconPipeline avoids repeated IPC. */
-    private val activityInfoCache = ConcurrentHashMap<String, LauncherActivityInfo>()
+    /** Immutable LauncherActivityInfo snapshot keyed by AppKey.storageKey for lock-free reads. */
+    @Volatile
+    private var activityInfoMap: Map<String, LauncherActivityInfo> = emptyMap()
 
-    /** Optional listener invoked with affected package names whenever LauncherApps reports changes. */
+    /** Optional listener invoked with affected package names after activityInfoMap is updated. */
     @Volatile
     var onPackagesChanged: ((Set<String>) -> Unit)? = null
 
@@ -77,6 +77,7 @@ class AppCatalog(private val context: Context) {
     private var callbackRegistered = false
 
     private val refreshLock = Any()
+    private val pendingInvalidatedPackages = HashSet<String>()
     private var refreshJob: Job? = null
 
     private val callback = object : LauncherApps.Callback() {
@@ -95,7 +96,9 @@ class AppCatalog(private val context: Context) {
 
     private fun notifyAndRefresh(packages: Set<String>) {
         if (packages.isNotEmpty()) {
-            onPackagesChanged?.invoke(packages)
+            synchronized(refreshLock) {
+                pendingInvalidatedPackages.addAll(packages)
+            }
         }
         refresh()
     }
@@ -154,8 +157,22 @@ class AppCatalog(private val context: Context) {
                     map[entry.key.storageKey] = entry
                 }
 
-                activityInfoCache.clear()
-                activityInfoCache.putAll(freshActivityMap)
+                // Atomically publish fresh LauncherActivityInfo map before invalidating icon caches
+                // so concurrent IconPipeline worker reads never observe an empty or stale map.
+                activityInfoMap = freshActivityMap
+
+                val invalidated = synchronized(refreshLock) {
+                    if (pendingInvalidatedPackages.isEmpty()) {
+                        emptySet()
+                    } else {
+                        val copy = pendingInvalidatedPackages.toSet()
+                        pendingInvalidatedPackages.clear()
+                        copy
+                    }
+                }
+                if (invalidated.isNotEmpty()) {
+                    onPackagesChanged?.invoke(invalidated)
+                }
 
                 _snapshot.value = CatalogSnapshot(
                     apps = entries,
@@ -168,7 +185,7 @@ class AppCatalog(private val context: Context) {
         }
     }
 
-    fun activityInfoFor(key: AppKey): LauncherActivityInfo? = activityInfoCache[key.storageKey]
+    fun activityInfoFor(key: AppKey): LauncherActivityInfo? = activityInfoMap[key.storageKey]
 
     fun lockOrUnlockPrivateSpace(unlock: Boolean): Boolean {
         val la = launcherApps ?: return false

@@ -4,15 +4,17 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Paint
+import android.graphics.RectF
 import android.net.Uri
 import android.provider.CalendarContract
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -20,6 +22,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.R
+import com.orbit.launcher.core.HapticPreset
+import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
@@ -29,6 +33,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -46,6 +52,7 @@ class SmartspaceView @JvmOverloads constructor(
     private val textColumn = LinearLayout(context)
     private val titleView = TextView(context)
     private val subtitleView = TextView(context)
+    private val liveProgressBar = LiveProgressBarView(context)
     private val outputChip = TextView(context)
     private val actionChip = TextView(context)
     private val nextCardChip = TextView(context)
@@ -142,6 +149,13 @@ class SmartspaceView @JvmOverloads constructor(
         }
         textColumn.addView(titleView)
         textColumn.addView(subtitleView)
+        liveProgressBar.visibility = GONE
+        textColumn.addView(
+            liveProgressBar,
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(10)).apply {
+                topMargin = dp(5)
+            }
+        )
         pillContainer.addView(textColumn, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
         outputChip.apply {
@@ -188,18 +202,16 @@ class SmartspaceView @JvmOverloads constructor(
         dateLine.setTextColor(OrbitTheme.homeLabelColor(palette))
         dateLine.setShadowLayer(4f, 0f, 1.5f, OrbitTheme.homeLabelShadowColor(palette))
 
-        val bgAlpha = if (palette.isNightMode) 0xCC else 0xDC
-        val bgColor = (bgAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
-        pillContainer.background = OrbitUi.rippleCard(
-            fillColor = bgColor,
-            radiusPx = dp(24).toFloat(),
+        pillContainer.background = OrbitUi.frostedCard(
             palette = palette,
-            strokeColor = (0x28 shl 24) or (palette.outlineVariant and 0x00FFFFFF),
-            strokePx = dp(1)
+            radiusPx = dp(24).toFloat(),
+            strokePx = dp(1),
+            elevated = false
         )
         titleView.setTextColor(palette.onSurface)
         subtitleView.setTextColor(palette.onSurfaceVariant)
         iconView.setColorFilter(palette.primary)
+        liveProgressBar.applyPalette(palette)
 
         outputChip.background = OrbitUi.rippleCard(
             fillColor = palette.surfaceContainerHighest,
@@ -222,7 +234,7 @@ class SmartspaceView @JvmOverloads constructor(
         if (cards.size <= 1) return
         currentIndex = (currentIndex + delta + cards.size) % cards.size
         userSelectedCard = currentIndex != 0
-        OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
+        OrbitUi.haptic(this, HapticPreset.TICK)
         renderCurrent()
     }
 
@@ -257,6 +269,7 @@ class SmartspaceView @JvmOverloads constructor(
         outputChip.setCompoundDrawablesRelative(null, null, null, null)
         actionChip.visibility = GONE
         actionChip.setOnClickListener(null)
+        liveProgressBar.visibility = GONE
         pillContainer.setOnClickListener(null)
 
         when (card) {
@@ -300,6 +313,13 @@ class SmartspaceView @JvmOverloads constructor(
                 actionChip.ellipsize = TextUtils.TruncateAt.END
                 actionChip.maxWidth = dp(104)
                 actionChip.text = card.chipText.ifBlank { "LIVE" }
+                val prog = card.progress
+                if (prog != null && prog.isVisible) {
+                    liveProgressBar.setProgressInfo(prog)
+                    liveProgressBar.visibility = VISIBLE
+                } else {
+                    liveProgressBar.visibility = GONE
+                }
                 val openLive = {
                     PendingIntentHelper.sendOrLaunchPackage(context, card.contentIntent, card.packageName)
                     Unit
@@ -333,7 +353,7 @@ class SmartspaceView @JvmOverloads constructor(
                 actionChip.visibility = VISIBLE
                 actionChip.text = if (card.isPlaying) "Pause" else "Play"
                 actionChip.setOnClickListener {
-                    OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+                    OrbitUi.haptic(it, HapticPreset.TAP)
                     it.scaleX = 0.92f
                     it.scaleY = 0.92f
                     SpringPhysics.releaseBounce(it)
@@ -435,4 +455,119 @@ class SmartspaceView @JvmOverloads constructor(
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+    /**
+     * Pure-View Android 16–18 Live Updates segmented progress track with milestone checkpoints.
+     * Draws smoothly with zero idle battery overhead (no background animation loop).
+     */
+    private class LiveProgressBarView(context: Context) : View(context) {
+        private var info: LiveProgressInfo? = null
+        private var palette: OrbitPalette = OrbitTheme.resolve(context)
+
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val rect = RectF()
+
+        fun applyPalette(palette: OrbitPalette) {
+            this.palette = palette
+            invalidate()
+        }
+
+        fun setProgressInfo(progressInfo: LiveProgressInfo) {
+            if (info == progressInfo) return
+            info = progressInfo
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val data = info ?: return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            val density = resources.displayMetrics.density
+            val trackH = max(3.5f * density, h * 0.48f)
+            val cy = h * 0.5f
+            val top = cy - trackH * 0.5f
+            val bottom = cy + trackH * 0.5f
+            val radius = trackH * 0.5f
+
+            val baseTrackColor = (0x55 shl 24) or (palette.outlineVariant and 0x00FFFFFF)
+            trackPaint.color = baseTrackColor
+            haloPaint.color = palette.surfaceContainerHigh
+
+            if (data.indeterminate) {
+                rect.set(0f, top, w, bottom)
+                canvas.drawRoundRect(rect, radius, radius, trackPaint)
+                fillPaint.color = palette.primary
+                // Crisp Material 3 Expressive 3-dash active indicator
+                val dashGap = 4f * density
+                val dashW = (w - dashGap * 2f) * 0.24f
+                var cursor = w * 0.10f
+                repeat(3) { idx ->
+                    val end = min(w, cursor + dashW * if (idx == 1) 1.25f else 0.85f)
+                    rect.set(cursor, top, end, bottom)
+                    canvas.drawRoundRect(rect, radius, radius, fillPaint)
+                    cursor = end + dashGap
+                }
+                return
+            }
+
+            val fraction = data.fraction.coerceIn(0f, 1f)
+            val filledX = w * fraction
+
+            if (data.segments.isNotEmpty()) {
+                val totalLen = data.segments.sumOf { it.length }.coerceAtLeast(1)
+                val gap = if (data.segments.size > 1) 2f * density else 0f
+                val usableW = max(1f, w - gap * (data.segments.size - 1))
+                var cursor = 0f
+
+                for ((idx, seg) in data.segments.withIndex()) {
+                    val segW = usableW * (seg.length.toFloat() / totalLen.toFloat())
+                    val segLeft = cursor
+                    val segRight = if (idx == data.segments.lastIndex) w else min(w, cursor + segW)
+                    val segColor = seg.color ?: palette.primary
+
+                    // Draw remaining muted track for this segment
+                    val mutedColor = (0x3D shl 24) or (segColor and 0x00FFFFFF)
+                    trackPaint.color = mutedColor
+                    rect.set(segLeft, top, segRight, bottom)
+                    canvas.drawRoundRect(rect, radius, radius, trackPaint)
+
+                    // Draw active completed portion inside this segment
+                    val activeRight = min(segRight, filledX)
+                    if (activeRight > segLeft + 0.5f) {
+                        fillPaint.color = segColor
+                        rect.set(segLeft, top, activeRight, bottom)
+                        canvas.drawRoundRect(rect, radius, radius, fillPaint)
+                    }
+                    cursor = segRight + gap
+                }
+            } else {
+                rect.set(0f, top, w, bottom)
+                canvas.drawRoundRect(rect, radius, radius, trackPaint)
+                if (filledX > 0.5f) {
+                    fillPaint.color = palette.primary
+                    rect.set(0f, top, max(trackH, filledX), bottom)
+                    canvas.drawRoundRect(rect, radius, radius, fillPaint)
+                }
+            }
+
+            // Milestone checkpoint dots
+            if (data.milestonePositions.isNotEmpty()) {
+                val dotR = min(h * 0.40f, 3.6f * density)
+                val haloR = dotR + 1.2f * density
+                for (pos in data.milestonePositions) {
+                    val mx = (pos * w).coerceIn(haloR, w - haloR)
+                    val reached = pos <= fraction + 0.005f
+                    canvas.drawCircle(mx, cy, haloR, haloPaint)
+                    dotPaint.color = if (reached) palette.primary else palette.outlineVariant
+                    canvas.drawCircle(mx, cy, dotR, dotPaint)
+                }
+            }
+        }
+    }
 }

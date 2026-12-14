@@ -45,6 +45,7 @@ import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PendingIntentHelper
+import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.workspace.IconTileView
@@ -300,23 +301,28 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     fun applyTheme(palette: OrbitPalette, prefs: OrbitPrefs) {
         this.palette = palette
         this.prefs = prefs
-        scrim.setBackgroundColor(if (palette.isNightMode) 0x99080A0F.toInt() else 0x88EDF0F7.toInt())
-        inputBar.background = GradientDrawable().apply {
-            cornerRadius = dp(28).toFloat()
-            setColor(palette.surfaceContainerHighest)
-            setStroke(dp(1), (0x44 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
-        }
-        val cardBg = GradientDrawable().apply {
-            cornerRadius = dp(24).toFloat()
-            setColor(palette.surfaceContainerHigh)
-            setStroke(dp(1), (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
-        }
-        recentCard.background = cardBg
-        clipsCard.background = GradientDrawable().apply {
-            cornerRadius = dp(22).toFloat()
-            setColor(palette.surfaceContainerHigh)
-            setStroke(dp(1), (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
-        }
+        scrim.setBackgroundColor(if (palette.isNightMode) 0x92080A0F.toInt() else 0x80EDF0F7.toInt())
+        inputBar.background = OrbitUi.frostedPanelDrawable(
+            palette = palette,
+            radiusPx = dp(28).toFloat(),
+            strokePx = dp(1),
+            elevated = true,
+            blurActive = prefs.blurEnabled
+        )
+        recentCard.background = OrbitUi.frostedPanelDrawable(
+            palette = palette,
+            radiusPx = dp(24).toFloat(),
+            strokePx = dp(1),
+            elevated = false,
+            blurActive = prefs.blurEnabled
+        )
+        clipsCard.background = OrbitUi.frostedPanelDrawable(
+            palette = palette,
+            radiusPx = dp(22).toFloat(),
+            strokePx = dp(1),
+            elevated = false,
+            blurActive = prefs.blurEnabled
+        )
         recentHeader.setTextColor(palette.onSurfaceVariant)
         clipsHeader.setTextColor(palette.onSurfaceVariant)
         clipsClearBtn.setTextColor(palette.primary)
@@ -331,13 +337,29 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         }
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val maxContentW = dp(600)
+        val lp = container.layoutParams as? LayoutParams ?: return
+        val desiredW = if (w > maxContentW) maxContentW else LayoutParams.MATCH_PARENT
+        if (lp.width != desiredW) {
+            lp.width = desiredW
+            lp.gravity = Gravity.CENTER_HORIZONTAL
+            container.layoutParams = lp
+        }
+    }
+
     fun open(initialQuery: String = "") {
+        PlatformCapabilities.requestHighRefreshRate(this)
         closing = false
         expandedNotifGroups.clear()
         lastRenderedQuery = ""
         if (visibility != VISIBLE) {
             visibility = VISIBLE
             alpha = 0f
+            container.scaleX = 1f
+            container.scaleY = 1f
+            container.translationX = 0f
             container.translationY = dp(40).toFloat()
             SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
             SpringPhysics.animate(
@@ -345,7 +367,8 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 DynamicAnimation.TRANSLATION_Y,
                 0f,
                 dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-                stiffness = SpringForce.STIFFNESS_MEDIUM
+                stiffness = SpringForce.STIFFNESS_MEDIUM,
+                onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
             )
             onBlurProgress?.invoke(1f)
         }
@@ -503,6 +526,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         lastRenderedQuery = ""
         context.getSystemService(InputMethodManager::class.java)
             ?.hideSoftInputFromWindow(inputField.windowToken, 0)
+        PlatformCapabilities.requestHighRefreshRate(this)
         onBlurProgress?.invoke(0f)
         SpringPhysics.animate(
             container,
@@ -516,13 +540,55 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
             onEnd = {
+                PlatformCapabilities.clearRefreshRateHint(this)
                 if (!closing) return@animate
                 closing = false
                 visibility = GONE
                 alpha = 1f
+                container.scaleX = 1f
+                container.scaleY = 1f
+                container.translationX = 0f
                 container.translationY = 0f
                 onClosed?.invoke()
             }
+        )
+    }
+
+    fun onPredictiveBackStart() {
+        if (!isOpen) return
+        PlatformCapabilities.requestHighRefreshRate(this)
+        SpringPhysics.cancel(container, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(container, DynamicAnimation.TRANSLATION_Y)
+        SpringPhysics.cancel(container, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(container, DynamicAnimation.SCALE_Y)
+    }
+
+    fun onPredictiveBackProgress(progress: Float, fromLeftEdge: Boolean) {
+        if (!isOpen) return
+        val p = progress.coerceIn(0f, 1f)
+        val scale = 1f - 0.08f * p
+        val dir = if (fromLeftEdge) 1f else -1f
+        container.scaleX = scale
+        container.scaleY = scale
+        container.translationX = dir * dp(24) * p
+        container.translationY = dp(24) * p
+        alpha = (1f - 0.42f * p).coerceIn(0.35f, 1f)
+        onBlurProgress?.invoke((1f - 0.65f * p).coerceIn(0.25f, 1f))
+    }
+
+    fun onPredictiveBackCancel() {
+        if (!isOpen) return
+        onBlurProgress?.invoke(1f)
+        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(container, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(container, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(container, DynamicAnimation.TRANSLATION_X, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            container,
+            DynamicAnimation.TRANSLATION_Y,
+            0f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
         )
     }
 

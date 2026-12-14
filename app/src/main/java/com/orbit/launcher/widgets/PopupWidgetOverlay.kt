@@ -19,6 +19,8 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.PopupWidgetBinding
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.roundToInt
@@ -116,12 +118,13 @@ class PopupWidgetOverlay @JvmOverloads constructor(
 
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
-        scrim.setBackgroundColor(if (palette.isNightMode) 0x88080A0F.toInt() else 0x66EDF0F7.toInt())
-        card.background = GradientDrawable().apply {
-            cornerRadius = dp(28).toFloat()
-            setColor(palette.surfaceContainerHigh)
-            setStroke(dp(1), (0x44 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
-        }
+        scrim.setBackgroundColor(if (palette.isNightMode) 0x80080A0F.toInt() else 0x60EDF0F7.toInt())
+        card.background = OrbitUi.frostedPanelDrawable(
+            palette = palette,
+            radiusPx = dp(28).toFloat(),
+            strokePx = dp(1),
+            elevated = false
+        )
         titleView.setTextColor(palette.onSurface)
         changeBtn.background = GradientDrawable().apply {
             cornerRadius = dp(14).toFloat()
@@ -129,6 +132,18 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         }
         changeBtn.setTextColor(palette.onPrimaryContainer)
         closeBtn.setColorFilter(palette.onSurfaceVariant)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val maxCardW = dp(520)
+        val lp = card.layoutParams as? LayoutParams ?: return
+        val desiredW = if (w > maxCardW + dp(36)) maxCardW else LayoutParams.MATCH_PARENT
+        if (lp.width != desiredW) {
+            lp.width = desiredW
+            lp.gravity = Gravity.CENTER
+            card.layoutParams = lp
+        }
     }
 
     fun open(appLabel: String, binding: PopupWidgetBinding, originRect: Rect?) {
@@ -163,20 +178,30 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         }
 
         visibility = VISIBLE
+        PlatformCapabilities.requestHighRefreshRate(this)
         alpha = 0f
         card.scaleX = 0.84f
         card.scaleY = 0.84f
+        card.translationX = 0f
         card.translationY = originRect?.let { (it.centerY() - resources.displayMetrics.heightPixels / 2f) * 0.3f } ?: dp(40).toFloat()
 
         onBlurProgress?.invoke(1f)
         SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
-        SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_Y, 0f, dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            card,
+            DynamicAnimation.TRANSLATION_Y,
+            0f,
+            dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+        )
     }
 
     fun close() {
         if (visibility != VISIBLE) return
+        PlatformCapabilities.requestHighRefreshRate(this)
         onBlurProgress?.invoke(0f)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
@@ -185,12 +210,54 @@ class PopupWidgetOverlay @JvmOverloads constructor(
             DynamicAnimation.ALPHA,
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
-            onEnd = {
-                visibility = GONE
-                hostStage.removeAllViews()
-                alpha = 1f
-                onClosed?.invoke()
+            onEnd = { canceled ->
+                PlatformCapabilities.clearRefreshRateHint(this)
+                if (!canceled) {
+                    visibility = GONE
+                    hostStage.removeAllViews()
+                    alpha = 1f
+                    card.scaleX = 1f
+                    card.scaleY = 1f
+                    card.translationX = 0f
+                    card.translationY = 0f
+                    onClosed?.invoke()
+                }
             }
+        )
+    }
+
+    fun onPredictiveBackStart() {
+        if (!isOpen) return
+        PlatformCapabilities.requestHighRefreshRate(this)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
+    }
+
+    fun onPredictiveBackProgress(progress: Float, fromLeftEdge: Boolean) {
+        if (!isOpen) return
+        val p = progress.coerceIn(0f, 1f)
+        val scale = 1f - 0.12f * p
+        val dir = if (fromLeftEdge) 1f else -1f
+        card.scaleX = scale
+        card.scaleY = scale
+        card.translationX = dir * dp(24) * p
+        alpha = (1f - 0.38f * p).coerceIn(0.4f, 1f)
+        onBlurProgress?.invoke((1f - 0.65f * p).coerceIn(0.25f, 1f))
+    }
+
+    fun onPredictiveBackCancel() {
+        if (!isOpen) return
+        onBlurProgress?.invoke(1f)
+        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            card,
+            DynamicAnimation.TRANSLATION_X,
+            0f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
         )
     }
 

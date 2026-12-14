@@ -1223,11 +1223,35 @@ enum class FocusMode {
 }
 
 @Serializable
+enum class IconShape(val displayName: String) {
+    SQUIRCLE("Squircle"),
+    CIRCLE("Circle"),
+    COOKIE_4("4-Sided Cookie"),
+    COOKIE_7("7-Sided Cookie"),
+    ARCH("Arch"),
+    CLOVER("Clover")
+}
+
+@Serializable
+enum class DockSearchAction(val displayName: String) {
+    LENS("Google Lens"),
+    VOICE("Voice Search"),
+    SONG_SEARCH("Song Search"),
+    TRANSLATE("Translate"),
+    FLASHLIGHT("Flashlight"),
+    QUICK_NOTE("Quick Note")
+}
+
+@Serializable
 data class OrbitPrefs(
     val gridColumns: Int = 4,
     val gridRows: Int = 4,
     val themedIcons: Boolean = false,
     val autoMonochrome: Boolean = false,
+    val iconShape: IconShape = IconShape.SQUIRCLE,
+    val showHomeLabels: Boolean = true,
+    val dockSearchAction: DockSearchAction = DockSearchAction.LENS,
+    val wallpaperParallaxEnabled: Boolean = true,
     val blurEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val swipeDownAction: SwipeDownAction = SwipeDownAction.COMMAND_PALETTE,

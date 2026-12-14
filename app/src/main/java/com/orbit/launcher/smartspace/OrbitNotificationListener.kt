@@ -12,6 +12,8 @@ import android.os.UserHandle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.orbit.launcher.core.LiveProgressInfo
+import com.orbit.launcher.core.LiveUpdatesParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -67,7 +69,8 @@ data class LiveActivityItem(
     val text: String,
     val chipText: String,
     val postTimeMs: Long,
-    val contentIntent: PendingIntent?
+    val contentIntent: PendingIntent?,
+    val progress: LiveProgressInfo? = null
 )
 
 data class OtpAlert(
@@ -236,7 +239,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                         text = if (title.isNotBlank()) text else "",
                         chipText = shortCritical ?: "LIVE",
                         postTimeMs = sbn.postTime,
-                        contentIntent = n.contentIntent
+                        contentIntent = n.contentIntent,
+                        progress = LiveUpdatesParser.extract(n)
                     )
                 }
                 continue
@@ -487,7 +491,10 @@ class OrbitNotificationListener : NotificationListenerService() {
                 return false
             }
 
-            if ((flags and FLAG_PROMOTED_ONGOING) != 0 || !shortCriticalText.isNullOrBlank()) {
+            if ((flags and FLAG_PROMOTED_ONGOING) != 0 ||
+                !shortCriticalText.isNullOrBlank() ||
+                template.contains("ProgressStyle", ignoreCase = true)
+            ) {
                 return true
             }
             if (packageName in sportsPackages) {

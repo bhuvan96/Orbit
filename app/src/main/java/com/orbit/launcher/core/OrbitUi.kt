@@ -31,9 +31,17 @@ object OrbitUi {
     @Volatile
     var hapticsEnabled: Boolean = true
 
+    @Volatile
+    var blurEnabled: Boolean = true
+
     fun haptic(view: View, feedbackConstant: Int): Boolean {
         if (!hapticsEnabled) return false
         return view.performHapticFeedback(feedbackConstant)
+    }
+
+    fun haptic(view: View, preset: HapticPreset): Boolean {
+        if (!hapticsEnabled) return false
+        return view.performHapticFeedback(PlatformCapabilities.resolveHapticConstant(preset))
     }
 
     enum class SegmentPos {
@@ -50,6 +58,63 @@ object OrbitUi {
                 else -> MIDDLE
             }
         }
+    }
+
+    /**
+     * Computes Android 17 frosted-glass fill color with automatic contrast boost when blur is off.
+     */
+    fun frostedSurfaceFill(
+        palette: OrbitPalette,
+        elevated: Boolean = false,
+        blurActive: Boolean = blurEnabled
+    ): Int {
+        val base = if (elevated) palette.surfaceContainerHighest else palette.surfaceContainerHigh
+        val alpha = when {
+            !blurActive -> if (palette.isNightMode) 0xF2 else 0xF6
+            elevated -> if (palette.isNightMode) 0xCF else 0xDC
+            else -> if (palette.isNightMode) 0xC2 else 0xD2
+        }
+        return (alpha shl 24) or (base and 0x00FFFFFF)
+    }
+
+    /**
+     * Crisp 1dp specular hairline stroke for Android 17 frosted glass cards and sheets.
+     */
+    fun frostedStrokeColor(palette: OrbitPalette, subtle: Boolean = false): Int {
+        val base = if (palette.isNightMode) palette.onSurface else palette.outlineVariant
+        val alpha = when {
+            palette.isNightMode && subtle -> 0x1E
+            palette.isNightMode -> 0x2B
+            subtle -> 0x28
+            else -> 0x3A
+        }
+        return (alpha shl 24) or (base and 0x00FFFFFF)
+    }
+
+    fun frostedCard(
+        palette: OrbitPalette,
+        radiusPx: Float,
+        strokePx: Int,
+        elevated: Boolean = false,
+        blurActive: Boolean = blurEnabled
+    ): Drawable = rippleCard(
+        fillColor = frostedSurfaceFill(palette, elevated = elevated, blurActive = blurActive),
+        radiusPx = radiusPx,
+        palette = palette,
+        strokeColor = frostedStrokeColor(palette),
+        strokePx = strokePx
+    )
+
+    fun frostedPanelDrawable(
+        palette: OrbitPalette,
+        radiusPx: Float,
+        strokePx: Int,
+        elevated: Boolean = false,
+        blurActive: Boolean = blurEnabled
+    ): GradientDrawable = GradientDrawable().apply {
+        cornerRadius = radiusPx
+        setColor(frostedSurfaceFill(palette, elevated = elevated, blurActive = blurActive))
+        if (strokePx > 0) setStroke(strokePx, frostedStrokeColor(palette))
     }
 
     fun rippleColor(palette: OrbitPalette): ColorStateList {
@@ -134,13 +199,14 @@ object OrbitUi {
 
         val dialog = BottomSheetDialog(context)
         val topRadius = dp(28).toFloat()
+        val sheetBlurSupported = blurEnabled && PlatformCapabilities.isCrossWindowBlurSupported(context)
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(22))
             background = GradientDrawable().apply {
                 cornerRadii = floatArrayOf(topRadius, topRadius, topRadius, topRadius, 0f, 0f, 0f, 0f)
-                setColor(palette.surfaceContainerHigh)
-                setStroke(dp(1), (0x24 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+                setColor(frostedSurfaceFill(palette, elevated = false, blurActive = sheetBlurSupported))
+                setStroke(dp(1), frostedStrokeColor(palette))
             }
         }
 
@@ -215,7 +281,19 @@ object OrbitUi {
         dialog.setOnShowListener {
             dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
                 sheet.setBackgroundColor(Color.TRANSPARENT)
+                // Android 17 large-screen/foldable resizability: cap sheet width neatly on wide windows
+                val maxWidthPx = dp(560)
+                if (sheet.width > maxWidthPx) {
+                    sheet.layoutParams = sheet.layoutParams.apply { width = maxWidthPx }
+                }
             }
+            PlatformCapabilities.applyWindowBlurBehind(
+                context = context,
+                window = dialog.window,
+                blurRadiusPx = 76,
+                dimAmount = 0.24f,
+                enabled = blurEnabled
+            )
             dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
             dialog.behavior.skipCollapsed = true
         }

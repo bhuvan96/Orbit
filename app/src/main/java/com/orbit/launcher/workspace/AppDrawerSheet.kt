@@ -32,6 +32,7 @@ import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -235,18 +236,22 @@ class AppDrawerSheet @JvmOverloads constructor(
     fun applyTheme(palette: OrbitPalette, prefs: OrbitPrefs) {
         this.palette = palette
         this.prefs = prefs
-        val bgAlpha = if (palette.isNightMode) 0xB8 else 0xC8
+        val bgAlpha = when {
+            !prefs.blurEnabled -> if (palette.isNightMode) 0xF0 else 0xF4
+            palette.isNightMode -> 0xB4
+            else -> 0xC4
+        }
         bgView.setBackgroundColor((bgAlpha shl 24) or (palette.surface and 0x00FFFFFF))
         dragHandle.background = GradientDrawable().apply {
             cornerRadius = dp(2).toFloat()
             setColor((0x66 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
         }
-        searchRow.background = OrbitUi.rippleCard(
-            fillColor = palette.surfaceContainerHigh,
-            radiusPx = dp(26).toFloat(),
+        searchRow.background = OrbitUi.frostedCard(
             palette = palette,
-            strokeColor = (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF),
-            strokePx = dp(1)
+            radiusPx = dp(26).toFloat(),
+            strokePx = dp(1),
+            elevated = true,
+            blurActive = prefs.blurEnabled
         )
         searchIcon.setColorFilter(palette.primary)
         searchLabel.setTextColor(palette.onSurfaceVariant)
@@ -258,10 +263,13 @@ class AppDrawerSheet @JvmOverloads constructor(
             setColor(palette.primaryContainer)
         }
         letterBubble.setTextColor(palette.onPrimaryContainer)
-        privateLockCard.background = GradientDrawable().apply {
-            cornerRadius = dp(20).toFloat()
-            setColor(palette.surfaceContainerHigh)
-        }
+        privateLockCard.background = OrbitUi.frostedPanelDrawable(
+            palette = palette,
+            radiusPx = dp(20).toFloat(),
+            strokePx = dp(1),
+            elevated = false,
+            blurActive = prefs.blurEnabled
+        )
         privateLockTitle.setTextColor(palette.onSurface)
         privateLockBtn.background = OrbitUi.rippleCard(palette.primaryContainer, dp(14).toFloat(), palette)
         privateLockBtn.setTextColor(palette.onPrimaryContainer)
@@ -292,13 +300,17 @@ class AppDrawerSheet @JvmOverloads constructor(
     }
 
     fun open(velocityY: Float = 0f) {
+        PlatformCapabilities.requestHighRefreshRate(this)
         val h = (height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels).toFloat()
         if (visibility != VISIBLE) {
             visibility = VISIBLE
             translationY = 0f
             alpha = 1f
             bgView.alpha = 0f
+            contentCol.translationX = 0f
             contentCol.translationY = h * 0.36f
+            contentCol.scaleX = 1f
+            contentCol.scaleY = 1f
             contentCol.alpha = 0f
         }
         recycler.scrollToPosition(0)
@@ -311,12 +323,14 @@ class AppDrawerSheet @JvmOverloads constructor(
             0f,
             dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
             stiffness = SpringForce.STIFFNESS_MEDIUM,
-            startVelocity = velocityY
+            startVelocity = velocityY,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
         )
     }
 
     fun close(velocityY: Float = 0f) {
         if (visibility != VISIBLE) return
+        PlatformCapabilities.requestHighRefreshRate(this)
         val h = (height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels).toFloat()
         onBlurProgress?.invoke(0f)
         SpringPhysics.animate(bgView, DynamicAnimation.ALPHA, 0f, stiffness = SpringForce.STIFFNESS_HIGH)
@@ -328,17 +342,74 @@ class AppDrawerSheet @JvmOverloads constructor(
             stiffness = SpringForce.STIFFNESS_HIGH,
             startVelocity = velocityY,
             onEnd = { canceled ->
+                PlatformCapabilities.clearRefreshRateHint(this)
                 if (!canceled) {
                     visibility = GONE
                     translationY = 0f
                     alpha = 1f
                     bgView.alpha = 1f
+                    contentCol.translationX = 0f
                     contentCol.translationY = 0f
+                    contentCol.scaleX = 1f
+                    contentCol.scaleY = 1f
                     contentCol.alpha = 1f
                     onClosed?.invoke()
                 }
             }
         )
+    }
+
+    fun onPredictiveBackStart() {
+        if (!isOpen) return
+        PlatformCapabilities.requestHighRefreshRate(this)
+        SpringPhysics.cancel(contentCol, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(contentCol, DynamicAnimation.TRANSLATION_Y)
+        SpringPhysics.cancel(contentCol, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(contentCol, DynamicAnimation.SCALE_Y)
+    }
+
+    fun onPredictiveBackProgress(progress: Float, fromLeftEdge: Boolean) {
+        if (!isOpen) return
+        val p = progress.coerceIn(0f, 1f)
+        val scale = 1f - 0.08f * p
+        val dir = if (fromLeftEdge) 1f else -1f
+        contentCol.scaleX = scale
+        contentCol.scaleY = scale
+        contentCol.translationX = dir * dp(26) * p
+        contentCol.translationY = dp(32) * p
+        contentCol.alpha = (1f - 0.35f * p).coerceIn(0.4f, 1f)
+        bgView.alpha = (1f - 0.55f * p).coerceIn(0.25f, 1f)
+        onBlurProgress?.invoke((1f - 0.65f * p).coerceIn(0.25f, 1f))
+    }
+
+    fun onPredictiveBackCancel() {
+        if (!isOpen) return
+        onBlurProgress?.invoke(1f)
+        SpringPhysics.animate(bgView, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(contentCol, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(contentCol, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(contentCol, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(contentCol, DynamicAnimation.TRANSLATION_X, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            contentCol,
+            DynamicAnimation.TRANSLATION_Y,
+            0f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+        )
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // Android 17 large-screen / foldable resizability: keep drawer grid ergonomically centered
+        val maxContentW = dp(640)
+        val lp = contentCol.layoutParams as? LayoutParams ?: return
+        val desiredW = if (w > maxContentW) maxContentW else LayoutParams.MATCH_PARENT
+        if (lp.width != desiredW) {
+            lp.width = desiredW
+            lp.gravity = Gravity.CENTER_HORIZONTAL
+            contentCol.layoutParams = lp
+        }
     }
 
     private var dragDownInHeader = false

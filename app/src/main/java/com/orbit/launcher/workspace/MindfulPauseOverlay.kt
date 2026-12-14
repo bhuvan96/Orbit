@@ -16,9 +16,11 @@ import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.roundToInt
 
@@ -104,7 +106,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setPadding(dp(16), dp(13), dp(16), dp(13))
             setOnClickListener {
-                OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                OrbitUi.haptic(this, HapticPreset.CONFIRM)
                 close()
             }
         }
@@ -151,12 +153,13 @@ class MindfulPauseOverlay @JvmOverloads constructor(
 
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
-        scrim.setBackgroundColor(if (palette.isNightMode) 0x99080A0F.toInt() else 0x77EDF0F7.toInt())
-        card.background = GradientDrawable().apply {
-            cornerRadius = dp(28).toFloat()
-            setColor(palette.surfaceContainerHigh)
-            setStroke(dp(1), (0x44 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
-        }
+        scrim.setBackgroundColor(if (palette.isNightMode) 0x8C080A0F.toInt() else 0x6CEDF0F7.toInt())
+        card.background = OrbitUi.frostedPanelDrawable(
+            palette = palette,
+            radiusPx = dp(28).toFloat(),
+            strokePx = dp(1),
+            elevated = false
+        )
         titleView.setTextColor(palette.onSurface)
         subtitleView.setTextColor(palette.onSurfaceVariant)
         breathTrack.background = GradientDrawable().apply {
@@ -175,7 +178,20 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         }
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val maxCardW = dp(460)
+        val lp = card.layoutParams as? LayoutParams ?: return
+        val desiredW = if (w > maxCardW + dp(48)) maxCardW else LayoutParams.MATCH_PARENT
+        if (lp.width != desiredW) {
+            lp.width = desiredW
+            lp.gravity = Gravity.CENTER
+            card.layoutParams = lp
+        }
+    }
+
     fun open(entry: AppEntry, anchor: View?, iconPipeline: IconPipeline) {
+        PlatformCapabilities.requestHighRefreshRate(this)
         pendingEntry = entry
         pendingAnchor = anchor
         titleView.text = "Pause before ${entry.label}"
@@ -185,12 +201,19 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         alpha = 0f
         card.scaleX = 0.88f
         card.scaleY = 0.88f
+        card.translationX = 0f
         setActionsReady(false)
         onBlurProgress?.invoke(1f)
 
         SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
-        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
+        SpringPhysics.animate(
+            card,
+            DynamicAnimation.SCALE_Y,
+            1f,
+            dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+        )
 
         breathAnimator?.cancel()
         breathAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -224,7 +247,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
     private fun proceed(graceMinutes: Int) {
         val entry = pendingEntry ?: return
         val anchor = pendingAnchor
-        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+        OrbitUi.haptic(this, HapticPreset.TAP)
         close {
             onProceedLaunch?.invoke(entry, anchor, graceMinutes)
         }
@@ -232,6 +255,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
 
     fun close(afterClose: (() -> Unit)? = null) {
         if (visibility != VISIBLE) return
+        PlatformCapabilities.requestHighRefreshRate(this)
         breathAnimator?.cancel()
         breathAnimator = null
         pendingEntry = null
@@ -246,13 +270,52 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
             onEnd = { canceled ->
+                PlatformCapabilities.clearRefreshRateHint(this)
                 if (!canceled) {
                     visibility = GONE
                     alpha = 1f
+                    card.scaleX = 1f
+                    card.scaleY = 1f
+                    card.translationX = 0f
                     onClosed?.invoke()
                     afterClose?.invoke()
                 }
             }
+        )
+    }
+
+    fun onPredictiveBackStart() {
+        if (!isOpen) return
+        PlatformCapabilities.requestHighRefreshRate(this)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
+    }
+
+    fun onPredictiveBackProgress(progress: Float, fromLeftEdge: Boolean) {
+        if (!isOpen) return
+        val p = progress.coerceIn(0f, 1f)
+        val scale = 1f - 0.12f * p
+        val dir = if (fromLeftEdge) 1f else -1f
+        card.scaleX = scale
+        card.scaleY = scale
+        card.translationX = dir * dp(24) * p
+        alpha = (1f - 0.38f * p).coerceIn(0.4f, 1f)
+        onBlurProgress?.invoke((1f - 0.65f * p).coerceIn(0.25f, 1f))
+    }
+
+    fun onPredictiveBackCancel() {
+        if (!isOpen) return
+        onBlurProgress?.invoke(1f)
+        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            card,
+            DynamicAnimation.TRANSLATION_X,
+            0f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
         )
     }
 
