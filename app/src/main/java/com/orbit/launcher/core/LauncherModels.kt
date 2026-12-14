@@ -1,5 +1,6 @@
 package com.orbit.launcher.core
 
+import kotlin.math.roundToInt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -65,6 +66,32 @@ enum class WidgetPlacement {
 }
 
 @Serializable
+data class HomeWidgetItem(
+    val id: String,
+    val widgetIds: List<Int> = emptyList(),
+    val activeIndex: Int = 0,
+    val col: Int = 0,
+    val row: Int = 0,
+    val colSpan: Int = 4,
+    val rowSpan: Int = 2
+) {
+    fun occupiedSlots(cols: Int, rows: Int): Set<Int> {
+        if (cols <= 0 || rows <= 0 || colSpan <= 0 || rowSpan <= 0) return emptySet()
+        val out = HashSet<Int>(colSpan * rowSpan)
+        val startC = col.coerceIn(0, cols)
+        val endC = (col + colSpan).coerceIn(startC, cols)
+        val startR = row.coerceIn(0, rows)
+        val endR = (row + rowSpan).coerceIn(startR, rows)
+        for (r in startR until endR) {
+            for (c in startC until endC) {
+                out += r * cols + c
+            }
+        }
+        return out
+    }
+}
+
+@Serializable
 data class WidgetStackConfig(
     val widgetIds: List<Int> = emptyList(),
     val activeIndex: Int = 0,
@@ -94,7 +121,8 @@ data class QuickNote(
 data class HomePage(
     val id: String,
     val items: List<WorkspaceItem> = emptyList(),
-    val widgetStack: WidgetStackConfig = WidgetStackConfig()
+    val widgetStack: WidgetStackConfig = WidgetStackConfig(),
+    val widgets: List<HomeWidgetItem> = emptyList()
 ) {
     fun moveItem(fromIndex: Int, toIndex: Int): HomePage {
         if (fromIndex == toIndex || fromIndex !in items.indices || toIndex !in items.indices) return this
@@ -201,17 +229,39 @@ data class HomePage(
         return if (changed) copy(items = updated) else this
     }
 
+    private fun nearestFreeUnblockedSlot(
+        preferred: Int,
+        occupied: Set<Int>,
+        capacity: Int,
+        blockedSlots: Set<Int>
+    ): Int? {
+        if (capacity <= 0) return null
+        val start = preferred.coerceIn(0, capacity - 1)
+        if (start !in blockedSlots && start !in occupied) return start
+        for (offset in 1 until capacity) {
+            val f = start + offset
+            if (f < capacity && f !in blockedSlots && f !in occupied) return f
+            val b = start - offset
+            if (b >= 0 && b !in blockedSlots && b !in occupied) return b
+        }
+        return null
+    }
+
     fun removeAppFromFolder(
         folderId: String,
         key: AppKey,
         moveToHome: Boolean = false,
-        newItemId: String = ""
+        newItemId: String = "",
+        capacity: Int = 0,
+        blockedSlots: Set<Int> = emptySet()
     ): HomePage {
         val next = ArrayList<WorkspaceItem>(items.size + 2)
         val existingStandaloneKeys = items.filterIsInstance<WorkspaceItem.App>().mapTo(HashSet()) { it.key }
         var removedApp = false
+        var folderSlot = -1
         for (item in items) {
             if (item is WorkspaceItem.Folder && item.id == folderId) {
+                folderSlot = item.slot
                 val remaining = item.apps.filterNot { it == key }
                 if (remaining.size != item.apps.size) removedApp = true
                 when {
@@ -241,28 +291,58 @@ data class HomePage(
         }
         if (removedApp && moveToHome && next.none { it is WorkspaceItem.App && it.key == key }) {
             val id = newItemId.ifBlank { "home_${key.packageName}" }
-            next += WorkspaceItem.App(id = id, key = key)
+            val assignedSlot = if (capacity > 0) {
+                val occupied = HomePage(id, next).resolveSlots(capacity, blockedSlots).keys
+                nearestFreeUnblockedSlot(folderSlot.coerceAtLeast(0), occupied, capacity, blockedSlots) ?: -1
+            } else -1
+            next += WorkspaceItem.App(id = id, key = key, slot = assignedSlot)
         }
         return if (removedApp) copy(items = next) else this
     }
 
     /**
-     * Dissolves a folder in-place at its current grid position into individual standalone app tiles.
+     * Dissolves a folder in-place at its current grid position into individual standalone app tiles,
+     * placing subsequent unwrapped apps in the nearest free unblocked slots adjacent to the folder.
      */
-    fun ungroupFolder(folderId: String): HomePage {
+    fun ungroupFolder(
+        folderId: String,
+        capacity: Int = 0,
+        blockedSlots: Set<Int> = emptySet()
+    ): HomePage {
         val folderIdx = items.indexOfFirst { it is WorkspaceItem.Folder && it.id == folderId }
         if (folderIdx < 0) return this
         val folder = items[folderIdx] as WorkspaceItem.Folder
         val existingApps = items.filterIsInstance<WorkspaceItem.App>().mapTo(HashSet()) { it.key }
         val usedIds = items.mapTo(HashSet()) { it.id }
+
+        val occupied = if (capacity > 0) {
+            val withoutFolder = copy(items = items.filterNot { it.id == folderId })
+            withoutFolder.resolveSlots(capacity, blockedSlots).keys.toMutableSet()
+        } else {
+            mutableSetOf()
+        }
+
         val unwrapped = ArrayList<WorkspaceItem>(folder.apps.size)
+        val anchor = folder.slot.coerceAtLeast(0)
         folder.apps.forEachIndexed { idx, appKey ->
             if (appKey !in existingApps) {
                 val baseId = "home_${appKey.packageName}"
                 val itemId = if (baseId !in usedIds) baseId else "${folder.id}_unwrapped_$idx"
                 usedIds += itemId
                 existingApps += appKey
-                val assignedSlot = if (unwrapped.isEmpty()) folder.slot else -1
+                val assignedSlot = if (capacity > 0) {
+                    val slot = if (unwrapped.isEmpty() && folder.slot in 0 until capacity &&
+                        folder.slot !in blockedSlots && folder.slot !in occupied
+                    ) {
+                        folder.slot
+                    } else {
+                        nearestFreeUnblockedSlot(anchor, occupied, capacity, blockedSlots) ?: -1
+                    }
+                    if (slot >= 0) occupied += slot
+                    slot
+                } else {
+                    if (unwrapped.isEmpty()) folder.slot else -1
+                }
                 unwrapped += WorkspaceItem.App(id = itemId, key = appKey, slot = assignedSlot)
             }
         }
@@ -278,18 +358,17 @@ data class HomePage(
     }
 
     /**
-     * Maps page items onto concrete cell slots `0 until capacity`.
-     * Items with explicit unused slots keep their positions; legacy/unassigned items (`slot < 0`)
-     * fill remaining free cells sequentially.
+     * Maps page items onto concrete cell slots `0 until capacity`, skipping any [blockedSlots]
+     * occupied by widgets. Items with valid non-blocked slots stay 100% locked in place.
      */
-    fun resolveSlots(capacity: Int): Map<Int, WorkspaceItem> {
+    fun resolveSlots(capacity: Int, blockedSlots: Set<Int> = emptySet()): Map<Int, WorkspaceItem> {
         if (capacity <= 0 || items.isEmpty()) return emptyMap()
         val assigned = LinkedHashMap<Int, WorkspaceItem>()
         val deferred = ArrayList<WorkspaceItem>()
 
         for (item in items) {
             val s = item.slot
-            if (s in 0 until capacity && !assigned.containsKey(s)) {
+            if (s in 0 until capacity && s !in blockedSlots && !assigned.containsKey(s)) {
                 assigned[s] = item
             } else {
                 deferred += item
@@ -297,7 +376,7 @@ data class HomePage(
         }
         var cursor = 0
         for (item in deferred) {
-            while (cursor < capacity && assigned.containsKey(cursor)) {
+            while (cursor < capacity && (cursor in blockedSlots || assigned.containsKey(cursor))) {
                 cursor++
             }
             if (cursor >= capacity) break
@@ -312,11 +391,16 @@ data class HomePage(
     /**
      * Places an item already on this page directly into [targetSlot].
      * Dropping on an empty cell leaves all other items untouched; dropping on an occupied cell
-     * shifts neighboring items cleanly along the nearest free gap.
+     * shifts neighboring items cleanly along the nearest free unblocked gap.
      */
-    fun placeItemAtSlot(itemId: String, targetSlot: Int, capacity: Int): HomePage {
+    fun placeItemAtSlot(
+        itemId: String,
+        targetSlot: Int,
+        capacity: Int,
+        blockedSlots: Set<Int> = emptySet()
+    ): HomePage {
         if (capacity <= 0) return this
-        val currentSlots = resolveSlots(capacity).toMutableMap()
+        val currentSlots = resolveSlots(capacity, blockedSlots).toMutableMap()
         val fittedIds = currentSlots.values.mapTo(HashSet()) { it.id }
         val overflow = items.filterNot { it.id in fittedIds }.map { it.withSlot(-1) }.toMutableList()
 
@@ -334,8 +418,9 @@ data class HomePage(
             movingItem = overflow.removeAt(ovIdx)
         }
 
-        val dst = targetSlot.coerceIn(0, capacity - 1)
-        insertIntoSlotMap(currentSlots, overflow, movingItem, dst, oldSlot, capacity)
+        val dst = nearestUnblockedSlot(targetSlot.coerceIn(0, capacity - 1), capacity, blockedSlots)
+            ?: return this
+        insertIntoSlotMap(currentSlots, overflow, movingItem, dst, oldSlot, capacity, blockedSlots)
         val merged = currentSlots.entries
             .sortedBy { it.key }
             .map { (slotIdx, it) -> it.withSlot(slotIdx) } + overflow
@@ -345,9 +430,14 @@ data class HomePage(
     /**
      * Inserts a new item arriving from another screen directly at [targetSlot].
      */
-    fun insertItemAtSlot(item: WorkspaceItem, targetSlot: Int, capacity: Int): HomePage {
+    fun insertItemAtSlot(
+        item: WorkspaceItem,
+        targetSlot: Int,
+        capacity: Int,
+        blockedSlots: Set<Int> = emptySet()
+    ): HomePage {
         if (capacity <= 0) return copy(items = items + item.withSlot(-1))
-        val currentSlots = resolveSlots(capacity).toMutableMap()
+        val currentSlots = resolveSlots(capacity, blockedSlots).toMutableMap()
         val fittedIds = currentSlots.values.mapTo(HashSet()) { it.id }
         val overflow = items.filterNot { it.id in fittedIds }.map { it.withSlot(-1) }.toMutableList()
 
@@ -359,12 +449,24 @@ data class HomePage(
             overflow.removeAll { it.id == item.id }
         }
 
-        val dst = targetSlot.coerceIn(0, capacity - 1)
-        insertIntoSlotMap(currentSlots, overflow, item, dst, oldSlot, capacity)
+        val dst = nearestUnblockedSlot(targetSlot.coerceIn(0, capacity - 1), capacity, blockedSlots)
+            ?: return copy(items = items + item.withSlot(-1))
+        insertIntoSlotMap(currentSlots, overflow, item, dst, oldSlot, capacity, blockedSlots)
         val merged = currentSlots.entries
             .sortedBy { it.key }
             .map { (slotIdx, it) -> it.withSlot(slotIdx) } + overflow
         return copy(items = merged)
+    }
+
+    private fun nearestUnblockedSlot(preferred: Int, capacity: Int, blockedSlots: Set<Int>): Int? {
+        if (preferred !in blockedSlots) return preferred
+        for (offset in 1 until capacity) {
+            val f = preferred + offset
+            if (f < capacity && f !in blockedSlots) return f
+            val b = preferred - offset
+            if (b >= 0 && b !in blockedSlots) return b
+        }
+        return null
     }
 
     private fun insertIntoSlotMap(
@@ -373,68 +475,247 @@ data class HomePage(
         item: WorkspaceItem,
         dst: Int,
         oldSlot: Int,
-        capacity: Int
+        capacity: Int,
+        blockedSlots: Set<Int>
     ) {
         if (!slots.containsKey(dst)) {
             slots[dst] = item.withSlot(dst)
             return
         }
 
-        // If moving forward on the same page cleanly across a dense run, pull intermediate items backward into the freed gap.
-        val backwardGap = (dst - 1 downTo 0).firstOrNull { !slots.containsKey(it) }
-        val forwardGap = (dst + 1 until capacity).firstOrNull { !slots.containsKey(it) }
+        val freeBackward = (dst - 1 downTo 0).filter { it !in blockedSlots }
+        val freeForward = (dst + 1 until capacity).filter { it !in blockedSlots }
+        val backwardGapIdx = freeBackward.indexOfFirst { !slots.containsKey(it) }
+        val forwardGapIdx = freeForward.indexOfFirst { !slots.containsKey(it) }
 
         val shiftBackward = when {
-            oldSlot in 0 until dst && backwardGap != null -> true
-            oldSlot > dst && forwardGap != null -> false
-            forwardGap != null -> false
-            backwardGap != null -> true
+            oldSlot in 0 until dst && backwardGapIdx >= 0 -> true
+            oldSlot > dst && forwardGapIdx >= 0 -> false
+            forwardGapIdx >= 0 -> false
+            backwardGapIdx >= 0 -> true
             else -> null
         }
 
         when (shiftBackward) {
             true -> {
-                val gap = backwardGap!!
-                for (s in gap until dst) {
-                    val shifted = slots.remove(s + 1)
-                    if (shifted != null) slots[s] = shifted.withSlot(s)
+                val chain = freeBackward.subList(0, backwardGapIdx + 1).reversed() + dst
+                for (i in 0 until chain.lastIndex) {
+                    val toSlot = chain[i]
+                    val fromSlot = chain[i + 1]
+                    val shifted = slots.remove(fromSlot)
+                    if (shifted != null) slots[toSlot] = shifted.withSlot(toSlot)
                 }
                 slots[dst] = item.withSlot(dst)
             }
             false -> {
-                val gap = forwardGap!!
-                for (s in gap downTo dst + 1) {
-                    val shifted = slots.remove(s - 1)
-                    if (shifted != null) slots[s] = shifted.withSlot(s)
+                val chain = freeForward.subList(0, forwardGapIdx + 1).reversed() + dst
+                for (i in 0 until chain.lastIndex) {
+                    val toSlot = chain[i]
+                    val fromSlot = chain[i + 1]
+                    val shifted = slots.remove(fromSlot)
+                    if (shifted != null) slots[toSlot] = shifted.withSlot(toSlot)
                 }
                 slots[dst] = item.withSlot(dst)
             }
             null -> {
-                // Screen is completely full: shift tail right by 1 and push last item into overflow.
-                val bumped = slots.remove(capacity - 1)
-                if (bumped != null) {
-                    overflow.add(0, bumped.withSlot(-1))
+                val unblockedAll = (0 until capacity).filter { it !in blockedSlots }
+                val tailSlot = unblockedAll.lastOrNull()
+                if (tailSlot != null) {
+                    val bumped = slots.remove(tailSlot)
+                    if (bumped != null) overflow.add(0, bumped.withSlot(-1))
                 }
-                for (s in (capacity - 1) downTo (dst + 1)) {
-                    val shifted = slots.remove(s - 1)
-                    if (shifted != null) slots[s] = shifted.withSlot(s)
+                val afterDst = freeForward.reversed() + dst
+                for (i in 0 until afterDst.lastIndex) {
+                    val toSlot = afterDst[i]
+                    val fromSlot = afterDst[i + 1]
+                    val shifted = slots.remove(fromSlot)
+                    if (shifted != null) slots[toSlot] = shifted.withSlot(toSlot)
                 }
                 slots[dst] = item.withSlot(dst)
             }
         }
     }
 
+    fun gridRows(isPrimaryPage: Boolean, gridRows: Int): Int {
+        val baseRows = gridRows.coerceIn(2, 5)
+        return if (isPrimaryPage) {
+            baseRows.coerceIn(3, 5)
+        } else {
+            (baseRows + 2).coerceIn(5, 6)
+        }
+    }
+
+    fun effectiveWidgets(cols: Int, rows: Int): List<HomeWidgetItem> {
+        if (widgets.isNotEmpty()) {
+            return widgets.map { w ->
+                val cs = w.colSpan.coerceIn(1, cols)
+                val rs = w.rowSpan.coerceIn(1, rows)
+                val c = w.col.coerceIn(0, (cols - cs).coerceAtLeast(0))
+                val r = w.row.coerceIn(0, (rows - rs).coerceAtLeast(0))
+                w.copy(col = c, row = r, colSpan = cs, rowSpan = rs)
+            }
+        }
+        if (widgetStack.widgetIds.isEmpty()) return emptyList()
+        val spanH = ((widgetStack.heightDp + 30) / 95f).roundToInt().coerceIn(1, (rows - 1).coerceAtLeast(1))
+        val legacyRow = when (widgetStack.placement) {
+            WidgetPlacement.TOP -> 0
+            WidgetPlacement.AFTER_ROW_1 -> 1.coerceAtMost((rows - spanH).coerceAtLeast(0))
+            WidgetPlacement.AFTER_ROW_2 -> 2.coerceAtMost((rows - spanH).coerceAtLeast(0))
+            WidgetPlacement.BOTTOM -> (rows - spanH).coerceAtLeast(0)
+        }
+        return listOf(
+            HomeWidgetItem(
+                id = "legacy_widget_${id}",
+                widgetIds = widgetStack.widgetIds,
+                activeIndex = widgetStack.activeIndex.coerceIn(0, widgetStack.widgetIds.lastIndex),
+                col = 0,
+                row = legacyRow,
+                colSpan = cols,
+                rowSpan = spanH
+            )
+        )
+    }
+
+    fun allBlockedWidgetSlots(cols: Int, rows: Int, excludeWidgetId: String? = null): Set<Int> {
+        val list = effectiveWidgets(cols, rows)
+        if (list.isEmpty()) return emptySet()
+        val out = HashSet<Int>(list.size * 6)
+        for (w in list) {
+            if (w.id != excludeWidgetId) {
+                out += w.occupiedSlots(cols, rows)
+            }
+        }
+        return out
+    }
+
+    fun findBestWidgetPlacement(
+        colSpan: Int,
+        rowSpan: Int,
+        cols: Int,
+        rows: Int,
+        excludeWidgetId: String? = null
+    ): Pair<Int, Int> {
+        val cs = colSpan.coerceIn(1, cols)
+        val rs = rowSpan.coerceIn(1, rows)
+        val otherWidgets = allBlockedWidgetSlots(cols, rows, excludeWidgetId)
+        val appOccupied = resolveSlots(cols * rows, otherWidgets).keys
+
+        var bestCol = 0
+        var bestRow = 0
+        var bestScore = Int.MAX_VALUE
+        for (r in 0..(rows - rs).coerceAtLeast(0)) {
+            for (c in 0..(cols - cs).coerceAtLeast(0)) {
+                val cand = HomeWidgetItem("_cand", col = c, row = r, colSpan = cs, rowSpan = rs)
+                    .occupiedSlots(cols, rows)
+                if (cand.any { it in otherWidgets }) continue
+                val appCollisions = cand.count { it in appOccupied }
+                val score = appCollisions * 100 + r * 4 + c
+                if (score < bestScore) {
+                    bestScore = score
+                    bestCol = c
+                    bestRow = r
+                }
+            }
+        }
+        return bestCol to bestRow
+    }
+
+    fun placeOrUpdateWidget(widget: HomeWidgetItem, cols: Int, rows: Int): HomePage {
+        val cs = widget.colSpan.coerceIn(1, cols)
+        val rs = widget.rowSpan.coerceIn(1, rows)
+        val c = widget.col.coerceIn(0, (cols - cs).coerceAtLeast(0))
+        val r = widget.row.coerceIn(0, (rows - rs).coerceAtLeast(0))
+        val clamped = widget.copy(col = c, row = r, colSpan = cs, rowSpan = rs)
+
+        val current = effectiveWidgets(cols, rows).toMutableList()
+        val idx = current.indexOfFirst { it.id == clamped.id }
+        if (idx >= 0) current[idx] = clamped else current += clamped
+
+        val nextBlocked = HashSet<Int>()
+        current.forEach { nextBlocked += it.occupiedSlots(cols, rows) }
+
+        val cap = cols * rows
+        val resolved = resolveSlots(cap, nextBlocked)
+        val keptIds = resolved.values.mapTo(HashSet()) { it.id }
+        val overflow = items.filterNot { it.id in keptIds }.map { it.withSlot(-1) }
+        val updatedItems = resolved.entries
+            .sortedBy { it.key }
+            .map { (s, item) -> item.withSlot(s) } + overflow
+
+        return copy(
+            items = updatedItems,
+            widgets = current,
+            widgetStack = widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+        )
+    }
+
+    fun addWidgetToExistingItem(
+        widgetItemId: String,
+        newAppWidgetId: Int,
+        cols: Int,
+        rows: Int
+    ): HomePage {
+        val current = effectiveWidgets(cols, rows).map { w ->
+            if (w.id == widgetItemId) {
+                val nextIds = w.widgetIds + newAppWidgetId
+                w.copy(widgetIds = nextIds, activeIndex = nextIds.lastIndex)
+            } else w
+        }
+        return copy(
+            widgets = current,
+            widgetStack = widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+        )
+    }
+
+    fun cycleWidgetInItem(widgetItemId: String, nextIndex: Int, cols: Int, rows: Int): HomePage {
+        val current = effectiveWidgets(cols, rows).map { w ->
+            if (w.id == widgetItemId && w.widgetIds.isNotEmpty()) {
+                w.copy(activeIndex = nextIndex.coerceIn(0, w.widgetIds.lastIndex))
+            } else w
+        }
+        return copy(
+            widgets = current,
+            widgetStack = widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+        )
+    }
+
+    fun removeWidgetFromItem(
+        widgetItemId: String,
+        removeIndex: Int,
+        cols: Int,
+        rows: Int
+    ): Pair<HomePage, Int?> {
+        val current = effectiveWidgets(cols, rows).toMutableList()
+        val idx = current.indexOfFirst { it.id == widgetItemId }
+        if (idx < 0) return this to null
+        val target = current[idx]
+        if (target.widgetIds.isEmpty()) {
+            current.removeAt(idx)
+            return copy(widgets = current) to null
+        }
+        val safeIdx = removeIndex.coerceIn(0, target.widgetIds.lastIndex)
+        val removedId = target.widgetIds[safeIdx]
+        val remaining = target.widgetIds.toMutableList().apply { removeAt(safeIdx) }
+        if (remaining.isEmpty()) {
+            current.removeAt(idx)
+        } else {
+            current[idx] = target.copy(
+                widgetIds = remaining,
+                activeIndex = safeIdx.coerceAtMost(remaining.lastIndex)
+            )
+        }
+        return copy(
+            widgets = current,
+            widgetStack = widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+        ) to removedId
+    }
+
     fun itemCapacity(isPrimaryPage: Boolean, gridColumns: Int, gridRows: Int): Int {
         val cols = gridColumns.coerceIn(3, 6)
-        val baseRows = gridRows.coerceIn(2, 5)
-        val hasWidget = widgetStack.widgetIds.isNotEmpty()
-        val rows = when {
-            isPrimaryPage && hasWidget -> (baseRows - 1).coerceAtLeast(2)
-            isPrimaryPage -> baseRows
-            hasWidget -> baseRows.coerceAtLeast(3)
-            else -> (baseRows + 1).coerceAtMost(5)
-        }
-        return cols * rows
+        val rows = gridRows(isPrimaryPage, gridRows)
+        val total = cols * rows
+        val blocked = allBlockedWidgetSlots(cols, rows).size
+        return (total - blocked).coerceAtLeast(1)
     }
 }
 
@@ -478,8 +759,9 @@ data class OrbitLayout(
         val current = effectivePages()
         if (index <= 0 || index !in current.indices) return this to emptyList()
         val removed = current[index]
+        val removedWidgets = removed.widgetStack.widgetIds + removed.widgets.flatMap { it.widgetIds }
         val next = current.toMutableList().apply { removeAt(index) }
-        return withPages(next) to removed.widgetStack.widgetIds
+        return withPages(next) to removedWidgets.distinct()
     }
 
     fun moveDockItem(fromIndex: Int, toIndex: Int): OrbitLayout {
@@ -505,8 +787,12 @@ data class OrbitLayout(
         var idx = 0
         while (idx < pagesList.size) {
             val page = pagesList[idx]
-            val cap = page.itemCapacity(idx == 0, gridColumns, gridRows)
-            if (page.items.size > cap) {
+            val cols = gridColumns.coerceIn(3, 6)
+            val rows = page.gridRows(idx == 0, gridRows)
+            val totalCells = cols * rows
+            val blocked = page.allBlockedWidgetSlots(cols, rows)
+            val usableCap = (totalCells - blocked.size).coerceAtLeast(0)
+            if (page.items.size > usableCap) {
                 if (idx + 1 >= pagesList.size) {
                     if (pagesList.size < MAX_HOME_PAGES) {
                         pagesList += HomePage(id = newPageIdProvider())
@@ -515,7 +801,7 @@ data class OrbitLayout(
                         break
                     }
                 }
-                val keptMap = page.resolveSlots(cap)
+                val keptMap = page.resolveSlots(totalCells, blocked)
                 val keptIds = keptMap.values.mapTo(HashSet()) { it.id }
                 val kept = keptMap.entries.sortedBy { it.key }.map { (s, it) -> it.withSlot(s) }
                 val overflow = page.items.filterNot { it.id in keptIds }.map { it.withSlot(-1) }
@@ -652,8 +938,10 @@ data class OrbitLayout(
             ?: return this to fromPageIndex
 
         if (fromPageIndex == toPageIndex) {
-            val cap = sourcePage.itemCapacity(fromPageIndex == 0, gridColumns, gridRows)
-            pagesList[fromPageIndex] = sourcePage.placeItemAtSlot(itemId, targetSlot, cap)
+            val cols = gridColumns.coerceIn(3, 6)
+            val rows = sourcePage.gridRows(fromPageIndex == 0, gridRows)
+            val blocked = sourcePage.allBlockedWidgetSlots(cols, rows)
+            pagesList[fromPageIndex] = sourcePage.placeItemAtSlot(itemId, targetSlot, cols * rows, blocked)
             val rebalancedSame = withPages(pagesList).rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
             val resolvedSame = rebalancedSame.effectivePages().indexOfFirst { page ->
                 page.items.any { it.id == itemId }
@@ -670,8 +958,10 @@ data class OrbitLayout(
 
         pagesList[fromPageIndex] = sourcePage.copy(items = sourcePage.items.filterNot { it.id == itemId })
         val destPage = pagesList[toPageIndex]
-        val destCap = destPage.itemCapacity(toPageIndex == 0, gridColumns, gridRows)
-        pagesList[toPageIndex] = destPage.insertItemAtSlot(moved, targetSlot, destCap)
+        val dCols = gridColumns.coerceIn(3, 6)
+        val dRows = destPage.gridRows(toPageIndex == 0, gridRows)
+        val dBlocked = destPage.allBlockedWidgetSlots(dCols, dRows)
+        pagesList[toPageIndex] = destPage.insertItemAtSlot(moved, targetSlot, dCols * dRows, dBlocked)
 
         val rebalanced = withPages(pagesList).rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
         val resolvedIdx = rebalanced.effectivePages().indexOfFirst { page ->
@@ -783,8 +1073,10 @@ data class OrbitLayout(
             pagesList += HomePage(id = newPageIdProvider())
         }
         val destPage = pagesList[toPageIndex]
-        val cap = destPage.itemCapacity(toPageIndex == 0, gridColumns, gridRows)
-        pagesList[toPageIndex] = destPage.insertItemAtSlot(moved, targetSlot, cap)
+        val dCols = gridColumns.coerceIn(3, 6)
+        val dRows = destPage.gridRows(toPageIndex == 0, gridRows)
+        val dBlocked = destPage.allBlockedWidgetSlots(dCols, dRows)
+        pagesList[toPageIndex] = destPage.insertItemAtSlot(moved, targetSlot, dCols * dRows, dBlocked)
 
         val rebalanced = withPages(pagesList)
             .copy(dock = dock.filterNot { it.id == dockItemId })
@@ -837,8 +1129,10 @@ data class OrbitLayout(
 
         val newAppItem = WorkspaceItem.App(id = newItemId, key = appKey)
         val destPage = pagesList[toPageIndex]
-        val cap = destPage.itemCapacity(toPageIndex == 0, gridColumns, gridRows)
-        pagesList[toPageIndex] = destPage.insertItemAtSlot(newAppItem, targetSlot, cap)
+        val dCols = gridColumns.coerceIn(3, 6)
+        val dRows = destPage.gridRows(toPageIndex == 0, gridRows)
+        val dBlocked = destPage.allBlockedWidgetSlots(dCols, dRows)
+        pagesList[toPageIndex] = destPage.insertItemAtSlot(newAppItem, targetSlot, dCols * dRows, dBlocked)
 
         val rebalanced = withPages(pagesList)
             .copy(dock = updatedDock)

@@ -71,24 +71,24 @@ class HomeDragMathTest {
             DragCellZone.EMPTY_SLOT,
             HomeDragMath.classifyCellZone(10f, 10f, slot, isOccupiedByOther = false, currentlyMergingSameCell = false)
         )
-        // Inside 27% entry radius [23..77] -> MERGE_CORE
+        // Inside 36% entry radius [14..86] -> MERGE_CORE
         assertEquals(
             DragCellZone.MERGE_CORE,
             HomeDragMath.classifyCellZone(50f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
         )
-        // Hysteresis band between 27% (77px) and 33% (83px): dx = 30 -> x = 80
+        // Hysteresis band between 36% (86px) and 42% (92px): dx = 39 -> x = 89
         assertEquals(
             DragCellZone.DISPLACE_EDGE,
-            HomeDragMath.classifyCellZone(80f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
+            HomeDragMath.classifyCellZone(89f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
         )
         assertEquals(
             DragCellZone.MERGE_CORE,
-            HomeDragMath.classifyCellZone(80f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
+            HomeDragMath.classifyCellZone(89f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
         )
-        // Outside 33% exit radius (dx = 36 -> x = 86) -> DISPLACE_EDGE even when previously merging
+        // Outside 42% exit radius (dx = 45 -> x = 95) -> DISPLACE_EDGE even when previously merging
         assertEquals(
             DragCellZone.DISPLACE_EDGE,
-            HomeDragMath.classifyCellZone(86f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
+            HomeDragMath.classifyCellZone(95f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
         )
     }
 

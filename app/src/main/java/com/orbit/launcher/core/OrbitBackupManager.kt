@@ -54,6 +54,7 @@ object OrbitBackupManager {
         )
         val sanitizedPages = decoded.layout.effectivePages().map { page ->
             page.copy(
+                widgets = emptyList(),
                 widgetStack = page.widgetStack.copy(
                     widgetIds = emptyList(),
                     activeIndex = 0

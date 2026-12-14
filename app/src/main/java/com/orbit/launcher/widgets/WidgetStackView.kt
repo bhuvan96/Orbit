@@ -81,7 +81,7 @@ class WidgetStackView @JvmOverloads constructor(
         dotRail.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             visibility = GONE
             setOnClickListener {
                 if (config.widgetIds.size > 1) {
@@ -93,7 +93,7 @@ class WidgetStackView @JvmOverloads constructor(
             dotRail,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                marginEnd = dp(4)
+                marginEnd = dp(8)
             }
         )
 
@@ -527,17 +527,27 @@ class WidgetStackView @JvmOverloads constructor(
         val pxWidth = width.takeIf { it > 0 }
             ?: widgetStage.width.takeIf { it > 0 }
             ?: (resources.displayMetrics.widthPixels - dp(40))
-        val widthDp = (pxWidth / resources.displayMetrics.density).roundToInt().coerceAtLeast(240)
-        val heightDp = if (snappedHeightPx > 0) {
-            (snappedHeightPx / resources.displayMetrics.density).roundToInt().coerceIn(110, 420)
+        val widthDp = (pxWidth / resources.displayMetrics.density).roundToInt().coerceAtLeast(56)
+        val pxHeight = snappedHeightPx.takeIf { it > 0 } ?: height.takeIf { it > 0 }
+        val heightDp = if (pxHeight != null) {
+            (pxHeight / resources.displayMetrics.density).roundToInt().coerceIn(56, 460)
         } else {
-            config.heightDp.coerceIn(110, 420)
+            config.heightDp.coerceIn(56, 460)
         }
         runCatching {
             hostView.updateAppWidgetSize(
                 Bundle(),
                 listOf(SizeF(widthDp.toFloat(), heightDp.toFloat()))
             )
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if ((w != oldw || h != oldh) && w > 0 && h > 0) {
+            activeHostView?.let { hv ->
+                post { updateWidgetHostSize(hv) }
+            }
         }
     }
 

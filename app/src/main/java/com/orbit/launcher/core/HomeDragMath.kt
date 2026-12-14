@@ -40,7 +40,7 @@ object HomeDragMath {
         if (slot.width <= 0f || slot.height <= 0f) return DragCellZone.NONE
         if (!isOccupiedByOther) return DragCellZone.EMPTY_SLOT
 
-        val radiusFactor = if (currentlyMergingSameCell) 0.33f else 0.27f
+        val radiusFactor = if (currentlyMergingSameCell) 0.42f else 0.36f
         val insideMerge = abs(x - slot.centerX) <= slot.width * radiusFactor &&
             abs(y - slot.centerY) <= slot.height * radiusFactor
         return if (insideMerge) DragCellZone.MERGE_CORE else DragCellZone.DISPLACE_EDGE
@@ -58,7 +58,8 @@ object HomeDragMath {
         x: Float,
         y: Float,
         slots: List<DragSlotRect>,
-        maxSnapPaddingPx: Float
+        maxSnapPaddingPx: Float,
+        blockedSlots: Set<Int> = emptySet()
     ): Int {
         if (slots.isEmpty()) return -1
         var minL = Float.MAX_VALUE
@@ -79,6 +80,7 @@ object HomeDragMath {
         var bestIdx = -1
         var bestDistSq = Float.MAX_VALUE
         for (i in slots.indices) {
+            if (i in blockedSlots) continue
             val dx = x - slots[i].centerX
             val dy = y - slots[i].centerY
             val distSq = dx * dx + dy * dy
@@ -132,15 +134,16 @@ object HomeDragMath {
         occupiedSlots: Map<Int, String>,
         movingItemId: String?,
         targetSlot: Int,
-        capacity: Int
+        capacity: Int,
+        blockedSlots: Set<Int> = emptySet()
     ): Map<String, Int> {
-        if (capacity <= 0 || targetSlot !in 0 until capacity) {
+        if (capacity <= 0 || targetSlot !in 0 until capacity || targetSlot in blockedSlots) {
             return occupiedSlots.entries.associate { (s, id) -> id to s }
         }
         val working = HashMap<Int, String>(occupiedSlots.size)
         var oldSlot = -1
         for ((s, id) in occupiedSlots) {
-            if (s in 0 until capacity) {
+            if (s in 0 until capacity && s !in blockedSlots) {
                 if (movingItemId != null && id == movingItemId) {
                     oldSlot = s
                 } else {
@@ -149,34 +152,43 @@ object HomeDragMath {
             }
         }
         if (working.containsKey(targetSlot)) {
-            val backwardGap = (targetSlot - 1 downTo 0).firstOrNull { !working.containsKey(it) }
-            val forwardGap = (targetSlot + 1 until capacity).firstOrNull { !working.containsKey(it) }
+            val freeBackward = (targetSlot - 1 downTo 0).filter { it !in blockedSlots }
+            val freeForward = (targetSlot + 1 until capacity).filter { it !in blockedSlots }
+            val backwardGapIdx = freeBackward.indexOfFirst { !working.containsKey(it) }
+            val forwardGapIdx = freeForward.indexOfFirst { !working.containsKey(it) }
             val shiftBackward = when {
-                oldSlot in 0 until targetSlot && backwardGap != null -> true
-                oldSlot > targetSlot && forwardGap != null -> false
-                forwardGap != null -> false
-                backwardGap != null -> true
+                oldSlot in 0 until targetSlot && backwardGapIdx >= 0 -> true
+                oldSlot > targetSlot && forwardGapIdx >= 0 -> false
+                forwardGapIdx >= 0 -> false
+                backwardGapIdx >= 0 -> true
                 else -> null
             }
             when (shiftBackward) {
                 true -> {
-                    val gap = backwardGap!!
-                    for (s in gap until targetSlot) {
-                        val id = working.remove(s + 1)
-                        if (id != null) working[s] = id
+                    val chain = freeBackward.subList(0, backwardGapIdx + 1).reversed() + targetSlot
+                    for (i in 0 until chain.lastIndex) {
+                        val toSlot = chain[i]
+                        val fromSlot = chain[i + 1]
+                        val id = working.remove(fromSlot)
+                        if (id != null) working[toSlot] = id
                     }
                 }
                 false -> {
-                    val gap = forwardGap!!
-                    for (s in gap downTo targetSlot + 1) {
-                        val id = working.remove(s - 1)
-                        if (id != null) working[s] = id
+                    val chain = freeForward.subList(0, forwardGapIdx + 1).reversed() + targetSlot
+                    for (i in 0 until chain.lastIndex) {
+                        val toSlot = chain[i]
+                        val fromSlot = chain[i + 1]
+                        val id = working.remove(fromSlot)
+                        if (id != null) working[toSlot] = id
                     }
                 }
                 null -> {
-                    for (s in (capacity - 1) downTo (targetSlot + 1)) {
-                        val id = working.remove(s - 1)
-                        if (id != null) working[s] = id
+                    val afterTarget = freeForward.reversed() + targetSlot
+                    for (i in 0 until afterTarget.lastIndex) {
+                        val toSlot = afterTarget[i]
+                        val fromSlot = afterTarget[i + 1]
+                        val id = working.remove(fromSlot)
+                        if (id != null) working[toSlot] = id
                     }
                 }
             }

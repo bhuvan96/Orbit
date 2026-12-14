@@ -327,13 +327,13 @@ class LauncherModelsTest {
     fun overflowRebalanceCrossScreenMoveWidgetPlacementAndNoteSharingWork() {
         val keys = (0 until 14).map { AppKey("com.app$it", "Main", 0L) }
         val fullItems = keys.mapIndexed { i, k -> WorkspaceItem.App("id_$i", k) }
-        // With 4x4 grid + a widget on Primary screen -> capacity = 4 * (4 - 1) = 12 slots -> 2 overflow onto new Screen 2!
+        // With 4x4 grid + a 4x1 widget on Primary screen -> 16 - 4 = 12 usable slots -> 2 overflow onto Screen 2
         val fullWithWidget = OrbitLayout(
             pages = listOf(
                 HomePage(
                     id = "page_0",
                     items = fullItems,
-                    widgetStack = WidgetStackConfig(widgetIds = listOf(101), placement = WidgetPlacement.AFTER_ROW_1)
+                    widgetStack = WidgetStackConfig(widgetIds = listOf(101), heightDp = 110, placement = WidgetPlacement.AFTER_ROW_1)
                 )
             )
         )

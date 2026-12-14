@@ -7,12 +7,15 @@ import android.content.Context
 import android.graphics.Outline
 import android.os.Handler
 import android.os.Looper
+import android.view.GestureDetector
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
 import android.widget.RemoteViews
 import kotlin.math.abs
 
@@ -45,6 +48,7 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
     private var downY = 0f
     private var longPressFired = false
     private var longPressScheduled = false
+    private var aligningRemoteChild = false
 
     var onWidgetLongPress: (() -> Unit)? = null
 
@@ -70,13 +74,56 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
         clipToOutline = true
     }
 
+    override fun setAppWidget(appWidgetId: Int, info: AppWidgetProviderInfo?) {
+        super.setAppWidget(appWidgetId, info)
+        setPadding(0, 0, 0, 0)
+    }
+
     override fun updateAppWidget(remoteViews: RemoteViews?) {
         super.updateAppWidget(remoteViews)
-        // Re-assert corner clip after API 31+ framework RemoteViews application
+        setPadding(0, 0, 0, 0)
+        // Re-assert corner clip and zero framework default padding after API 31+ RemoteViews updates
         post {
+            setPadding(0, 0, 0, 0)
+            alignRemoteViewsChild()
             outlineProvider = roundedOutline
             clipToOutline = true
             invalidateOutline()
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        alignRemoteViewsChild()
+    }
+
+    private fun alignRemoteViewsChild() {
+        if (aligningRemoteChild || childCount == 0 || width <= 0 || height <= 0) return
+        val fullWidthTol = (8 * resources.displayMetrics.density).toInt()
+        val wantGravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        val updates = ArrayList<Pair<View, FrameLayout.LayoutParams>>(2)
+        var parent: ViewGroup = this
+        for (depth in 0 until 3) {
+            if (parent.childCount != 1) break
+            val child = parent.getChildAt(0) ?: break
+            val lp = child.layoutParams as? FrameLayout.LayoutParams
+            val fullWidth = child.width > 0 && child.width >= width - fullWidthTol
+            val partialHeight = child.height in (height / 2) until (height - 2)
+            if (lp != null && fullWidth && (partialHeight || lp.height != ViewGroup.LayoutParams.MATCH_PARENT || lp.gravity != wantGravity)) {
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.gravity = wantGravity
+                updates += child to lp
+            }
+            parent = child as? ViewGroup ?: break
+        }
+        if (updates.isNotEmpty()) {
+            aligningRemoteChild = true
+            post {
+                aligningRemoteChild = false
+                for ((child, lp) in updates) {
+                    if (child.isAttachedToWindow) child.layoutParams = lp
+                }
+            }
         }
     }
 

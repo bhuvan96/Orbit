@@ -12,6 +12,24 @@ object FocusModeFilter {
         FocusMode.EVENING -> "Evening"
     }
 
+    fun description(mode: FocusMode): String = when (mode) {
+        FocusMode.ALL -> "All apps & notification badges active"
+        FocusMode.WORK -> "Dims Mindful apps & mutes their badges"
+        FocusMode.PERSONAL -> "Mutes Work profile badges"
+        FocusMode.EVENING -> "Dims Work apps & mutes Work badges"
+    }
+
+    fun shouldDimApp(
+        pkg: String,
+        isWorkProfile: Boolean,
+        focusMode: FocusMode,
+        mindfulPackages: Set<String>
+    ): Boolean = when (focusMode) {
+        FocusMode.WORK -> pkg in mindfulPackages
+        FocusMode.EVENING -> isWorkProfile
+        FocusMode.ALL, FocusMode.PERSONAL -> false
+    }
+
     fun filterBadges(
         badges: Map<String, Int>,
         focusMode: FocusMode,

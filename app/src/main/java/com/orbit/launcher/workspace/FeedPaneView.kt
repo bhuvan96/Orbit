@@ -82,6 +82,7 @@ class FeedPaneView @JvmOverloads constructor(
     private val focusCard = LinearLayout(context)
     private val focusTitle = TextView(context)
     private val focusChipRow = LinearLayout(context)
+    private val focusDescView = TextView(context)
 
     private val agendaCard = LinearLayout(context)
     private val agendaHeaderTitle = TextView(context)
@@ -214,6 +215,7 @@ class FeedPaneView @JvmOverloads constructor(
             }
         }
         focusTitle.setTextColor(palette.primary)
+        focusDescView.setTextColor(palette.onSurfaceVariant)
         audioOutputCard.background = OrbitUi.rippleCard(
             cardBg,
             dp(24).toFloat(),
@@ -272,6 +274,7 @@ class FeedPaneView @JvmOverloads constructor(
     }
 
     private fun renderFocusChips() {
+        focusDescView.text = FocusModeFilter.description(currentFocusMode)
         focusChipRow.removeAllViews()
         FocusMode.values().forEachIndexed { idx, mode ->
             val selected = mode == currentFocusMode
@@ -790,6 +793,11 @@ class FeedPaneView @JvmOverloads constructor(
         }
         focusCard.addView(focusTitle)
         focusCard.addView(focusChipRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        focusDescView.apply {
+            textSize = 12f
+            setPadding(0, dp(8), 0, 0)
+        }
+        focusCard.addView(focusDescView)
         contentCol.addView(focusCard, cardLp())
         renderFocusChips()
     }

@@ -8,7 +8,9 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -16,32 +18,52 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.orbit.launcher.core.FocusMode
+import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.OrbitBackupManager
 import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.SwipeDownAction
 import com.orbit.launcher.screenshot.ScreenshotHelper
 import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.workspace.AppPickerSheet
 import kotlin.math.roundToInt
 
 /**
- * Material 3 Expressive Settings screen with segmented group cards, tonal icon badges,
- * live Grid Size selector, and privacy-first permission indicators.
+ * Material 3 Expressive Settings Hub with clean categorized sub-pages,
+ * smooth in-place navigation, interactive Focus & Mindful Pause picker,
+ * and portable .orbit.json backup/restore.
  */
 class SettingsActivity : AppCompatActivity() {
+
+    private enum class SettingsPage(val title: String) {
+        HUB("Orbit Settings"),
+        HOME_LAYOUT("Home & Layout"),
+        GESTURES("Gestures & Shortcuts"),
+        SMARTSPACE("Smartspace & Feed"),
+        FOCUS_MINDFUL("Focus & Mindful Pause"),
+        PERMISSIONS("Permissions & Privacy"),
+        BACKUP("Backup & Hidden Apps")
+    }
 
     private lateinit var graph: AppGraph
     private lateinit var rootScroll: ScrollView
     private lateinit var contentCol: LinearLayout
     private lateinit var palette: OrbitPalette
+    private var currentPage: SettingsPage = SettingsPage.HUB
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -108,6 +130,16 @@ class SettingsActivity : AppCompatActivity() {
         )
         setContentView(rootScroll)
 
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (currentPage != SettingsPage.HUB) {
+                    navigateTo(SettingsPage.HUB)
+                } else {
+                    finish()
+                }
+            }
+        })
+
         ViewCompat.setOnApplyWindowInsetsListener(rootScroll) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -124,6 +156,24 @@ class SettingsActivity : AppCompatActivity() {
         rebuildUi()
     }
 
+    private fun navigateTo(page: SettingsPage) {
+        if (currentPage == page) return
+        val forward = page != SettingsPage.HUB
+        currentPage = page
+        rootScroll.scrollTo(0, 0)
+        rebuildUi()
+        contentCol.alpha = 0f
+        contentCol.translationX = dp(if (forward) 18 else -18).toFloat()
+        SpringPhysics.animate(contentCol, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            contentCol,
+            DynamicAnimation.TRANSLATION_X,
+            0f,
+            dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+            stiffness = SpringForce.STIFFNESS_MEDIUM
+        )
+    }
+
     private fun rebuildUi() {
         palette = OrbitTheme.resolve(this)
         rootScroll.setBackgroundColor(palette.surface)
@@ -135,18 +185,20 @@ class SettingsActivity : AppCompatActivity() {
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(10))
+            setPadding(0, dp(4), 0, dp(14))
         }
         val backBtn = ImageView(this).apply {
             setImageDrawable(ContextCompat.getDrawable(this@SettingsActivity, R.drawable.ic_arrow_back))
             setColorFilter(palette.onSurface)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             background = OrbitUi.rippleCard(palette.surfaceContainerHigh, dp(20).toFloat(), palette)
-            setOnClickListener { finish() }
+            setOnClickListener {
+                if (currentPage != SettingsPage.HUB) navigateTo(SettingsPage.HUB) else finish()
+            }
         }
         val header = TextView(this).apply {
-            text = "Orbit Settings"
-            textSize = 24f
+            text = currentPage.title
+            textSize = 23f
             setTextColor(palette.onSurface)
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
@@ -154,177 +206,271 @@ class SettingsActivity : AppCompatActivity() {
         topBar.addView(header, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         contentCol.addView(topBar)
 
-        // Privacy Hero Pill
-        val shieldPill = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(20).toFloat()
-                setColor(palette.primaryContainer)
+        when (currentPage) {
+            SettingsPage.HUB -> renderHub(prefs, pageCount)
+            SettingsPage.HOME_LAYOUT -> renderHomeLayoutPage(prefs, pageCount)
+            SettingsPage.GESTURES -> renderGesturesPage(prefs)
+            SettingsPage.SMARTSPACE -> renderSmartspacePage(prefs)
+            SettingsPage.FOCUS_MINDFUL -> renderFocusPage(prefs)
+            SettingsPage.PERMISSIONS -> renderPermissionsPage()
+            SettingsPage.BACKUP -> renderBackupPage(prefs)
+        }
+    }
+
+    private fun renderHub(prefs: OrbitPrefs, pageCount: Int) {
+        if (!isDefaultHome()) {
+            addActionRow(
+                iconRes = R.drawable.ic_apps,
+                title = "Set Orbit as Default Home",
+                subtitle = "Required for Home button & seamless gestures",
+                chipText = "Set Default",
+                chipAccent = true,
+                pos = OrbitUi.SegmentPos.SINGLE
+            ) {
+                requestDefaultHome()
             }
         }
-        val shieldIcon = ImageView(this).apply {
-            setImageDrawable(ContextCompat.getDrawable(this@SettingsActivity, R.drawable.ic_shield))
-            setColorFilter(palette.onPrimaryContainer)
-        }
-        val subheader = TextView(this).apply {
-            text = "Offline by Design • Zero Internet Permission"
-            textSize = 13f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setTextColor(palette.onPrimaryContainer)
-        }
-        shieldPill.addView(shieldIcon, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) })
-        shieldPill.addView(subheader)
-        contentCol.addView(
-            shieldPill,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
+
+        val grantedCount = countGrantedPermissions()
+        val categories = listOf(
+            HubCategory(
+                page = SettingsPage.HOME_LAYOUT,
+                iconRes = R.drawable.ic_apps,
+                title = "Home & Layout",
+                subtitle = "${prefs.gridColumns}×${prefs.gridRows} grid • $pageCount screens • ${if (prefs.blurEnabled) "Blur on" else "Blur off"}"
+            ),
+            HubCategory(
+                page = SettingsPage.GESTURES,
+                iconRes = R.drawable.ic_tune,
+                title = "Gestures & Shortcuts",
+                subtitle = "Swipe down: ${if (prefs.swipeDownAction == SwipeDownAction.NOTIFICATION_SHADE) "Notifications" else "Search"} • Double-tap lock"
+            ),
+            HubCategory(
+                page = SettingsPage.SMARTSPACE,
+                iconRes = R.drawable.ic_sparkle,
+                title = "Smartspace & Feed",
+                subtitle = "Calendar, Media, OTP, Screenshots & Feed page"
+            ),
+            HubCategory(
+                page = SettingsPage.FOCUS_MINDFUL,
+                iconRes = R.drawable.ic_shield,
+                title = "Focus & Mindful Pause",
+                subtitle = "Mode: ${FocusModeFilter.label(prefs.focusMode)} • ${prefs.mindfulPackages.size} Mindful apps"
+            ),
+            HubCategory(
+                page = SettingsPage.PERMISSIONS,
+                iconRes = R.drawable.ic_lock,
+                title = "Permissions & Privacy",
+                subtitle = "$grantedCount/7 active • Zero internet & location"
+            ),
+            HubCategory(
+                page = SettingsPage.BACKUP,
+                iconRes = R.drawable.ic_share,
+                title = "Backup & Hidden Apps",
+                subtitle = "Export/Restore .orbit.json • ${prefs.hiddenApps.size} hidden"
+            )
         )
 
-        // 1. Look & Layout
-        addSectionHeader("Look & Layout")
-        val lookItems = ArrayList<() -> Unit>()
-        lookItems += {
-            addGridSizeSelector(prefs.gridColumns, prefs.gridRows, OrbitUi.SegmentPos.TOP)
-        }
-        lookItems += {
-            addActionRow(
-                iconRes = R.drawable.ic_add,
-                title = "Home Screens ($pageCount)",
-                subtitle = "Add extra screens for apps and widgets (max 8)",
-                chipText = if (pageCount >= com.orbit.launcher.core.OrbitLayout.MAX_HOME_PAGES) "Max" else "Add Screen",
-                pos = OrbitUi.SegmentPos.MIDDLE
+        categories.forEachIndexed { idx, cat ->
+            addHubRow(
+                iconRes = cat.iconRes,
+                title = cat.title,
+                subtitle = cat.subtitle,
+                pos = OrbitUi.SegmentPos.forIndex(idx, categories.size)
             ) {
-                if (pageCount < com.orbit.launcher.core.OrbitLayout.MAX_HOME_PAGES) {
-                    graph.store.updateLayout { it.addHomePage("page_${java.util.UUID.randomUUID()}") }
-                    Toast.makeText(this, "Added Screen ${pageCount + 1}", Toast.LENGTH_SHORT).show()
-                    rebuildUi()
-                } else {
-                    Toast.makeText(this, "Maximum 8 screens reached", Toast.LENGTH_SHORT).show()
-                }
+                navigateTo(cat.page)
             }
         }
-        lookItems += {
-            addSwitch(
-                iconRes = R.drawable.ic_sparkle,
-                title = "Hardware Blur Overlays",
-                subtitle = "RenderEffect blur only while overlays are open",
-                checked = prefs.blurEnabled,
-                pos = OrbitUi.SegmentPos.MIDDLE
-            ) { on -> graph.store.updatePrefs { it.copy(blurEnabled = on) } }
-        }
-        lookItems += {
-            addSwitch(
-                iconRes = R.drawable.ic_widgets,
-                title = "Left Dashboard Feed",
-                subtitle = "Media, Play Media To, agenda, notes & battery",
-                checked = prefs.showFeedPage,
-                pos = OrbitUi.SegmentPos.MIDDLE
-            ) { on -> graph.store.updatePrefs { it.copy(showFeedPage = on) } }
-        }
-        lookItems += {
-            addSwitch(
-                iconRes = R.drawable.ic_search,
-                title = "Bottom Search Bar",
-                subtitle = "Thumb-zone Google & Orbit Command Pill",
-                checked = prefs.showDockSearchPill,
-                pos = OrbitUi.SegmentPos.MIDDLE
-            ) { on -> graph.store.updatePrefs { it.copy(showDockSearchPill = on) } }
-        }
-        lookItems += {
-            addSwitch(
-                iconRes = R.drawable.ic_apps,
-                title = "Recent App in Dock",
-                subtitle = "Show most recently used app in bottom-right tile",
-                checked = prefs.showRecentDockApp,
-                pos = OrbitUi.SegmentPos.BOTTOM
-            ) { on -> graph.store.updatePrefs { it.copy(showRecentDockApp = on) } }
-        }
-        lookItems.forEach { it() }
+    }
 
-        // 2. Smartspace & Gestures
-        addSectionHeader("Smartspace & Gestures")
+    private fun renderHomeLayoutPage(prefs: OrbitPrefs, pageCount: Int) {
+        addGridSizeSelector(prefs.gridColumns, prefs.gridRows, OrbitUi.SegmentPos.TOP)
         addActionRow(
-            iconRes = R.drawable.ic_tune,
-            title = "Swipe Down on Home",
-            subtitle = if (prefs.swipeDownAction == SwipeDownAction.COMMAND_PALETTE) {
-                "Open Command Palette (tap to switch to Shade)"
-            } else {
-                "Expand Notification Shade (tap to switch to Search)"
-            },
-            chipText = "Switch",
-            pos = OrbitUi.SegmentPos.TOP
+            iconRes = R.drawable.ic_widgets,
+            title = "Home Screens ($pageCount)",
+            subtitle = "Long-press Home background to add or manage pages",
+            chipText = if (pageCount > 1) "$pageCount pages" else "1 page",
+            chipAccent = pageCount > 1,
+            pos = OrbitUi.SegmentPos.MIDDLE
         ) {
-            val next = if (prefs.swipeDownAction == SwipeDownAction.COMMAND_PALETTE) {
-                SwipeDownAction.NOTIFICATION_SHADE
-            } else {
-                SwipeDownAction.COMMAND_PALETTE
+            Toast.makeText(this, "Long-press empty Home screen › Add Screen or swipe icons to edge", Toast.LENGTH_SHORT).show()
+        }
+        addSwitch(
+            iconRes = R.drawable.ic_search,
+            title = "Bottom Search Pill",
+            subtitle = "Show Pixel Search & Google bar inside the Dock",
+            checked = prefs.showDockSearchPill,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(showDockSearchPill = on) }
+        }
+        addSwitch(
+            iconRes = R.drawable.ic_apps,
+            title = "Recent App in Dock",
+            subtitle = "Auto-suggest most recently used app in bottom-right slot",
+            checked = prefs.showRecentDockApp,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(showRecentDockApp = on) }
+        }
+        addSwitch(
+            iconRes = R.drawable.ic_headphones,
+            title = "Context-Aware Audio Dock",
+            subtitle = "Surface your music app in Dock when Bluetooth audio connects",
+            checked = prefs.smartAudioDockEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(smartAudioDockEnabled = on) }
+        }
+        addSwitch(
+            iconRes = R.drawable.ic_wallpaper,
+            title = "Background Blur Effects",
+            subtitle = "Hardware-accelerated wallpaper blur behind Search & Drawer",
+            checked = prefs.blurEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(blurEnabled = on) }
+        }
+        addSwitch(
+            iconRes = R.drawable.ic_tune,
+            title = "Haptic Feedback",
+            subtitle = "Crisp vibration feedback on gestures and actions",
+            checked = prefs.hapticsEnabled,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) { on ->
+            graph.store.updatePrefs { it.copy(hapticsEnabled = on) }
+        }
+    }
+
+    private fun renderGesturesPage(prefs: OrbitPrefs) {
+        addSwitch(
+            iconRes = R.drawable.ic_search,
+            title = "Swipe Down for Notifications",
+            subtitle = "Off = open Orbit Search • On = pull down Pixel shade",
+            checked = prefs.swipeDownAction == SwipeDownAction.NOTIFICATION_SHADE,
+            pos = OrbitUi.SegmentPos.TOP
+        ) { notif ->
+            graph.store.updatePrefs {
+                it.copy(swipeDownAction = if (notif) SwipeDownAction.NOTIFICATION_SHADE else SwipeDownAction.COMMAND_PALETTE)
             }
-            graph.store.updatePrefs { it.copy(swipeDownAction = next) }
-            rebuildUi()
         }
         addSwitch(
             iconRes = R.drawable.ic_lock,
-            title = "Double-Tap to Lock Screen",
-            subtitle = "Biometric-safe lock via Orbit Accessibility Service",
+            title = "Double-Tap Home to Lock",
+            subtitle = "Biometric-safe screen lock via Orbit Accessibility Service",
             checked = prefs.doubleTapLock,
             pos = OrbitUi.SegmentPos.MIDDLE
-        ) { on -> graph.store.updatePrefs { it.copy(doubleTapLock = on) } }
+        ) { on ->
+            graph.store.updatePrefs { it.copy(doubleTapLock = on) }
+        }
+        addActionRow(
+            iconRes = R.drawable.ic_tune,
+            title = "Per-Icon Swipe-Down & Cover Folders",
+            subtitle = "Long-press any app › Assign Swipe-Down Shortcut, or open a folder › Cover",
+            chipText = "Tip",
+            chipAccent = false,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) {
+            Toast.makeText(this, "Long-press an app icon on Home to set its swipe-down action", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun renderSmartspacePage(prefs: OrbitPrefs) {
+        addSwitch(
+            iconRes = R.drawable.ic_sparkle,
+            title = "Dashboard Feed Page",
+            subtitle = "Swipe left from Home for Media, Agenda, Notes & Battery",
+            checked = prefs.showFeedPage,
+            pos = OrbitUi.SegmentPos.TOP
+        ) { on ->
+            graph.store.updatePrefs { it.copy(showFeedPage = on) }
+        }
         addSwitch(
             iconRes = R.drawable.ic_calendar,
-            title = "Calendar & Meeting Smartspace",
-            subtitle = "Next meeting + 1-tap Join Meet/Zoom chip",
+            title = "Calendar Smartspace",
+            subtitle = "Upcoming meetings with instant Meet / Teams / Zoom Join",
             checked = prefs.smartspaceShowCalendar,
             pos = OrbitUi.SegmentPos.MIDDLE
-        ) { on -> graph.store.updatePrefs { it.copy(smartspaceShowCalendar = on) } }
+        ) { on ->
+            graph.store.updatePrefs { it.copy(smartspaceShowCalendar = on) }
+        }
         addSwitch(
-            iconRes = R.drawable.ic_play,
+            iconRes = R.drawable.ic_headphones,
             title = "Media & Now Playing",
-            subtitle = "Active playback controls + Pixel ambient song",
+            subtitle = "Active playback controls + Pixel ambient song detection",
             checked = prefs.smartspaceShowMedia,
             pos = OrbitUi.SegmentPos.MIDDLE
-        ) { on -> graph.store.updatePrefs { it.copy(smartspaceShowMedia = on) } }
+        ) { on ->
+            graph.store.updatePrefs { it.copy(smartspaceShowMedia = on) }
+        }
         addSwitch(
-            iconRes = R.drawable.ic_copy,
+            iconRes = R.drawable.ic_sparkle,
             title = "OTP & Notification Smartspace",
             subtitle = "1-tap verification code copy + unread badges",
             checked = prefs.smartspaceShowNotifications,
             pos = OrbitUi.SegmentPos.MIDDLE
-        ) { on -> graph.store.updatePrefs { it.copy(smartspaceShowNotifications = on) } }
+        ) { on ->
+            graph.store.updatePrefs { it.copy(smartspaceShowNotifications = on) }
+        }
         addSwitch(
-            iconRes = R.drawable.ic_bluetooth,
+            iconRes = R.drawable.ic_battery,
             title = "Bluetooth Accessory Battery",
             subtitle = "Earbuds & watch battery level when connected",
             checked = prefs.smartspaceShowBluetooth,
             pos = OrbitUi.SegmentPos.MIDDLE
-        ) { on -> graph.store.updatePrefs { it.copy(smartspaceShowBluetooth = on) } }
-        val hiddenEmpty = prefs.hiddenApps.isEmpty()
+        ) { on ->
+            graph.store.updatePrefs { it.copy(smartspaceShowBluetooth = on) }
+        }
         addSwitch(
             iconRes = R.drawable.ic_wallpaper,
             title = "Screenshot Quick Actions",
             subtitle = "Show Copy and Copy & Delete notification actions",
             checked = prefs.screenshotActionsEnabled,
-            pos = if (hiddenEmpty) OrbitUi.SegmentPos.BOTTOM else OrbitUi.SegmentPos.MIDDLE
-        ) { on -> graph.store.updatePrefs { it.copy(screenshotActionsEnabled = on) } }
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) { on ->
+            graph.store.updatePrefs { it.copy(screenshotActionsEnabled = on) }
+        }
+    }
 
-        if (!hiddenEmpty) {
-            addActionRow(
-                iconRes = R.drawable.ic_visibility_off,
-                title = "Hidden Apps (${prefs.hiddenApps.size})",
-                subtitle = "Tap to unhide all hidden drawer apps",
-                chipText = "Restore",
-                pos = OrbitUi.SegmentPos.BOTTOM
-            ) {
-                graph.store.updatePrefs { it.copy(hiddenApps = emptySet()) }
-                Toast.makeText(this, "Hidden apps restored", Toast.LENGTH_SHORT).show()
+    private fun renderFocusPage(prefs: OrbitPrefs) {
+        addFocusModeCard(prefs.focusMode, OrbitUi.SegmentPos.TOP)
+        addActionRow(
+            iconRes = R.drawable.ic_shield,
+            title = "Mindful Pause Apps (${prefs.mindfulPackages.size})",
+            subtitle = "Show a 2-second breathing check-in & timed unlock (5m / 15m) before opening",
+            chipText = "Choose",
+            chipAccent = true,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) {
+            val allApps = graph.catalog.snapshot.value.apps
+            val preselected = allApps.filter { it.key.packageName in prefs.mindfulPackages }.mapTo(LinkedHashSet()) { it.key }
+            AppPickerSheet.show(
+                context = this,
+                title = "Mindful Pause Apps",
+                actionLabel = "Save",
+                apps = allApps,
+                iconPipeline = graph.iconPipeline,
+                showTitleInput = false,
+                preselectedKeys = preselected,
+                allowEmptyConfirm = true
+            ) { _, picked ->
+                val pkgs = picked.mapTo(HashSet()) { it.packageName }
+                graph.store.updatePrefs { it.copy(mindfulPackages = pkgs) }
                 rebuildUi()
             }
         }
+        addSwitch(
+            iconRes = R.drawable.ic_headphones,
+            title = "Context-Aware Audio Dock",
+            subtitle = "Auto-surface music app in Dock when Bluetooth audio connects",
+            checked = prefs.smartAudioDockEnabled,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) { on ->
+            graph.store.updatePrefs { it.copy(smartAudioDockEnabled = on) }
+        }
+    }
 
-        // 3. Permissions & Privacy
-        addSectionHeader("Permissions & Privacy")
+    private fun renderPermissionsPage() {
         val isHome = isDefaultHome()
         addActionRow(
             iconRes = R.drawable.ic_apps,
@@ -448,45 +594,16 @@ class SettingsActivity : AppCompatActivity() {
                 Toast.makeText(this, "Open Apps › Special app access › Media management", Toast.LENGTH_SHORT).show()
             }
         }
+    }
 
-        // 4. Backup & Focus
-        addSectionHeader("Backup & Focus")
-        addSwitch(
-            iconRes = R.drawable.ic_headphones,
-            title = "Context-Aware Audio Dock",
-            subtitle = "Auto-surface your music or podcast app in Dock when Bluetooth audio connects",
-            checked = prefs.smartAudioDockEnabled,
-            pos = OrbitUi.SegmentPos.TOP
-        ) { on ->
-            graph.store.updatePrefs { it.copy(smartAudioDockEnabled = on) }
-        }
-        addActionRow(
-            iconRes = R.drawable.ic_shield,
-            title = "Mindful Pause Apps (${prefs.mindfulPackages.size})",
-            subtitle = if (prefs.mindfulPackages.isEmpty()) {
-                "Long-press any app › Mindful Pause to add a calming check-in"
-            } else {
-                "Tap to clear all Mindful Pause apps"
-            },
-            chipText = if (prefs.mindfulPackages.isEmpty()) "None" else "Clear",
-            chipAccent = prefs.mindfulPackages.isNotEmpty(),
-            pos = OrbitUi.SegmentPos.MIDDLE
-        ) {
-            if (prefs.mindfulPackages.isNotEmpty()) {
-                graph.store.updatePrefs { it.copy(mindfulPackages = emptySet()) }
-                Toast.makeText(this, "Mindful Pause list cleared", Toast.LENGTH_SHORT).show()
-                rebuildUi()
-            } else {
-                Toast.makeText(this, "Long-press an app icon to enable Mindful Pause", Toast.LENGTH_SHORT).show()
-            }
-        }
+    private fun renderBackupPage(prefs: OrbitPrefs) {
         addActionRow(
             iconRes = R.drawable.ic_share,
             title = "Export Orbit Backup",
             subtitle = "Save pages, slots, folders, shortcuts, aliases & notes to .orbit.json",
             chipText = "Export",
             chipAccent = true,
-            pos = OrbitUi.SegmentPos.MIDDLE
+            pos = OrbitUi.SegmentPos.TOP
         ) {
             exportBackupLauncher.launch("orbit-backup.orbit.json")
         }
@@ -496,10 +613,156 @@ class SettingsActivity : AppCompatActivity() {
             subtitle = "Load saved layout, preferences & notes from a backup file",
             chipText = "Import",
             chipAccent = false,
-            pos = OrbitUi.SegmentPos.BOTTOM
+            pos = OrbitUi.SegmentPos.MIDDLE
         ) {
             importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
         }
+        addActionRow(
+            iconRes = R.drawable.ic_visibility_off,
+            title = "Hidden Apps (${prefs.hiddenApps.size})",
+            subtitle = "Tap to unhide all hidden drawer apps",
+            chipText = if (prefs.hiddenApps.isEmpty()) "None" else "Restore",
+            chipAccent = prefs.hiddenApps.isNotEmpty(),
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) {
+            if (prefs.hiddenApps.isNotEmpty()) {
+                graph.store.updatePrefs { it.copy(hiddenApps = emptySet()) }
+                Toast.makeText(this, "Hidden apps restored", Toast.LENGTH_SHORT).show()
+                rebuildUi()
+            } else {
+                Toast.makeText(this, "No apps are currently hidden", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun countGrantedPermissions(): Int {
+        var count = 0
+        if (isDefaultHome()) count++
+        if (OrbitNotificationListener.isEnabled(this)) count++
+        if (hasPerm(Manifest.permission.READ_CALENDAR)) count++
+        if (hasPerm(Manifest.permission.READ_CONTACTS)) count++
+        if (hasPerm(Manifest.permission.BLUETOOTH_CONNECT) && hasPerm(Manifest.permission.BLUETOOTH_SCAN)) count++
+        if (OrbitAccessibilityService.isEnabled(this)) count++
+        if (ScreenshotHelper.hasScreenshotPermissions(this)) count++
+        return count
+    }
+
+    private fun addFocusModeCard(active: FocusMode, pos: OrbitUi.SegmentPos) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+        }
+        val labelRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        labelRow.addView(iconBadge(R.drawable.ic_sparkle), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            marginEnd = dp(12)
+        })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(this).apply {
+            text = "Active Focus Mode"
+            textSize = 15f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        col.addView(TextView(this).apply {
+            text = FocusModeFilter.description(active)
+            textSize = 12.5f
+            setTextColor(palette.onSurfaceVariant)
+        })
+        labelRow.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(labelRow)
+
+        val segRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        val modes = FocusMode.values()
+        modes.forEachIndexed { idx, mode ->
+            val selected = mode == active
+            val chip = TextView(this).apply {
+                text = FocusModeFilter.label(mode)
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette
+                )
+                setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    graph.store.updatePrefs { it.copy(focusMode = mode) }
+                    rebuildUi()
+                }
+            }
+            segRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < modes.lastIndex) marginEnd = dp(6)
+            })
+        }
+        card.addView(segRow)
+        contentCol.addView(card)
+    }
+
+    private fun addHubRow(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        pos: OrbitUi.SegmentPos,
+        onClick: () -> Unit
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+            setOnClickListener { onClick() }
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(this).apply {
+            text = title
+            textSize = 15.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        col.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 12.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(palette.onSurfaceVariant)
+        })
+        val chevron = ImageView(this).apply {
+            setImageDrawable(ContextCompat.getDrawable(this@SettingsActivity, R.drawable.ic_chevron_right))
+            setColorFilter(palette.onSurfaceVariant)
+        }
+        row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
+        row.addView(chevron, LinearLayout.LayoutParams(dp(20), dp(20)))
+        contentCol.addView(row)
     }
 
     private fun addGridSizeSelector(cols: Int, rows: Int, pos: OrbitUi.SegmentPos) {
@@ -559,32 +822,15 @@ class SettingsActivity : AppCompatActivity() {
                 setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
                 setOnClickListener {
                     graph.store.updatePrefs { it.copy(gridColumns = c, gridRows = r) }
-                    graph.store.updateLayout { layout ->
-                        layout.rebalanceOverflow(c, r) { "page_${java.util.UUID.randomUUID()}" }
-                    }
                     rebuildUi()
                 }
             }
-            segRow.addView(
-                chip,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < options.lastIndex) marginEnd = dp(6)
-                }
-            )
+            segRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < options.lastIndex) marginEnd = dp(6)
+            })
         }
         card.addView(segRow)
         contentCol.addView(card)
-    }
-
-    private fun addSectionHeader(title: String) {
-        val tv = TextView(this).apply {
-            text = title
-            textSize = 13.5f
-            setTextColor(palette.primary)
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(4), dp(14), dp(4), dp(8))
-        }
-        contentCol.addView(tv)
     }
 
     private fun addSwitch(
@@ -609,19 +855,17 @@ class SettingsActivity : AppCompatActivity() {
             layoutParams = rowLp(pos)
         }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val t = TextView(this).apply {
+        col.addView(TextView(this).apply {
             text = title
             textSize = 15f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setTextColor(palette.onSurface)
-        }
-        val s = TextView(this).apply {
+        })
+        col.addView(TextView(this).apply {
             text = subtitle
             textSize = 12.5f
             setTextColor(palette.onSurfaceVariant)
-        }
-        col.addView(t)
-        col.addView(s)
+        })
 
         val sw = MaterialSwitch(this).apply {
             isChecked = checked
@@ -629,7 +873,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         row.setOnClickListener { sw.toggle() }
         row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) })
-        row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(10)
         })
         row.addView(sw)
@@ -662,19 +906,17 @@ class SettingsActivity : AppCompatActivity() {
             setOnClickListener { onClick() }
         }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val t = TextView(this).apply {
+        col.addView(TextView(this).apply {
             text = title
             textSize = 15f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setTextColor(palette.onSurface)
-        }
-        val s = TextView(this).apply {
+        })
+        col.addView(TextView(this).apply {
             text = subtitle
             textSize = 12.5f
             setTextColor(palette.onSurfaceVariant)
-        }
-        col.addView(t)
-        col.addView(s)
+        })
 
         val chip = TextView(this).apply {
             text = chipText
@@ -688,7 +930,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(if (chipAccent) palette.onPrimaryContainer else palette.onSurfaceVariant)
         }
         row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) })
-        row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(10)
         })
         row.addView(chip)
@@ -735,4 +977,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+    private data class HubCategory(
+        val page: SettingsPage,
+        val iconRes: Int,
+        val title: String,
+        val subtitle: String
+    )
 }

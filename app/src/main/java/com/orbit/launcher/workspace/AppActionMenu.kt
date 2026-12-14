@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.AppLauncher
@@ -29,10 +30,10 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /**
- * Material 3 Expressive long-press menu for apps:
- * - Quick Position & Group strip (move left/right, group into folder, enter Rearrange mode)
- * - Async-loaded dynamic shortcuts (0ms menu open)
- * - Pop-up Widget binding, Screen/Folder movement, Dock controls, Hide, App Info, Uninstall.
+ * Pixel/iOS-minimal 2-tier long-press menu for apps:
+ * - Primary sheet: 40dp App header + 4-icon Quick Action Bar (Pin/Remove, Customize, Info, Uninstall)
+ *   + up to 3 dynamic app shortcuts.
+ * - Secondary "Customize" sheet: Pop-up Widget, Swipe-Down Shortcut, Mindful Pause, Dock, Move Screen, Share, Hide.
  */
 object AppActionMenu {
 
@@ -94,36 +95,35 @@ object AppActionMenu {
             title = entry.label,
             subtitle = subtitle
         ) { sheet, root ->
-            // Header icon + subtle quick placement summary
+            // Compact 4-icon quick action bar
+            val quickBar = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
             if (iconPipeline != null) {
-                val iconCard = LinearLayout(context).apply {
+                val miniIconRow = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
                     background = GradientDrawable().apply {
-                        cornerRadius = dp(20).toFloat()
+                        cornerRadius = dp(18).toFloat()
                         setColor(palette.surfaceContainerHighest)
                     }
                 }
                 val appIcon = ImageView(context)
-                iconPipeline.bind(appIcon, entry, dp(44))
+                iconPipeline.bind(appIcon, entry, dp(36))
                 val pkgText = TextView(context).apply {
-                    text = if (isOnHome && onMoveHomeItem != null) {
-                        "Position ${homeIndex + 1} of $homeItemCount"
-                    } else if (isInDock && dockIndex >= 0) {
-                        "Dock slot ${dockIndex + 1} of $dockItemCount"
-                    } else {
-                        entry.key.packageName
-                    }
-                    textSize = 13f
+                    text = entry.key.packageName
+                    textSize = 12.5f
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     setTextColor(palette.onSurfaceVariant)
                 }
-                iconCard.addView(appIcon, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
-                iconCard.addView(pkgText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                miniIconRow.addView(appIcon, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
+                miniIconRow.addView(pkgText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 root.addView(
-                    iconCard,
+                    miniIconRow,
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -131,88 +131,86 @@ object AppActionMenu {
                 )
             }
 
-            // Quick Position / Group strip for Home or Dock items
-            if ((isOnHome && homeIndex >= 0) || (isInDock && dockIndex >= 0)) {
-                val strip = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                if (isOnHome && homeIndex >= 0 && onMoveHomeItem != null) {
-                    if (homeIndex > 0) {
-                        strip.addView(
-                            stripButton(context, palette, "← Left") {
-                                sheet.dismiss()
-                                onMoveHomeItem(homeIndex, homeIndex - 1)
-                            },
-                            stripLp(context)
-                        )
-                    }
-                    if (homeIndex < homeItemCount - 1) {
-                        strip.addView(
-                            stripButton(context, palette, "Right →") {
-                                sheet.dismiss()
-                                onMoveHomeItem(homeIndex, homeIndex + 1)
-                            },
-                            stripLp(context)
-                        )
-                    }
-                    if (onAddToExistingFolder != null || onCreateFolderWithApp != null) {
-                        strip.addView(
-                            stripButton(context, palette, "Group…", accent = true) {
-                                sheet.dismiss()
-                                showGroupWithFolderSheet(
-                                    context = context,
-                                    palette = palette,
-                                    entry = entry,
-                                    homeFolders = homeFolders,
-                                    onAddToExistingFolder = onAddToExistingFolder,
-                                    onCreateFolderWithApp = onCreateFolderWithApp
-                                )
-                            },
-                            stripLp(context)
-                        )
-                    }
-                    if (onEnterRearrangeMode != null) {
-                        strip.addView(
-                            stripButton(context, palette, "Rearrange") {
-                                sheet.dismiss()
-                                onEnterRearrangeMode()
-                            },
-                            stripLp(context)
-                        )
-                    }
-                } else if (isInDock && dockIndex >= 0 && onMoveDockItem != null) {
-                    if (dockIndex > 0) {
-                        strip.addView(
-                            stripButton(context, palette, "← Left") {
-                                sheet.dismiss()
-                                onMoveDockItem(dockIndex, dockIndex - 1)
-                            },
-                            stripLp(context)
-                        )
-                    }
-                    if (dockIndex < dockItemCount - 1) {
-                        strip.addView(
-                            stripButton(context, palette, "Right →") {
-                                sheet.dismiss()
-                                onMoveDockItem(dockIndex, dockIndex + 1)
-                            },
-                            stripLp(context)
-                        )
-                    }
-                }
-                if (strip.childCount > 0) {
-                    root.addView(
-                        strip,
-                        LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = dp(12) }
+            quickBar.addView(
+                actionTile(
+                    context = context,
+                    palette = palette,
+                    iconRes = if (isOnHome) R.drawable.ic_delete else R.drawable.ic_add,
+                    label = if (isOnHome) "Remove" else "Pin",
+                    accent = !isOnHome
+                ) {
+                    sheet.dismiss()
+                    onToggleHome(entry, isOnHome)
+                },
+                tileLp(context, isLast = false)
+            )
+            quickBar.addView(
+                actionTile(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_tune,
+                    label = "Customize",
+                    accent = true
+                ) {
+                    sheet.dismiss()
+                    showCustomizeSheet(
+                        context = context,
+                        palette = palette,
+                        entry = entry,
+                        layout = layout,
+                        isOnHome = isOnHome,
+                        isInDock = isInDock,
+                        homePageCount = homePageCount,
+                        currentPageIndex = currentPageIndex,
+                        isMindful = isMindful,
+                        hasSwipeDownShortcut = hasSwipeDownShortcut,
+                        onBindPopupWidget = onBindPopupWidget,
+                        onRemovePopupWidget = onRemovePopupWidget,
+                        onConfigureSwipeDown = onConfigureSwipeDown,
+                        onToggleMindful = onToggleMindful,
+                        onAddToDock = onAddToDock,
+                        onRemoveFromDock = onRemoveFromDock,
+                        onMoveToPage = onMoveToPage,
+                        onHideApp = onHideApp
                     )
-                }
-            }
+                },
+                tileLp(context, isLast = false)
+            )
+            quickBar.addView(
+                actionTile(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_info,
+                    label = "Info",
+                    accent = false
+                ) {
+                    sheet.dismiss()
+                    appLauncher.openAppInfo(entry)
+                },
+                tileLp(context, isLast = false)
+            )
+            quickBar.addView(
+                actionTile(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_delete,
+                    label = "Uninstall",
+                    accent = false
+                ) {
+                    sheet.dismiss()
+                    appLauncher.uninstall(entry)
+                },
+                tileLp(context, isLast = true)
+            )
+            root.addView(
+                quickBar,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
 
-            // Placeholder container populated asynchronously so long-press opens in <1ms
+            // Dynamic App Shortcuts (up to 3) loaded asynchronously
             val shortcutsContainer = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
@@ -222,156 +220,8 @@ object AppActionMenu {
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
+                ).apply { topMargin = dp(10) }
             )
-
-            // Action items grouped cleanly with Expressive segmented radii
-            val actions = ArrayList<ActionSpec>()
-            val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
-            actions += ActionSpec(
-                iconRes = R.drawable.ic_widgets,
-                title = if (hasPopup) "Change Pop-up Widget" else "Bind Swipe-Up Pop-up Widget",
-                subtitle = "Swipe up on icon to peek widget",
-                tintPrimary = true
-            ) {
-                sheet.dismiss()
-                onBindPopupWidget(entry)
-            }
-            if (hasPopup) {
-                actions += ActionSpec(
-                    iconRes = R.drawable.ic_close,
-                    title = "Remove Pop-up Widget",
-                    subtitle = null,
-                    tintPrimary = false
-                ) {
-                    sheet.dismiss()
-                    onRemovePopupWidget(entry)
-                }
-            }
-            val pinLabel = when {
-                isOnHome -> "Remove from Home"
-                homePageCount > 1 -> "Pin to Screen ${currentPageIndex + 1}"
-                else -> "Pin to Home"
-            }
-            actions += ActionSpec(
-                iconRes = if (isOnHome) R.drawable.ic_delete else R.drawable.ic_add,
-                title = pinLabel,
-                subtitle = null,
-                tintPrimary = !isOnHome
-            ) {
-                sheet.dismiss()
-                onToggleHome(entry, isOnHome)
-            }
-            if (isOnHome && homePageCount > 1 && onMoveToPage != null) {
-                actions += ActionSpec(
-                    iconRes = R.drawable.ic_apps,
-                    title = "Move to Another Screen",
-                    subtitle = "Choose target home screen",
-                    tintPrimary = false,
-                    showChevron = true
-                ) {
-                    sheet.dismiss()
-                    showMoveScreenSheet(context, palette, entry, homePageCount, currentPageIndex, onMoveToPage)
-                }
-            }
-            if (isInDock && onRemoveFromDock != null) {
-                actions += ActionSpec(
-                    iconRes = R.drawable.ic_delete,
-                    title = "Remove from Dock",
-                    subtitle = null,
-                    tintPrimary = false
-                ) {
-                    sheet.dismiss()
-                    onRemoveFromDock(entry)
-                }
-            } else if (!isInDock && layout.dock.size < 5) {
-                actions += ActionSpec(
-                    iconRes = R.drawable.ic_apps,
-                    title = "Pin to Dock",
-                    subtitle = null,
-                    tintPrimary = false
-                ) {
-                    sheet.dismiss()
-                    onAddToDock(entry)
-                }
-            }
-            if (onConfigureSwipeDown != null) {
-                actions += ActionSpec(
-                    iconRes = R.drawable.ic_tune,
-                    title = if (hasSwipeDownShortcut) "Edit Swipe-Down Shortcut" else "Assign Swipe-Down Shortcut",
-                    subtitle = if (hasSwipeDownShortcut) "Quick launch on icon swipe-down" else "Trigger an app or Orbit action",
-                    tintPrimary = false,
-                    showChevron = true
-                ) {
-                    sheet.dismiss()
-                    onConfigureSwipeDown(entry)
-                }
-            }
-            if (onToggleMindful != null) {
-                actions += ActionSpec(
-                    iconRes = R.drawable.ic_shield,
-                    title = if (isMindful) "Disable Mindful Pause" else "Enable Mindful Pause",
-                    subtitle = if (isMindful) "Launch immediately without check-in" else "Add a 2-second pause before opening",
-                    tintPrimary = !isMindful
-                ) {
-                    sheet.dismiss()
-                    onToggleMindful(entry)
-                }
-            }
-            actions += ActionSpec(
-                iconRes = R.drawable.ic_visibility_off,
-                title = "Hide from Drawer",
-                subtitle = null,
-                tintPrimary = false
-            ) {
-                sheet.dismiss()
-                onHideApp(entry)
-            }
-            actions += ActionSpec(
-                iconRes = R.drawable.ic_share,
-                title = "Share App",
-                subtitle = "Share Play Store link",
-                tintPrimary = false
-            ) {
-                sheet.dismiss()
-                ShareHelper.shareApp(context, entry.label, entry.key.packageName)
-            }
-            actions += ActionSpec(
-                iconRes = R.drawable.ic_info,
-                title = "App Info",
-                subtitle = null,
-                tintPrimary = false
-            ) {
-                sheet.dismiss()
-                appLauncher.openAppInfo(entry)
-            }
-            actions += ActionSpec(
-                iconRes = R.drawable.ic_delete,
-                title = "Uninstall",
-                subtitle = null,
-                tintPrimary = false
-            ) {
-                sheet.dismiss()
-                appLauncher.uninstall(entry)
-            }
-
-            actions.forEachIndexed { idx, spec ->
-                val pos = OrbitUi.SegmentPos.forIndex(idx, actions.size)
-                root.addView(
-                    OrbitUi.sheetActionRow(
-                        context = context,
-                        palette = palette,
-                        iconRes = spec.iconRes,
-                        title = spec.title,
-                        subtitle = spec.subtitle,
-                        pos = pos,
-                        tintPrimary = spec.tintPrimary,
-                        showChevron = spec.showChevron,
-                        bottomMarginDp = if (idx < actions.lastIndex) 2 else 0,
-                        onClick = spec.onClick
-                    )
-                )
-            }
 
             loadAppShortcutsAsync(context, entry) { shortcuts ->
                 if (!sheet.isShowing || shortcuts.isEmpty()) return@loadAppShortcutsAsync
@@ -404,6 +254,196 @@ object AppActionMenu {
         dialog.show()
     }
 
+    private fun showCustomizeSheet(
+        context: Context,
+        palette: OrbitPalette,
+        entry: AppEntry,
+        layout: OrbitLayout,
+        isOnHome: Boolean,
+        isInDock: Boolean,
+        homePageCount: Int,
+        currentPageIndex: Int,
+        isMindful: Boolean,
+        hasSwipeDownShortcut: Boolean,
+        onBindPopupWidget: (AppEntry) -> Unit,
+        onRemovePopupWidget: (AppEntry) -> Unit,
+        onConfigureSwipeDown: ((AppEntry) -> Unit)?,
+        onToggleMindful: ((AppEntry) -> Unit)?,
+        onAddToDock: (AppEntry) -> Unit,
+        onRemoveFromDock: ((AppEntry) -> Unit)?,
+        onMoveToPage: ((AppEntry, Int) -> Unit)?,
+        onHideApp: (AppEntry) -> Unit
+    ) {
+        OrbitUi.createBottomSheet(
+            context = context,
+            palette = palette,
+            title = "Customize ${entry.label}",
+            subtitle = "Gestures, focus, widgets & placement"
+        ) { sheet, root ->
+            val actions = ArrayList<ActionSpec>()
+            val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
+            actions += ActionSpec(
+                iconRes = R.drawable.ic_widgets,
+                title = if (hasPopup) "Change Pop-up Widget" else "Bind Swipe-Up Pop-up Widget",
+                subtitle = "Swipe up on icon to peek widget",
+                tintPrimary = !hasPopup
+            ) {
+                sheet.dismiss()
+                onBindPopupWidget(entry)
+            }
+            if (hasPopup) {
+                actions += ActionSpec(
+                    iconRes = R.drawable.ic_close,
+                    title = "Remove Pop-up Widget",
+                    subtitle = null,
+                    tintPrimary = false
+                ) {
+                    sheet.dismiss()
+                    onRemovePopupWidget(entry)
+                }
+            }
+            if (onConfigureSwipeDown != null) {
+                actions += ActionSpec(
+                    iconRes = R.drawable.ic_tune,
+                    title = if (hasSwipeDownShortcut) "Edit Swipe-Down Shortcut" else "Assign Swipe-Down Shortcut",
+                    subtitle = "Quick launch on icon swipe-down",
+                    tintPrimary = false,
+                    showChevron = true
+                ) {
+                    sheet.dismiss()
+                    onConfigureSwipeDown(entry)
+                }
+            }
+            if (onToggleMindful != null) {
+                actions += ActionSpec(
+                    iconRes = R.drawable.ic_shield,
+                    title = if (isMindful) "Disable Mindful Pause" else "Enable Mindful Pause",
+                    subtitle = if (isMindful) "Launch immediately without check-in" else "Add a 2-second pause before opening",
+                    tintPrimary = !isMindful
+                ) {
+                    sheet.dismiss()
+                    onToggleMindful(entry)
+                }
+            }
+            if (isInDock && onRemoveFromDock != null) {
+                actions += ActionSpec(
+                    iconRes = R.drawable.ic_delete,
+                    title = "Remove from Dock",
+                    subtitle = null,
+                    tintPrimary = false
+                ) {
+                    sheet.dismiss()
+                    onRemoveFromDock(entry)
+                }
+            } else if (!isInDock) {
+                actions += ActionSpec(
+                    iconRes = R.drawable.ic_apps,
+                    title = "Pin to Dock",
+                    subtitle = null,
+                    tintPrimary = false
+                ) {
+                    sheet.dismiss()
+                    onAddToDock(entry)
+                }
+            }
+            if (isOnHome && homePageCount > 1 && onMoveToPage != null) {
+                actions += ActionSpec(
+                    iconRes = R.drawable.ic_apps,
+                    title = "Move to Another Screen",
+                    subtitle = "Choose target home screen",
+                    tintPrimary = false,
+                    showChevron = true
+                ) {
+                    sheet.dismiss()
+                    showMoveScreenSheet(context, palette, entry, homePageCount, currentPageIndex, onMoveToPage)
+                }
+            }
+            actions += ActionSpec(
+                iconRes = R.drawable.ic_share,
+                title = "Share App",
+                subtitle = "Share Play Store link",
+                tintPrimary = false
+            ) {
+                sheet.dismiss()
+                ShareHelper.shareApp(context, entry.label, entry.key.packageName)
+            }
+            actions += ActionSpec(
+                iconRes = R.drawable.ic_visibility_off,
+                title = "Hide from Drawer",
+                subtitle = null,
+                tintPrimary = false
+            ) {
+                sheet.dismiss()
+                onHideApp(entry)
+            }
+
+            actions.forEachIndexed { idx, spec ->
+                val pos = OrbitUi.SegmentPos.forIndex(idx, actions.size)
+                root.addView(
+                    OrbitUi.sheetActionRow(
+                        context = context,
+                        palette = palette,
+                        iconRes = spec.iconRes,
+                        title = spec.title,
+                        subtitle = spec.subtitle,
+                        pos = pos,
+                        tintPrimary = spec.tintPrimary,
+                        showChevron = spec.showChevron,
+                        bottomMarginDp = if (idx < actions.lastIndex) 2 else 0,
+                        onClick = spec.onClick
+                    )
+                )
+            }
+        }.show()
+    }
+
+    private fun actionTile(
+        context: Context,
+        palette: OrbitPalette,
+        iconRes: Int,
+        label: String,
+        accent: Boolean,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val d = context.resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).roundToInt()
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(6), dp(10), dp(6), dp(10))
+            background = OrbitUi.rippleCard(
+                fillColor = if (accent) palette.primaryContainer else palette.surfaceContainerHighest,
+                radiusPx = dp(18).toFloat(),
+                palette = palette
+            )
+            val icon = ImageView(context).apply {
+                setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+                setColorFilter(if (accent) palette.onPrimaryContainer else palette.onSurface)
+            }
+            val tv = TextView(context).apply {
+                text = label
+                textSize = 11.5f
+                maxLines = 1
+                gravity = Gravity.CENTER
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setTextColor(if (accent) palette.onPrimaryContainer else palette.onSurface)
+                setPadding(0, dp(4), 0, 0)
+            }
+            addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)))
+            addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun tileLp(context: Context, isLast: Boolean): LinearLayout.LayoutParams {
+        val gap = (6 * context.resources.displayMetrics.density).roundToInt()
+        return LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            if (!isLast) marginEnd = gap
+        }
+    }
+
     private data class ActionSpec(
         val iconRes: Int,
         val title: String,
@@ -412,60 +452,6 @@ object AppActionMenu {
         val showChevron: Boolean = false,
         val onClick: () -> Unit
     )
-
-    private fun showGroupWithFolderSheet(
-        context: Context,
-        palette: OrbitPalette,
-        entry: AppEntry,
-        homeFolders: List<WorkspaceItem.Folder>,
-        onAddToExistingFolder: ((AppEntry, WorkspaceItem.Folder) -> Unit)?,
-        onCreateFolderWithApp: ((AppEntry) -> Unit)?
-    ) {
-        val total = homeFolders.size + if (onCreateFolderWithApp != null) 1 else 0
-        if (total == 0) return
-        OrbitUi.createBottomSheet(
-            context = context,
-            palette = palette,
-            title = "Group ${entry.label}",
-            subtitle = "Add to an existing folder or start a new one"
-        ) { sheet, col ->
-            var idx = 0
-            for (folder in homeFolders) {
-                col.addView(
-                    OrbitUi.sheetActionRow(
-                        context = context,
-                        palette = palette,
-                        iconRes = R.drawable.ic_folder,
-                        title = folder.title,
-                        subtitle = "${folder.apps.size} apps",
-                        pos = OrbitUi.SegmentPos.forIndex(idx, total),
-                        bottomMarginDp = if (idx < total - 1) 2 else 0
-                    ) {
-                        sheet.dismiss()
-                        onAddToExistingFolder?.invoke(entry, folder)
-                    }
-                )
-                idx++
-            }
-            if (onCreateFolderWithApp != null) {
-                col.addView(
-                    OrbitUi.sheetActionRow(
-                        context = context,
-                        palette = palette,
-                        iconRes = R.drawable.ic_add,
-                        title = "Create New Folder",
-                        subtitle = "Pick more apps to group with ${entry.label}",
-                        pos = OrbitUi.SegmentPos.forIndex(idx, total),
-                        tintPrimary = true,
-                        bottomMarginDp = 0
-                    ) {
-                        sheet.dismiss()
-                        onCreateFolderWithApp(entry)
-                    }
-                )
-            }
-        }.show()
-    }
 
     private fun showMoveScreenSheet(
         context: Context,
@@ -500,40 +486,6 @@ object AppActionMenu {
                 )
             }
         }.show()
-    }
-
-    private fun stripButton(
-        context: Context,
-        palette: OrbitPalette,
-        label: String,
-        accent: Boolean = false,
-        onClick: () -> Unit
-    ): TextView {
-        val d = context.resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * d).roundToInt()
-        return TextView(context).apply {
-            text = label
-            textSize = 12.5f
-            maxLines = 1
-            gravity = Gravity.CENTER
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(10), dp(9), dp(10), dp(9))
-            background = OrbitUi.rippleCard(
-                fillColor = if (accent) palette.primaryContainer else palette.surfaceContainerHighest,
-                radiusPx = dp(16).toFloat(),
-                palette = palette
-            )
-            setTextColor(if (accent) palette.onPrimaryContainer else palette.onSurface)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun stripLp(context: Context): LinearLayout.LayoutParams {
-        val margin = (3 * context.resources.displayMetrics.density).roundToInt()
-        return LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = margin
-            marginEnd = margin
-        }
     }
 
     private fun loadAppShortcutsAsync(

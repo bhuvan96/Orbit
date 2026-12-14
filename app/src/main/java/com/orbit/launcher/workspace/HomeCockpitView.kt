@@ -2,6 +2,7 @@ package com.orbit.launcher.workspace
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -22,17 +23,20 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.apps.ProfileKind
 import com.orbit.launcher.core.DragCellZone
 import com.orbit.launcher.core.DragSlotRect
+import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.HomeDragMath
 import com.orbit.launcher.core.HomePage
+import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
-import com.orbit.launcher.core.WidgetPlacement
+import com.orbit.launcher.core.WidgetStackConfig
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspaceView
@@ -48,10 +52,10 @@ data class ExternalDropTarget(
 )
 
 /**
- * Primary Pixel Cockpit screen:
- * Fixed-cell aligned app grid across all screens + bottom-anchored consistent rows,
- * optional Edit Mode floating bar, Smartspace, Widget Stack, generous diagonal swipe-down
- * notification shade trigger, free empty-cell placement, and reliable center-core folder grouping.
+ * Primary Pixel Cockpit screen backed by a single unified grid canvas (`HomeCellGrid`):
+ * - Fixed-cell rows stay aligned across all Home screens and NEVER shrink when widgets are added.
+ * - Supports multi-cell widgets (1x1..colsxrows), multiple stacked widgets per screen,
+ *   interactive live Widget Placement & Resize mode, and iOS-grade spring drag-and-drop.
  */
 class HomeCockpitView @JvmOverloads constructor(
     context: Context,
@@ -63,7 +67,10 @@ class HomeCockpitView @JvmOverloads constructor(
 
         class CellLayoutParams(
             val row: Int,
-            val col: Int
+            val col: Int,
+            val rowSpan: Int = 1,
+            val colSpan: Int = 1,
+            val isWidget: Boolean = false
         ) : LayoutParams(MATCH_PARENT, MATCH_PARENT)
 
         var columns: Int = 4
@@ -75,17 +82,44 @@ class HomeCockpitView @JvmOverloads constructor(
             clipToPadding = false
         }
 
+        /**
+         * Matches horizontal widget edges directly with the 59dp icon edges in each column
+         * and aligns both the top edge and bottom edge with the row icons so widgets sit flush.
+         */
+        fun widgetInsets(colW: Int, cellH: Int): Rect {
+            val density = resources.displayMetrics.density
+            val iconSizePx = (59 * density).roundToInt()
+            val horiz = ((colW - iconSizePx) / 2).coerceIn((6 * density).roundToInt(), (18 * density).roundToInt())
+            val top = (7 * density).roundToInt()
+            val bottom = (cellH - top - iconSizePx).coerceAtLeast((8 * density).roundToInt())
+            return Rect(horiz, top, horiz, bottom)
+        }
+
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
             val cols = columns.coerceAtLeast(1)
-            val rowCount = rows.coerceAtLeast(0)
+            val rowCount = rows.coerceAtLeast(1)
             val colW = (width / cols).coerceAtLeast(1)
             val cellH = cellHeightPx.coerceAtLeast(1)
+            val wInsets = widgetInsets(colW, cellH)
 
-            val cwSpec = MeasureSpec.makeMeasureSpec(colW, MeasureSpec.EXACTLY)
-            val chSpec = MeasureSpec.makeMeasureSpec(cellH, MeasureSpec.EXACTLY)
             for (i in 0 until childCount) {
-                getChildAt(i).measure(cwSpec, chSpec)
+                val child = getChildAt(i)
+                val lp = child.layoutParams as? CellLayoutParams ?: continue
+                val wPx = if (lp.isWidget) {
+                    (lp.colSpan * colW - wInsets.left - wInsets.right).coerceAtLeast(1)
+                } else {
+                    (lp.colSpan * colW).coerceAtLeast(1)
+                }
+                val hPx = if (lp.isWidget) {
+                    (lp.rowSpan * cellH - wInsets.top - wInsets.bottom).coerceAtLeast(1)
+                } else {
+                    (lp.rowSpan * cellH).coerceAtLeast(1)
+                }
+                child.measure(
+                    MeasureSpec.makeMeasureSpec(wPx, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(hPx, MeasureSpec.EXACTLY)
+                )
             }
             setMeasuredDimension(width, rowCount * cellH)
         }
@@ -95,17 +129,56 @@ class HomeCockpitView @JvmOverloads constructor(
             val width = (r - l).coerceAtLeast(cols)
             val colW = (width / cols).coerceAtLeast(1)
             val cellH = cellHeightPx.coerceAtLeast(1)
+            val wInsets = widgetInsets(colW, cellH)
 
             for (i in 0 until childCount) {
                 val child = getChildAt(i)
                 val lp = child.layoutParams as? CellLayoutParams ?: continue
-                val childLeft = lp.col * colW
-                val childTop = lp.row * cellH
-                child.layout(childLeft, childTop, childLeft + colW, childTop + cellH)
+                val childLeft = lp.col * colW + if (lp.isWidget) wInsets.left else 0
+                val childTop = lp.row * cellH + if (lp.isWidget) wInsets.top else 0
+                val childW = if (lp.isWidget) {
+                    (lp.colSpan * colW - wInsets.left - wInsets.right).coerceAtLeast(1)
+                } else {
+                    (lp.colSpan * colW).coerceAtLeast(1)
+                }
+                val childH = if (lp.isWidget) {
+                    (lp.rowSpan * cellH - wInsets.top - wInsets.bottom).coerceAtLeast(1)
+                } else {
+                    (lp.rowSpan * cellH).coerceAtLeast(1)
+                }
+                child.layout(childLeft, childTop, childLeft + childW, childTop + childH)
             }
         }
 
-        fun cellRectInAncestor(row: Int, col: Int, ancestor: View, fallbackGridWidth: Float): DragSlotRect {
+        fun widgetRectInAncestor(
+            row: Int,
+            col: Int,
+            rowSpan: Int,
+            colSpan: Int,
+            ancestor: View,
+            fallbackGridWidth: Float
+        ): DragSlotRect {
+            val base = spanRectInAncestor(row, col, rowSpan, colSpan, ancestor, fallbackGridWidth)
+            val gridW = width.takeIf { it > 0 }?.toFloat() ?: fallbackGridWidth
+            val colW = (gridW / columns.coerceAtLeast(1)).roundToInt().coerceAtLeast(1)
+            val cellH = cellHeightPx.coerceAtLeast(1)
+            val ins = widgetInsets(colW, cellH)
+            return DragSlotRect(
+                base.left + ins.left,
+                base.top + ins.top,
+                base.right - ins.right,
+                base.bottom - ins.bottom
+            )
+        }
+
+        fun spanRectInAncestor(
+            row: Int,
+            col: Int,
+            rowSpan: Int,
+            colSpan: Int,
+            ancestor: View,
+            fallbackGridWidth: Float
+        ): DragSlotRect {
             var ox = 0f
             var oy = 0f
             var cur: View? = this
@@ -119,35 +192,12 @@ class HomeCockpitView @JvmOverloads constructor(
             val cellH = cellHeightPx.toFloat().coerceAtLeast(1f)
             val left = ox + col * colW
             val top = oy + row * cellH
-            return DragSlotRect(left, top, left + colW, top + cellH)
+            return DragSlotRect(left, top, left + colSpan * colW, top + rowSpan * cellH)
         }
+
+        fun cellRectInAncestor(row: Int, col: Int, ancestor: View, fallbackGridWidth: Float): DragSlotRect =
+            spanRectInAncestor(row, col, 1, 1, ancestor, fallbackGridWidth)
     }
-
-    private data class CellCoordinate(
-        val grid: HomeCellGrid,
-        val row: Int,
-        val col: Int
-    )
-
-    private val contentCol = LinearLayout(context)
-    private val editModeBar = LinearLayout(context)
-    private val editModeLabel = TextView(context)
-    private val editUndoBtn = TextView(context)
-    private val editAddAppsBtn = TextView(context)
-    private val editDoneBtn = TextView(context)
-
-    private val dropHighlightView = View(context)
-    val smartspaceView = SmartspaceView(context)
-    val widgetStackView = WidgetStackView(context)
-    private val spacer = View(context)
-    private val topAppGrid = HomeCellGrid(context)
-    private val bottomAppGrid = HomeCellGrid(context)
-
-    private var palette = OrbitTheme.resolve(context)
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var lastTopInset = 0
-    private var lastBottomReservedPx = dp(184)
 
     private enum class TouchMode {
         IDLE,
@@ -157,6 +207,42 @@ class HomeCockpitView @JvmOverloads constructor(
         WIDGET_VERTICAL,
         DRAG_ARMED
     }
+
+    private val contentCol = LinearLayout(context)
+    private val editModeBar = LinearLayout(context)
+    private val editModeLabel = TextView(context)
+    private val editUndoBtn = TextView(context)
+    private val editDoneBtn = TextView(context)
+
+    private val dropHighlightView = View(context)
+    val smartspaceView = SmartspaceView(context)
+    private val spacer = View(context)
+    private val unifiedGrid = HomeCellGrid(context)
+    private val widgetViews = LinkedHashMap<String, WidgetStackView>()
+
+    private enum class ResizeEdge { LEFT, RIGHT, TOP, BOTTOM }
+
+    // Interactive Widget Placement & Resize overlay views
+    private val placementOverlay = FrameLayout(context)
+    private val placementGridCellsContainer = FrameLayout(context)
+    private val placementFrame = FrameLayout(context)
+    private val placementNewWidgetHint = TextView(context)
+    private val handleLeft = FrameLayout(context)
+    private val handleRight = FrameLayout(context)
+    private val handleTop = FrameLayout(context)
+    private val handleBottom = FrameLayout(context)
+    private val placementBar = LinearLayout(context)
+    private val placementSizeBadge = TextView(context)
+    private val placementCancelBtn = TextView(context)
+    private val placementConfirmBtn = TextView(context)
+
+    private var widgetHost: OrbitWidgetHost? = null
+    private var appWidgetManager: AppWidgetManager? = null
+    private var palette = OrbitTheme.resolve(context)
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastTopInset = 0
+    private var lastBottomReservedPx = dp(184)
 
     private var interceptDownX = 0f
     private var interceptDownY = 0f
@@ -171,13 +257,16 @@ class HomeCockpitView @JvmOverloads constructor(
     private var armedDownX = 0f
     private var armedDownY = 0f
     private var dragSourceRenderedIdx = -1
+    private var dragSourceWidget: HomeWidgetItem? = null
     private var dragDownX = 0f
     private var dragDownY = 0f
     private var dragTouchOffsetX = 0f
     private var dragTouchOffsetY = 0f
 
+    private var currentCols = 4
+    private var currentRows = 4
     private var currentCapacity = 16
-    private var cellLookup: List<CellCoordinate> = emptyList()
+    private var currentBlockedSlots: Set<Int> = emptySet()
     private var renderedItems: List<WorkspaceItem> = emptyList()
     private var renderedSlots: List<Int> = emptyList()
     private var renderedTiles: List<IconTileView> = emptyList()
@@ -196,8 +285,19 @@ class HomeCockpitView @JvmOverloads constructor(
     private val extMergeArmRunnable = Runnable { armExternalMergeIfValid() }
     private val extDisplaceDwellRunnable = Runnable { applyPendingDisplacePreview() }
 
+    private var placementWidget: HomeWidgetItem? = null
+    private var placementIsNew: Boolean = false
+    private var placementReturnToEditMode: Boolean = false
+    private var placementOtherBlocked: Set<Int> = emptySet()
+    private var placementDragStartRawX = 0f
+    private var placementDragStartRawY = 0f
+    private var placementStartCol = 0
+    private var placementStartRow = 0
+    private var placementStartColSpan = 1
+    private var placementStartRowSpan = 1
+    private var placementDraggingBox = false
+
     private var lastGridSignature: String? = null
-    private var lastPlacementKey: String? = null
     private var renderedBadges: Map<String, Int> = emptyMap()
     private var lastRenderedPage: HomePage? = null
     private var lastRenderedLayout: OrbitLayout? = null
@@ -217,11 +317,16 @@ class HomeCockpitView @JvmOverloads constructor(
     var onFolderClick: ((WorkspaceItem.Folder, View) -> Unit)? = null
     var onFolderLongPress: ((WorkspaceItem.Folder, View) -> Unit)? = null
 
+    var onOpenWidgetMenu: ((HomeWidgetItem) -> Unit)? = null
+    var onCycleWidgetItem: ((String, Int) -> Unit)? = null
+    var onCommitWidgetPlacement: ((HomeWidgetItem, Boolean) -> Unit)? = null
+    var onCancelWidgetPlacement: ((HomeWidgetItem, Boolean) -> Unit)? = null
+    var onWidgetPlacementChanged: ((Boolean) -> Unit)? = null
+
     var onBeginExternalDrag: ((WorkspaceItem, IconTileView, Float, Float, Float, Float) -> Boolean)? = null
     var isExternalDragActive: (() -> Boolean)? = null
     var onMergePreviewChanged: ((Boolean) -> Unit)? = null
     var onUndoClick: (() -> Unit)? = null
-    var onAddAppsClick: (() -> Unit)? = null
     var onEditModeChanged: ((Boolean) -> Unit)? = null
     var onRemoveItem: ((WorkspaceItem) -> Unit)? = null
     var onExitEditMode: (() -> Unit)? = null
@@ -232,12 +337,12 @@ class HomeCockpitView @JvmOverloads constructor(
             override fun onDown(e: MotionEvent): Boolean = true
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (!editMode) onDoubleTap?.invoke()
+                if (!editMode && !isInWidgetPlacementMode()) onDoubleTap?.invoke()
                 return true
             }
 
             override fun onLongPress(e: MotionEvent) {
-                if (!editMode && touchMode == TouchMode.IDLE && !swipeDownTriggered) {
+                if (!editMode && !isInWidgetPlacementMode() && touchMode == TouchMode.IDLE && !swipeDownTriggered) {
                     onHomeEmptyLongPress?.invoke()
                 }
             }
@@ -248,7 +353,7 @@ class HomeCockpitView @JvmOverloads constructor(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                if (editMode || e1 == null) return false
+                if (editMode || isInWidgetPlacementMode() || e1 == null) return false
                 val dy = e2.y - e1.y
                 val dx = e2.x - e1.x
                 if (dy > dp(24) && dy > abs(dx) * 0.65f) {
@@ -277,121 +382,298 @@ class HomeCockpitView @JvmOverloads constructor(
 
         smartspaceView.visibility = if (isPrimaryPage) VISIBLE else GONE
         contentCol.addView(smartspaceView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(10)
+            bottomMargin = dp(8)
         })
-
-        bottomAppGrid.visibility = GONE
-        applyPlacementOrder("TOP_OR_EMPTY", hasWidget = false)
+        contentCol.addView(spacer, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        contentCol.addView(unifiedGrid, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        unifiedGrid.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (isInWidgetPlacementMode() && (l != oldL || t != oldT || r != oldR || b != oldB)) {
+                renderPlacementOverlayCells()
+                updatePlacementBoxLayout()
+            }
+        }
 
         dropHighlightView.visibility = GONE
         addView(dropHighlightView, LayoutParams(0, 0))
         addView(contentCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
+        buildEditModeBar()
+        buildWidgetPlacementOverlay()
+        applyPalette(palette)
+    }
+
+    private fun buildEditModeBar() {
         editModeBar.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(10), dp(8))
-            elevation = dp(12).toFloat()
+            setPadding(0, 0, 0, 0)
+            elevation = dp(14).toFloat()
             visibility = GONE
         }
         editModeLabel.apply {
             text = DEFAULT_EDIT_HINT
-            textSize = 12f
+            textSize = 12.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
         }
         editUndoBtn.apply {
             text = "Undo"
             textSize = 12.5f
             visibility = GONE
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(11), dp(6), dp(11), dp(6))
+            setPadding(dp(14), dp(7), dp(14), dp(7))
             setOnClickListener { onUndoClick?.invoke() }
-        }
-        editAddAppsBtn.apply {
-            text = "+ Apps"
-            textSize = 12.5f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(11), dp(6), dp(11), dp(6))
-            setOnClickListener { onAddAppsClick?.invoke() }
         }
         editDoneBtn.apply {
             text = "Done"
             textSize = 12.5f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(13), dp(6), dp(13), dp(6))
+            setPadding(dp(18), dp(7), dp(18), dp(7))
             setOnClickListener {
                 setEditMode(false)
                 onExitEditMode?.invoke()
             }
         }
-        editModeBar.addView(editModeLabel, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        val midSpacer = View(context)
+        editModeBar.addView(editModeLabel, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        editModeBar.addView(midSpacer, LinearLayout.LayoutParams(0, 1, 1f))
         editModeBar.addView(editUndoBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = dp(6)
+            marginEnd = dp(8)
         })
-        editModeBar.addView(editAddAppsBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = dp(6)
-        })
-        editModeBar.addView(editDoneBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = dp(6)
-        })
-        // Floating top bar prevents vertical layout jumps when entering/exiting Edit Mode.
+        editModeBar.addView(editDoneBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(
             editModeBar,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
                 marginStart = dp(16)
                 marginEnd = dp(16)
-                topMargin = dp(16)
+                topMargin = dp(8)
+            }
+        )
+    }
+
+    private fun configureEdgeHandle(handle: FrameLayout, edge: ResizeEdge) {
+        val desc = when (edge) {
+            ResizeEdge.LEFT -> "Resize left"
+            ResizeEdge.RIGHT -> "Resize right"
+            ResizeEdge.TOP -> "Resize top"
+            ResizeEdge.BOTTOM -> "Resize bottom"
+        }
+        handle.apply {
+            elevation = dp(14).toFloat()
+            isClickable = true
+            isFocusable = true
+            contentDescription = desc
+            removeAllViews()
+            addView(View(context), LayoutParams(dp(14), dp(14), Gravity.CENTER))
+            setOnTouchListener { _, event -> handleEdgeResizeTouch(edge, event) }
+        }
+    }
+
+    private fun buildWidgetPlacementOverlay() {
+        placementOverlay.apply {
+            visibility = GONE
+            clipChildren = false
+            clipToPadding = false
+            isClickable = true
+            isFocusable = true
+            elevation = dp(18).toFloat()
+        }
+        placementOverlay.addView(
+            placementGridCellsContainer,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        )
+        placementFrame.apply {
+            clipChildren = false
+            clipToPadding = false
+            elevation = dp(10).toFloat()
+        }
+        placementNewWidgetHint.apply {
+            gravity = Gravity.CENTER
+            textSize = 13f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            visibility = GONE
+        }
+        placementFrame.addView(
+            placementNewWidgetHint,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        )
+        placementOverlay.addView(placementFrame, LayoutParams(0, 0))
+
+        configureEdgeHandle(handleLeft, ResizeEdge.LEFT)
+        configureEdgeHandle(handleRight, ResizeEdge.RIGHT)
+        configureEdgeHandle(handleTop, ResizeEdge.TOP)
+        configureEdgeHandle(handleBottom, ResizeEdge.BOTTOM)
+        placementOverlay.addView(handleLeft, LayoutParams(dp(36), dp(36)))
+        placementOverlay.addView(handleRight, LayoutParams(dp(36), dp(36)))
+        placementOverlay.addView(handleTop, LayoutParams(dp(36), dp(36)))
+        placementOverlay.addView(handleBottom, LayoutParams(dp(36), dp(36)))
+
+        placementBar.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 0)
+            elevation = dp(16).toFloat()
+        }
+        placementSizeBadge.apply {
+            textSize = 12.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+        }
+        placementCancelBtn.apply {
+            text = "Cancel"
+            textSize = 12.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setOnClickListener { cancelWidgetPlacement() }
+        }
+        placementConfirmBtn.apply {
+            text = "Done"
+            textSize = 12.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(18), dp(7), dp(18), dp(7))
+            setOnClickListener { commitWidgetPlacement() }
+        }
+        val barSpacer = View(context)
+        placementBar.addView(placementSizeBadge, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        placementBar.addView(barSpacer, LinearLayout.LayoutParams(0, 1, 1f))
+        placementBar.addView(placementCancelBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(8)
+        })
+        placementBar.addView(placementConfirmBtn)
+
+        placementOverlay.addView(
+            placementBar,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+                marginStart = dp(16)
+                marginEnd = dp(16)
+                topMargin = dp(8)
             }
         )
 
-        applyPalette(palette)
+        placementFrame.setOnTouchListener { _, event -> handlePlacementBoxTouch(event) }
+        addView(placementOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    private fun topHeaderReservePx(): Int =
+        if (!isPrimaryPage && (editMode || isInWidgetPlacementMode())) dp(56) else 0
+
+    private fun effectiveBottomReservePx(): Int =
+        if (editMode || isInWidgetPlacementMode()) (lastBottomReservedPx - dp(66)).coerceAtLeast(dp(116))
+        else lastBottomReservedPx
+
+    fun placementVerticalBandInWindow(): Pair<Int, Int>? {
+        val w = placementWidget ?: return null
+        val fallbackGridW = (width - dp(32)).coerceAtLeast(dp(220)).toFloat()
+        val spanRect = unifiedGrid.spanRectInAncestor(w.row, w.col, w.rowSpan, w.colSpan, this, fallbackGridW)
+        getLocationInWindow(winLoc)
+        val bandH = dp(196)
+        val center = (winLoc[1] + (spanRect.top + spanRect.bottom) * 0.5f).roundToInt()
+        val top = (center - bandH / 2).coerceAtLeast(0)
+        return top to (top + bandH)
+    }
+
+    private fun syncSmartspaceVisibility() {
+        if (isPrimaryPage) {
+            smartspaceView.visibility = if (editMode || isInWidgetPlacementMode()) INVISIBLE else VISIBLE
+        }
+    }
+
+    private fun syncContentPaddingAndGrid(forceRelayoutGrid: Boolean = true) {
+        val topPad = lastTopInset + dp(12) + topHeaderReservePx()
+        contentCol.setPadding(dp(16), topPad, dp(16), effectiveBottomReservePx())
+        editModeBar.layoutParams = (editModeBar.layoutParams as LayoutParams).apply {
+            topMargin = lastTopInset + dp(6)
+        }
+        placementBar.layoutParams = (placementBar.layoutParams as LayoutParams).apply {
+            topMargin = lastTopInset + dp(6)
+        }
+        if (forceRelayoutGrid) {
+            lastGridSignature = null
+            val page = lastRenderedPage
+            val layout = lastRenderedLayout
+            val catalog = lastRenderedCatalog
+            val pipeline = lastRenderedPipeline
+            val prefs = lastRenderedPrefs
+            if (page != null && layout != null && catalog != null && pipeline != null && prefs != null) {
+                renderPage(page, layout, catalog, pipeline, prefs, renderedBadges)
+            }
+        }
     }
 
     fun applySystemInsets(topInset: Int, bottomReservedPx: Int) {
         if (lastTopInset == topInset && lastBottomReservedPx == bottomReservedPx) return
         lastTopInset = topInset
         lastBottomReservedPx = bottomReservedPx
-        contentCol.setPadding(dp(16), topInset + dp(12), dp(16), bottomReservedPx)
-        editModeBar.layoutParams = (editModeBar.layoutParams as LayoutParams).apply {
-            topMargin = topInset + dp(4)
-        }
-        lastGridSignature = null
-        val page = lastRenderedPage
-        val layout = lastRenderedLayout
-        val catalog = lastRenderedCatalog
-        val pipeline = lastRenderedPipeline
-        val prefs = lastRenderedPrefs
-        if (page != null && layout != null && catalog != null && pipeline != null && prefs != null) {
-            renderPage(page, layout, catalog, pipeline, prefs, renderedBadges)
-        }
+        syncContentPaddingAndGrid(forceRelayoutGrid = true)
     }
 
     fun attachWidgetHost(host: OrbitWidgetHost, manager: AppWidgetManager) {
-        widgetStackView.attach(host, manager)
+        this.widgetHost = host
+        this.appWidgetManager = manager
+        widgetViews.values.forEach { it.attach(host, manager) }
     }
 
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
         smartspaceView.applyPalette(palette)
-        widgetStackView.applyPalette(palette)
-        editModeBar.background = GradientDrawable().apply {
-            cornerRadius = dp(20).toFloat()
-            setColor((0xE8 shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF))
-            setStroke(dp(1), (0x55 shl 24) or (palette.primary and 0x00FFFFFF))
+        widgetViews.values.forEach { it.applyPalette(palette) }
+        val pillAlpha = if (palette.isNightMode) 0xCC else 0xE6
+        val pillBg = (pillAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
+        val pillStroke = (0x38 shl 24) or (palette.outlineVariant and 0x00FFFFFF)
+        val makePill: (Int, Int) -> GradientDrawable = { fill, stroke ->
+            GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(fill)
+                setStroke(dp(1), stroke)
+            }
         }
+
+        editModeBar.background = null
+        editModeLabel.background = makePill(pillBg, pillStroke)
         editModeLabel.setTextColor(palette.onSurface)
-        editUndoBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(16).toFloat(), palette)
+        editUndoBtn.background = OrbitUi.rippleCard(pillBg, dp(20).toFloat(), palette)
         editUndoBtn.setTextColor(palette.onSurface)
-        editAddAppsBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(16).toFloat(), palette)
-        editAddAppsBtn.setTextColor(palette.primary)
-        editDoneBtn.background = OrbitUi.rippleCard(palette.primaryContainer, dp(16).toFloat(), palette)
-        editDoneBtn.setTextColor(palette.onPrimaryContainer)
+        editDoneBtn.background = OrbitUi.rippleCard(palette.primary, dp(20).toFloat(), palette)
+        editDoneBtn.setTextColor(palette.onPrimary)
+
+        unifiedGrid.background = if (editMode) {
+            GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(if (palette.isNightMode) 0x0AFFFFFF else 0x0C000000)
+                setStroke(dp(1), (0x24 shl 24) or (palette.onSurface and 0x00FFFFFF))
+            }
+        } else {
+            null
+        }
+
         dropHighlightView.background = GradientDrawable().apply {
             cornerRadius = dp(22).toFloat()
-            setColor((0x24 shl 24) or (palette.primary and 0x00FFFFFF))
-            setStroke(dp(2), (0x99 shl 24) or (palette.primary and 0x00FFFFFF))
+            setColor((0x1E shl 24) or (palette.primary and 0x00FFFFFF))
+            setStroke(dp(2), (0xAA shl 24) or (palette.primary and 0x00FFFFFF))
+        }
+
+        placementOverlay.setBackgroundColor(0x00000000)
+        placementBar.background = null
+        placementSizeBadge.background = makePill(pillBg, pillStroke)
+        placementSizeBadge.setTextColor(palette.onSurface)
+        placementCancelBtn.background = OrbitUi.rippleCard(pillBg, dp(20).toFloat(), palette)
+        placementCancelBtn.setTextColor(palette.onSurface)
+        placementConfirmBtn.background = OrbitUi.rippleCard(palette.primary, dp(20).toFloat(), palette)
+        placementConfirmBtn.setTextColor(palette.onPrimary)
+        placementFrame.background = GradientDrawable().apply {
+            cornerRadius = dp(24).toFloat()
+            setColor((0x10 shl 24) or (palette.primary and 0x00FFFFFF))
+            setStroke(dp(3), palette.primary)
+        }
+        placementNewWidgetHint.setTextColor(palette.onSurface)
+        listOf(handleLeft, handleRight, handleTop, handleBottom).forEach { h ->
+            (h.getChildAt(0) as? View)?.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.primary)
+                setStroke(dp(2), 0xFFFFFFFF.toInt())
+            }
         }
     }
 
@@ -415,15 +697,17 @@ class HomeCockpitView @JvmOverloads constructor(
         editMode = enabled
         armedDragIndex = -1
         dragSourceRenderedIdx = -1
+        dragSourceWidget = null
         if (!enabled) externalHiddenItemId = null
         clearExternalDragPreview()
         editModeBar.visibility = if (enabled) VISIBLE else GONE
         editUndoBtn.visibility = if (enabled && canUndoState) VISIBLE else GONE
         editModeLabel.text = DEFAULT_EDIT_HINT
-        if (isPrimaryPage) {
-            smartspaceView.visibility = if (enabled) INVISIBLE else VISIBLE
-        }
-        widgetStackView.alpha = if (enabled) 0.55f else 1f
+        syncSmartspaceVisibility()
+
+        widgetViews.values.forEach { applyWidgetEditVisual(it, enabled) }
+        applyPalette(palette)
+        syncContentPaddingAndGrid(forceRelayoutGrid = !isPrimaryPage)
 
         for (i in renderedTiles.indices) {
             val tile = renderedTiles[i]
@@ -438,61 +722,303 @@ class HomeCockpitView @JvmOverloads constructor(
         onEditModeChanged?.invoke(enabled)
     }
 
-    private fun applyPlacementOrder(modeKey: String, hasWidget: Boolean) {
-        if (lastPlacementKey == modeKey) return
-        lastPlacementKey = modeKey
-        contentCol.removeView(widgetStackView)
-        contentCol.removeView(spacer)
-        contentCol.removeView(topAppGrid)
-        contentCol.removeView(bottomAppGrid)
-
-        val widgetLp = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = if (hasWidget) dp(12) else 0
-            topMargin = if (modeKey == "BOTTOM" || modeKey.startsWith("AFTER_ROW_")) dp(8) else 0
-        }
-        val spacerLp = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f)
-        val gridLp = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-
-        when {
-            !hasWidget || modeKey == "TOP" -> {
-                contentCol.addView(widgetStackView, widgetLp)
-                contentCol.addView(spacer, spacerLp)
-                contentCol.addView(topAppGrid, gridLp)
-                contentCol.addView(bottomAppGrid, gridLp)
-            }
-            modeKey == "BOTTOM" -> {
-                contentCol.addView(spacer, spacerLp)
-                contentCol.addView(topAppGrid, gridLp)
-                contentCol.addView(bottomAppGrid, gridLp)
-                contentCol.addView(widgetStackView, widgetLp)
-            }
-            else -> {
-                contentCol.addView(spacer, spacerLp)
-                contentCol.addView(topAppGrid, gridLp)
-                contentCol.addView(widgetStackView, widgetLp)
-                contentCol.addView(bottomAppGrid, gridLp)
+    private fun applyWidgetEditVisual(wv: WidgetStackView, enabled: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            wv.foreground = if (enabled) {
+                GradientDrawable().apply {
+                    cornerRadius = dp(24).toFloat()
+                    setStroke(dp(2), (0x77 shl 24) or (palette.primary and 0x00FFFFFF))
+                }
+            } else {
+                null
             }
         }
     }
 
-    private fun computeSharedCellHeightPx(
-        baseRows: Int,
-        pageRows: Int,
-        hasWidget: Boolean,
-        widgetDp: Int
-    ): Pair<Int, Int> {
+    fun isInWidgetPlacementMode(): Boolean = placementWidget != null
+
+    fun beginWidgetPlacement(
+        initialWidget: HomeWidgetItem,
+        isNew: Boolean,
+        returnToEditMode: Boolean = false,
+        startDragRawX: Float? = null,
+        startDragRawY: Float? = null
+    ) {
+        cancelAllPendingTouches()
+
+        val page = lastRenderedPage
+        val cs = initialWidget.colSpan.coerceIn(1, currentCols)
+        val rs = initialWidget.rowSpan.coerceIn(1, currentRows)
+        placementOtherBlocked = page?.allBlockedWidgetSlots(currentCols, currentRows, excludeWidgetId = initialWidget.id)
+            ?: emptySet()
+
+        val (safeCol, safeRow) = if (
+            HomeWidgetItem("_test", col = initialWidget.col, row = initialWidget.row, colSpan = cs, rowSpan = rs)
+                .occupiedSlots(currentCols, currentRows)
+                .none { it in placementOtherBlocked }
+        ) {
+            initialWidget.col.coerceIn(0, (currentCols - cs).coerceAtLeast(0)) to
+                initialWidget.row.coerceIn(0, (currentRows - rs).coerceAtLeast(0))
+        } else {
+            page?.findBestWidgetPlacement(cs, rs, currentCols, currentRows, initialWidget.id) ?: (0 to 0)
+        }
+
+        placementWidget = initialWidget.copy(col = safeCol, row = safeRow, colSpan = cs, rowSpan = rs)
+        placementIsNew = isNew
+        placementReturnToEditMode = returnToEditMode
+        if (editMode) setEditMode(false)
+        if (startDragRawX != null && startDragRawY != null) {
+            placementDraggingBox = true
+            placementDragStartRawX = startDragRawX
+            placementDragStartRawY = startDragRawY
+            placementStartCol = safeCol
+            placementStartRow = safeRow
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        } else {
+            placementDraggingBox = false
+        }
+        placementNewWidgetHint.visibility = if (isNew) VISIBLE else GONE
+        placementNewWidgetHint.text = "Drag to place • ${cs}×${rs}"
+        placementOverlay.visibility = VISIBLE
+        placementOverlay.bringToFront()
+        parent?.requestDisallowInterceptTouchEvent(true)
+        syncSmartspaceVisibility()
+        syncContentPaddingAndGrid(forceRelayoutGrid = !isPrimaryPage)
+        onWidgetPlacementChanged?.invoke(true)
+        renderPlacementOverlayCells()
+        updatePlacementBoxLayout()
+    }
+
+    fun cancelWidgetPlacement() {
+        val pending = placementWidget ?: return
+        val wasNew = placementIsNew
+        val returnToEdit = placementReturnToEditMode
+        clearPlacementOverlayState()
+        if (returnToEdit) setEditMode(true)
+        syncContentPaddingAndGrid(forceRelayoutGrid = true)
+        onCancelWidgetPlacement?.invoke(pending, wasNew)
+    }
+
+    private fun commitWidgetPlacement() {
+        val pending = placementWidget ?: return
+        val wasNew = placementIsNew
+        val returnToEdit = placementReturnToEditMode
+        clearPlacementOverlayState()
+        if (returnToEdit) setEditMode(true)
+        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        onCommitWidgetPlacement?.invoke(pending, wasNew)
+    }
+
+    private fun clearPlacementOverlayState() {
+        placementWidget = null
+        placementIsNew = false
+        placementReturnToEditMode = false
+        placementOtherBlocked = emptySet()
+        placementDraggingBox = false
+        placementOverlay.visibility = GONE
+        placementGridCellsContainer.removeAllViews()
+        parent?.requestDisallowInterceptTouchEvent(false)
+        syncSmartspaceVisibility()
+        syncContentPaddingAndGrid(forceRelayoutGrid = !isPrimaryPage)
+        onWidgetPlacementChanged?.invoke(false)
+    }
+
+    private fun renderPlacementOverlayCells() {
+        placementGridCellsContainer.removeAllViews()
+        val fallbackGridW = (width - dp(32)).coerceAtLeast(dp(220)).toFloat()
+        val cellStroke = (0x1A shl 24) or (palette.onSurface and 0x00FFFFFF)
+        val blockedColor = 0x1EE57373
+        for (r in 0 until currentRows) {
+            for (c in 0 until currentCols) {
+                val rect = unifiedGrid.cellRectInAncestor(r, c, this, fallbackGridW)
+                val inset = dp(5).toFloat()
+                val slotIdx = r * currentCols + c
+                val cellOutline = View(context).apply {
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(16).toFloat()
+                        setColor(if (slotIdx in placementOtherBlocked) blockedColor else 0x06FFFFFF)
+                        setStroke(dp(1), cellStroke)
+                    }
+                    translationX = rect.left + inset
+                    translationY = rect.top + inset
+                }
+                placementGridCellsContainer.addView(
+                    cellOutline,
+                    LayoutParams(
+                        (rect.width - inset * 2).roundToInt().coerceAtLeast(1),
+                        (rect.height - inset * 2).roundToInt().coerceAtLeast(1)
+                    )
+                )
+            }
+        }
+    }
+
+    private fun updatePlacementBoxLayout() {
+        val w = placementWidget ?: return
+        if (!placementIsNew) {
+            val wv = widgetViews[w.id]
+            if (wv != null && wv.parent === unifiedGrid) {
+                val lp = wv.layoutParams as? HomeCellGrid.CellLayoutParams
+                if (lp == null || lp.row != w.row || lp.col != w.col || lp.rowSpan != w.rowSpan || lp.colSpan != w.colSpan) {
+                    val cellH = unifiedGrid.cellHeightPx.takeIf { it > 0 } ?: dp(92)
+                    val colW = ((unifiedGrid.width.takeIf { it > 0 } ?: (width - dp(32))) / currentCols.coerceAtLeast(1)).coerceAtLeast(1)
+                    val ins = unifiedGrid.widgetInsets(colW, cellH)
+                    val snappedH = (w.rowSpan * cellH - ins.top - ins.bottom).coerceAtLeast(dp(56))
+                    wv.setSnappedHeightPx(snappedH)
+                    wv.layoutParams = HomeCellGrid.CellLayoutParams(
+                        row = w.row,
+                        col = w.col,
+                        rowSpan = w.rowSpan,
+                        colSpan = w.colSpan,
+                        isWidget = true
+                    )
+                    wv.bringToFront()
+                    unifiedGrid.requestLayout()
+                }
+            }
+        } else {
+            placementNewWidgetHint.text = "Drag to place • ${w.colSpan} × ${w.rowSpan}"
+        }
+
+        val fallbackGridW = (width - dp(32)).coerceAtLeast(dp(220)).toFloat()
+        val spanRect = unifiedGrid.widgetRectInAncestor(w.row, w.col, w.rowSpan, w.colSpan, this, fallbackGridW)
+        val boxLeft = spanRect.left
+        val boxTop = spanRect.top
+        val boxW = spanRect.width.roundToInt().coerceAtLeast(dp(60))
+        val boxH = spanRect.height.roundToInt().coerceAtLeast(dp(60))
+
+        placementFrame.layoutParams = (placementFrame.layoutParams as LayoutParams).apply {
+            width = boxW
+            height = boxH
+        }
+        placementFrame.translationX = boxLeft
+        placementFrame.translationY = boxTop
+
+        val hHalf = dp(18).toFloat()
+        handleLeft.translationX = boxLeft - hHalf
+        handleLeft.translationY = boxTop + boxH * 0.5f - hHalf
+
+        handleRight.translationX = boxLeft + boxW - hHalf
+        handleRight.translationY = boxTop + boxH * 0.5f - hHalf
+
+        handleTop.translationX = boxLeft + boxW * 0.5f - hHalf
+        handleTop.translationY = boxTop - hHalf
+
+        handleBottom.translationX = boxLeft + boxW * 0.5f - hHalf
+        handleBottom.translationY = boxTop + boxH - hHalf
+
+        placementSizeBadge.text = "${w.colSpan} × ${w.rowSpan}"
+    }
+
+    private fun handleEdgeResizeTouch(edge: ResizeEdge, event: MotionEvent): Boolean {
+        val w = placementWidget ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                placementDragStartRawX = event.rawX
+                placementDragStartRawY = event.rawY
+                placementStartCol = w.col
+                placementStartRow = w.row
+                placementStartColSpan = w.colSpan
+                placementStartRowSpan = w.rowSpan
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val colW = (unifiedGrid.width.takeIf { it > 0 } ?: (width - dp(32))).toFloat() / currentCols
+                val cellH = unifiedGrid.cellHeightPx.takeIf { it > 0 }?.toFloat() ?: dp(92).toFloat()
+                val dCols = ((event.rawX - placementDragStartRawX) / colW).roundToInt()
+                val dRows = ((event.rawY - placementDragStartRawY) / cellH).roundToInt()
+
+                var newCol = placementStartCol
+                var newRow = placementStartRow
+                var newColSpan = placementStartColSpan
+                var newRowSpan = placementStartRowSpan
+                when (edge) {
+                    ResizeEdge.LEFT -> {
+                        val dc = dCols.coerceIn(-placementStartCol, placementStartColSpan - 1)
+                        newCol = placementStartCol + dc
+                        newColSpan = placementStartColSpan - dc
+                    }
+                    ResizeEdge.RIGHT -> {
+                        newColSpan = (placementStartColSpan + dCols).coerceIn(1, (currentCols - placementStartCol).coerceAtLeast(1))
+                    }
+                    ResizeEdge.TOP -> {
+                        val dr = dRows.coerceIn(-placementStartRow, placementStartRowSpan - 1)
+                        newRow = placementStartRow + dr
+                        newRowSpan = placementStartRowSpan - dr
+                    }
+                    ResizeEdge.BOTTOM -> {
+                        newRowSpan = (placementStartRowSpan + dRows).coerceIn(1, (currentRows - placementStartRow).coerceAtLeast(1))
+                    }
+                }
+                if (newCol != w.col || newRow != w.row || newColSpan != w.colSpan || newRowSpan != w.rowSpan) {
+                    val occ = HomeWidgetItem("_chk", col = newCol, row = newRow, colSpan = newColSpan, rowSpan = newRowSpan)
+                        .occupiedSlots(currentCols, currentRows)
+                    if (occ.none { it in placementOtherBlocked }) {
+                        placementWidget = w.copy(col = newCol, row = newRow, colSpan = newColSpan, rowSpan = newRowSpan)
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        updatePlacementBoxLayout()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
+        }
+        return true
+    }
+
+    private fun handlePlacementBoxTouch(event: MotionEvent): Boolean {
+        val w = placementWidget ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                placementDraggingBox = true
+                placementDragStartRawX = event.rawX
+                placementDragStartRawY = event.rawY
+                placementStartCol = w.col
+                placementStartRow = w.row
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!placementDraggingBox) return true
+                val colW = (unifiedGrid.width.takeIf { it > 0 } ?: (width - dp(32))).toFloat() / currentCols
+                val cellH = unifiedGrid.cellHeightPx.takeIf { it > 0 }?.toFloat() ?: dp(92).toFloat()
+                val dCols = ((event.rawX - placementDragStartRawX) / colW).roundToInt()
+                val dRows = ((event.rawY - placementDragStartRawY) / cellH).roundToInt()
+                val targetCol = (placementStartCol + dCols).coerceIn(0, (currentCols - w.colSpan).coerceAtLeast(0))
+                val targetRow = (placementStartRow + dRows).coerceIn(0, (currentRows - w.rowSpan).coerceAtLeast(0))
+                if (targetCol != w.col || targetRow != w.row) {
+                    val occ = HomeWidgetItem("_chk", col = targetCol, row = targetRow, colSpan = w.colSpan, rowSpan = w.rowSpan)
+                        .occupiedSlots(currentCols, currentRows)
+                    if (occ.none { it in placementOtherBlocked }) {
+                        placementWidget = w.copy(col = targetCol, row = targetRow)
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        updatePlacementBoxLayout()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                placementDraggingBox = false
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun computeSharedCellHeightPx(totalRows: Int): Int {
         val screenH = resources.displayMetrics.heightPixels
-        val availContentH = (screenH - lastTopInset - lastBottomReservedPx - dp(12)).coerceAtLeast(dp(360))
-        val sharedCellH = (availContentH / 6).coerceIn(dp(84), dp(104))
-        val desiredWidgetSpan = if (hasWidget) {
-            (dp(widgetDp.coerceIn(110, 420)) / sharedCellH.toFloat()).roundToInt()
-                .coerceIn(1, (6 - pageRows).coerceAtLeast(1))
+        val baseAvailH = (screenH - lastTopInset - effectiveBottomReservePx() - dp(16)).coerceAtLeast(dp(360))
+        val smartspaceReserve = if (isPrimaryPage) {
+            (smartspaceView.height.takeIf { it > 0 } ?: dp(92)) + dp(8)
         } else {
             0
         }
-        val totalRows = (pageRows + desiredWidgetSpan).coerceAtLeast(1)
-        val maxFitCellH = (availContentH / totalRows).coerceAtLeast(dp(76))
-        return minOf(sharedCellH, maxFitCellH) to desiredWidgetSpan
+        val gridAvailH = (baseAvailH - smartspaceReserve - topHeaderReservePx()).coerceAtLeast(dp(260))
+        // Shared baseline height keeps row metrics identical between Smartspace Screen 1 and 6-row Screen 2/3.
+        val sharedCellH = (baseAvailH / 6).coerceIn(dp(80), dp(100))
+        val maxFitH = (gridAvailH / totalRows.coerceAtLeast(1)).coerceAtLeast(dp(74))
+        return minOf(sharedCellH, maxFitH)
     }
 
     fun renderPage(
@@ -511,60 +1037,21 @@ class HomeCockpitView @JvmOverloads constructor(
         renderedBadges = badges
 
         val cols = prefs.gridColumns.coerceIn(3, 6)
-        val baseRows = prefs.gridRows.coerceIn(2, 5)
-        val capacity = page.itemCapacity(isPrimaryPage, cols, baseRows)
-        val pageRows = (capacity / cols).coerceAtLeast(1)
-        currentCapacity = cols * pageRows
+        val rows = page.gridRows(isPrimaryPage, prefs.gridRows)
+        val cellH = computeSharedCellHeightPx(rows)
+        val effectiveWidgets = page.effectiveWidgets(cols, rows)
+        val blockedSlots = page.allBlockedWidgetSlots(cols, rows)
 
-        val hasWidget = page.widgetStack.widgetIds.isNotEmpty()
-        val placement = page.widgetStack.placement
-        val splitRows = if (hasWidget) {
-            when (placement) {
-                WidgetPlacement.AFTER_ROW_1 -> 1.coerceAtMost(pageRows)
-                WidgetPlacement.AFTER_ROW_2 -> 2.coerceAtMost(pageRows)
-                WidgetPlacement.TOP, WidgetPlacement.BOTTOM -> pageRows
-            }
-        } else {
-            pageRows
-        }
-        val modeKey = if (!hasWidget) "TOP_OR_EMPTY" else placement.name
-        applyPlacementOrder(modeKey, hasWidget)
+        currentCols = cols
+        currentRows = rows
+        currentCapacity = cols * rows
+        currentBlockedSlots = blockedSlots
 
-        val (cellH, widgetRowSpan) = computeSharedCellHeightPx(
-            baseRows = baseRows,
-            pageRows = pageRows,
-            hasWidget = hasWidget,
-            widgetDp = page.widgetStack.heightDp
-        )
+        unifiedGrid.columns = cols
+        unifiedGrid.rows = rows
+        unifiedGrid.cellHeightPx = cellH
 
-        if (hasWidget && widgetRowSpan > 0) {
-            val innerWidgetH = (widgetRowSpan * cellH - dp(8)).coerceAtLeast(dp(110))
-            val marginPx = ((widgetRowSpan * cellH - innerWidgetH) / 2).coerceAtLeast(0)
-            widgetStackView.setSnappedHeightPx(innerWidgetH)
-            (widgetStackView.layoutParams as? LinearLayout.LayoutParams)?.let { wlp ->
-                if (wlp.height != innerWidgetH || wlp.topMargin != marginPx || wlp.bottomMargin != marginPx) {
-                    wlp.height = innerWidgetH
-                    wlp.topMargin = marginPx
-                    wlp.bottomMargin = marginPx
-                    widgetStackView.layoutParams = wlp
-                }
-            }
-        } else {
-            widgetStackView.setSnappedHeightPx(0)
-        }
-        widgetStackView.bindConfig(page.widgetStack)
-
-        topAppGrid.columns = cols
-        topAppGrid.rows = splitRows
-        topAppGrid.cellHeightPx = cellH
-
-        val bottomRowCount = (pageRows - splitRows).coerceAtLeast(0)
-        bottomAppGrid.columns = cols
-        bottomAppGrid.rows = bottomRowCount
-        bottomAppGrid.cellHeightPx = cellH
-        bottomAppGrid.visibility = if (bottomRowCount > 0) VISIBLE else GONE
-
-        val resolvedSlotsMap = page.resolveSlots(currentCapacity)
+        val resolvedSlotsMap = page.resolveSlots(currentCapacity, blockedSlots)
         val slotEntries = ArrayList<Triple<Int, WorkspaceItem, AppEntry?>>(resolvedSlotsMap.size)
         for ((slotIdx, item) in resolvedSlotsMap) {
             when (item) {
@@ -579,8 +1066,16 @@ class HomeCockpitView @JvmOverloads constructor(
         }
 
         val sig = buildString {
-            append(cols).append('|').append(pageRows).append('|').append(cellH).append('|')
-            append(modeKey).append('|').append(editMode).append('|').append(palette.paletteHash).append('|')
+            append(cols).append('|').append(rows).append('|').append(cellH).append('|')
+            append(editMode).append('|').append(palette.paletteHash).append('|')
+            append(prefs.focusMode.name).append('|').append(prefs.mindfulPackages.size).append('|')
+            for (w in effectiveWidgets) {
+                append("W:").append(w.id).append('@').append(w.col).append(',').append(w.row)
+                    .append(',').append(w.colSpan).append('x').append(w.rowSpan)
+                    .append('#').append(w.activeIndex).append(':')
+                w.widgetIds.forEach { append(it).append(',') }
+                append(';')
+            }
             for ((slotIdx, item, _) in slotEntries) {
                 append(slotIdx).append('@')
                 when (item) {
@@ -609,22 +1104,48 @@ class HomeCockpitView @JvmOverloads constructor(
         }
 
         lastGridSignature = sig
+        unifiedGrid.removeAllViews()
 
-        val coords = ArrayList<CellCoordinate>(currentCapacity)
-        for (slotIdx in 0 until currentCapacity) {
-            val globalRow = slotIdx / cols
-            val col = slotIdx % cols
-            if (globalRow < splitRows) {
-                coords += CellCoordinate(topAppGrid, globalRow, col)
-            } else {
-                coords += CellCoordinate(bottomAppGrid, globalRow - splitRows, col)
+        // Bind placed widgets first onto their spanned grid cells
+        val activeWidgetKeys = effectiveWidgets.mapTo(HashSet()) { it.id }
+        widgetViews.keys.retainAll(activeWidgetKeys)
+        val colWForWidgets = ((unifiedGrid.width.takeIf { it > 0 } ?: (width - dp(32)).coerceAtLeast(dp(220))) / cols.coerceAtLeast(1)).coerceAtLeast(1)
+        val widgetIns = unifiedGrid.widgetInsets(colWForWidgets, cellH)
+        for (w in effectiveWidgets) {
+            val wv = widgetViews.getOrPut(w.id) {
+                WidgetStackView(context).also { created ->
+                    val host = widgetHost
+                    val mgr = appWidgetManager
+                    if (host != null && mgr != null) created.attach(host, mgr)
+                    created.applyPalette(palette)
+                }
             }
+            val snappedH = (w.rowSpan * cellH - widgetIns.top - widgetIns.bottom).coerceAtLeast(dp(56))
+            wv.setSnappedHeightPx(snappedH)
+            wv.bindConfig(
+                WidgetStackConfig(
+                    widgetIds = w.widgetIds,
+                    activeIndex = w.activeIndex,
+                    heightDp = (snappedH / resources.displayMetrics.density).roundToInt(),
+                    dismissedEmpty = true
+                )
+            )
+            wv.onOpenStackMenu = { onOpenWidgetMenu?.invoke(w) }
+            wv.onCycleWidget = { nextIdx -> onCycleWidgetItem?.invoke(w.id, nextIdx) }
+            applyWidgetEditVisual(wv, editMode)
+            unifiedGrid.addView(
+                wv,
+                HomeCellGrid.CellLayoutParams(
+                    row = w.row,
+                    col = w.col,
+                    rowSpan = w.rowSpan,
+                    colSpan = w.colSpan,
+                    isWidget = true
+                )
+            )
         }
-        cellLookup = coords
 
-        topAppGrid.removeAllViews()
-        bottomAppGrid.removeAllViews()
-
+        // Bind app and folder tiles onto unblocked slots
         val itemsOut = ArrayList<WorkspaceItem>(slotEntries.size)
         val slotsOut = ArrayList<Int>(slotEntries.size)
         val tilesOut = ArrayList<IconTileView>(slotEntries.size)
@@ -632,11 +1153,14 @@ class HomeCockpitView @JvmOverloads constructor(
 
         for ((renderedIdx, triple) in slotEntries.withIndex()) {
             val (slotIdx, item, resolvedApp) = triple
-            val coord = coords.getOrNull(slotIdx) ?: continue
+            val row = slotIdx / cols
+            val col = slotIdx % cols
+            if (row !in 0 until rows || col !in 0 until cols) continue
+
             val tile = IconTileView(context)
             tile.enableLongPressDrag = true
             tile.onLongPressArmed = {
-                if (!editMode && touchMode == TouchMode.IDLE && renderedIdx in renderedTiles.indices) {
+                if (!editMode && !isInWidgetPlacementMode() && touchMode == TouchMode.IDLE && renderedIdx in renderedTiles.indices) {
                     armedDragIndex = renderedIdx
                     touchMode = TouchMode.DRAG_ARMED
                     parent?.requestDisallowInterceptTouchEvent(true)
@@ -694,11 +1218,9 @@ class HomeCockpitView @JvmOverloads constructor(
                     onRemoveItem?.invoke(item)
                 }
             }
-            if (externalHiddenItemId == item.id) {
-                tile.alpha = 0f
-            }
+            tile.alpha = expectedTileAlpha(item, resolvedApp)
 
-            coord.grid.addView(tile, HomeCellGrid.CellLayoutParams(coord.row, coord.col))
+            unifiedGrid.addView(tile, HomeCellGrid.CellLayoutParams(row = row, col = col))
             itemsOut += item
             slotsOut += slotIdx
             tilesOut += tile
@@ -709,8 +1231,28 @@ class HomeCockpitView @JvmOverloads constructor(
         renderedSlots = slotsOut
         renderedTiles = tilesOut
         slotToRenderedIndex = slotLookupMap
-        topAppGrid.requestLayout()
-        if (bottomAppGrid.visibility == VISIBLE) bottomAppGrid.requestLayout()
+        unifiedGrid.requestLayout()
+
+        if (isInWidgetPlacementMode()) {
+            renderPlacementOverlayCells()
+            updatePlacementBoxLayout()
+        }
+    }
+
+    private fun expectedTileAlpha(item: WorkspaceItem, resolvedApp: AppEntry?): Float {
+        if (externalHiddenItemId == item.id) return 0f
+        val prefs = lastRenderedPrefs
+        if (prefs != null && item is WorkspaceItem.App && resolvedApp != null &&
+            FocusModeFilter.shouldDimApp(
+                pkg = resolvedApp.key.packageName,
+                isWorkProfile = resolvedApp.profile == ProfileKind.WORK,
+                focusMode = prefs.focusMode,
+                mindfulPackages = prefs.mindfulPackages
+            )
+        ) {
+            return 0.52f
+        }
+        return 1f
     }
 
     private fun badgeCountFor(item: WorkspaceItem, badges: Map<String, Int>): Int = when (item) {
@@ -719,12 +1261,13 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     fun cancelAllPendingTouches() {
-        widgetStackView.cancelAllPendingTouch()
+        widgetViews.values.forEach { it.cancelAllPendingTouch() }
         for (i in renderedTiles.indices) {
             renderedTiles[i].cancelPendingLongPress()
         }
         armedDragIndex = -1
         dragSourceRenderedIdx = -1
+        dragSourceWidget = null
         touchMode = TouchMode.IDLE
         swipeDownTriggered = false
     }
@@ -736,7 +1279,21 @@ class HomeCockpitView @JvmOverloads constructor(
         cancel.recycle()
     }
 
+    private fun isPointInAnyClaimingWidget(x: Float, y: Float): Boolean {
+        for (wv in widgetViews.values) {
+            if (wv.visibility != VISIBLE) continue
+            val r = rectInSelf(wv)
+            if (x in r.left..r.right && y in r.top..r.bottom) {
+                return wv.shouldClaimVerticalSwipe()
+            }
+        }
+        return false
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (isInWidgetPlacementMode()) {
+            return super.dispatchTouchEvent(ev)
+        }
         val externalActive = isExternalDragActive?.invoke() == true
         if (!editMode && !externalActive) {
             when (ev.actionMasked) {
@@ -745,16 +1302,10 @@ class HomeCockpitView @JvmOverloads constructor(
                     swipeDownTriggered = false
                     interceptDownX = ev.x
                     interceptDownY = ev.y
-                    val rawInWidget = widgetStackView.visibility == VISIBLE &&
-                        ev.x >= (contentCol.left + widgetStackView.left) &&
-                        ev.x <= (contentCol.left + widgetStackView.right) &&
-                        ev.y >= (contentCol.top + widgetStackView.top) &&
-                        ev.y <= (contentCol.top + widgetStackView.bottom)
-                    interceptDownInWidget = rawInWidget && widgetStackView.shouldClaimVerticalSwipe()
+                    interceptDownInWidget = isPointInAnyClaimingWidget(ev.x, ev.y)
                     interceptDownOnSwipeDownTile = findRenderedTileAt(ev.x, ev.y).let { idx ->
                         idx >= 0 && renderedTiles[idx].hasSwipeDownShortcut
                     }
-                    // Hold ViewPager2 momentarily until directional intent is resolved.
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
 
@@ -767,7 +1318,7 @@ class HomeCockpitView @JvmOverloads constructor(
                                 abs(dx) >= abs(dy) * 1.1f -> {
                                     touchMode = TouchMode.HORIZONTAL_PAGER
                                     cancelGestureDetector(ev)
-                                    widgetStackView.cancelAllPendingTouch()
+                                    widgetViews.values.forEach { it.cancelAllPendingTouch() }
                                     for (i in renderedTiles.indices) {
                                         renderedTiles[i].cancelPendingLongPress()
                                     }
@@ -778,7 +1329,7 @@ class HomeCockpitView @JvmOverloads constructor(
                                     touchMode = TouchMode.SWIPE_DOWN
                                     swipeDownTriggered = false
                                     cancelGestureDetector(ev)
-                                    widgetStackView.cancelAllPendingTouch()
+                                    widgetViews.values.forEach { it.cancelAllPendingTouch() }
                                     for (i in renderedTiles.indices) {
                                         renderedTiles[i].cancelPendingLongPress()
                                     }
@@ -787,7 +1338,7 @@ class HomeCockpitView @JvmOverloads constructor(
                                 !interceptDownInWidget && dy < 0f && abs(dy) > abs(dx) * 1.15f -> {
                                     touchMode = TouchMode.SWIPE_UP
                                     cancelGestureDetector(ev)
-                                    widgetStackView.cancelAllPendingTouch()
+                                    widgetViews.values.forEach { it.cancelAllPendingTouch() }
                                 }
 
                                 interceptDownInWidget && abs(dy) > touchSlop * 0.7f -> {
@@ -801,7 +1352,8 @@ class HomeCockpitView @JvmOverloads constructor(
             }
         }
         val handled = super.dispatchTouchEvent(ev)
-        if (!editMode && isExternalDragActive?.invoke() != true &&
+        if (isExternalDragActive?.invoke() != true && !isInWidgetPlacementMode() &&
+            dragSourceWidget == null && dragSourceRenderedIdx < 0 &&
             (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL)
         ) {
             touchMode = TouchMode.IDLE
@@ -814,6 +1366,9 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (isInWidgetPlacementMode()) {
+            return false
+        }
         if (editMode) {
             return handleEditModeIntercept(ev)
         }
@@ -878,6 +1433,7 @@ class HomeCockpitView @JvmOverloads constructor(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 dragSourceRenderedIdx = -1
+                dragSourceWidget = null
                 val hitIdx = findRenderedTileAt(ev.x, ev.y)
                 if (hitIdx >= 0) {
                     val child = renderedTiles.getOrNull(hitIdx) ?: return false
@@ -891,6 +1447,15 @@ class HomeCockpitView @JvmOverloads constructor(
                     dragTouchOffsetX = ev.x - rect.left
                     dragTouchOffsetY = ev.y - rect.top
                     parent?.requestDisallowInterceptTouchEvent(true)
+                } else {
+                    val hitWidget = findWidgetAt(ev.x, ev.y)
+                    if (hitWidget != null) {
+                        dragSourceWidget = hitWidget
+                        dragDownX = ev.x
+                        dragDownY = ev.y
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        return true
+                    }
                 }
                 return false
             }
@@ -950,7 +1515,50 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (isInWidgetPlacementMode()) {
+            if (placementDraggingBox) {
+                handlePlacementBoxTouch(event)
+            }
+            return true
+        }
         if (isExternalDragActive?.invoke() == true) {
+            return true
+        }
+        val activeWidget = dragSourceWidget
+        if (editMode && activeWidget != null) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - dragDownX
+                    val dy = event.y - dragDownY
+                    if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
+                        dragSourceWidget = null
+                        beginWidgetPlacement(
+                            initialWidget = activeWidget,
+                            isNew = false,
+                            returnToEditMode = true,
+                            startDragRawX = event.rawX,
+                            startDragRawY = event.rawY
+                        )
+                        handlePlacementBoxTouch(event)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    dragSourceWidget = null
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    beginWidgetPlacement(
+                        initialWidget = activeWidget,
+                        isNew = false,
+                        returnToEditMode = true
+                    )
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    dragSourceWidget = null
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
+            }
             return true
         }
         if (touchMode == TouchMode.SWIPE_DOWN) {
@@ -991,9 +1599,13 @@ class HomeCockpitView @JvmOverloads constructor(
 
     private fun buildAllCellRects(): List<DragSlotRect> {
         val fallbackGridW = (width - dp(32)).coerceAtLeast(dp(220)).toFloat()
-        return cellLookup.map { coord ->
-            coord.grid.cellRectInAncestor(coord.row, coord.col, this, fallbackGridW)
+        val out = ArrayList<DragSlotRect>(currentCapacity)
+        for (slot in 0 until currentCapacity) {
+            val row = slot / currentCols
+            val col = slot % currentCols
+            out += unifiedGrid.cellRectInAncestor(row, col, this, fallbackGridW)
         }
+        return out
     }
 
     fun getCellWindowTopLeft(slotIndex: Int): Pair<Float, Float>? {
@@ -1028,7 +1640,7 @@ class HomeCockpitView @JvmOverloads constructor(
             return
         }
 
-        val nearestCell = HomeDragMath.findNearestSlot(localX, localY, cells, dp(72).toFloat())
+        val nearestCell = HomeDragMath.findNearestSlot(localX, localY, cells, dp(72).toFloat(), currentBlockedSlots)
         if (nearestCell < 0) {
             mainHandler.removeCallbacks(extDisplaceDwellRunnable)
             pendingDisplaceSlot = -1
@@ -1037,8 +1649,9 @@ class HomeCockpitView @JvmOverloads constructor(
             extHoveredCell = -1
             resetTilePreviewPositions()
             extDropTarget = if (!isSamePage) {
-                val firstFree = (0 until currentCapacity).firstOrNull { !slotToRenderedIndex.containsKey(it) }
-                    ?: (currentCapacity - 1).coerceAtLeast(0)
+                val firstFree = (0 until currentCapacity).firstOrNull {
+                    it !in currentBlockedSlots && !slotToRenderedIndex.containsKey(it)
+                } ?: (0 until currentCapacity).lastOrNull { it !in currentBlockedSlots } ?: 0
                 ExternalDropTarget(slotIndex = firstFree, isMerge = false, targetItemId = null)
             } else {
                 null
@@ -1127,7 +1740,7 @@ class HomeCockpitView @JvmOverloads constructor(
                 } else if (extMergeCandidateCell != nearestCell) {
                     mainHandler.removeCallbacks(extMergeArmRunnable)
                     extMergeCandidateCell = nearestCell
-                    mainHandler.postDelayed(extMergeArmRunnable, 160L)
+                    mainHandler.postDelayed(extMergeArmRunnable, 80L)
                 }
             }
 
@@ -1153,7 +1766,7 @@ class HomeCockpitView @JvmOverloads constructor(
                     mainHandler.removeCallbacks(extDisplaceDwellRunnable)
                     pendingDisplaceSlot = nearestCell
                     pendingDisplaceIsSamePage = isSamePage
-                    mainHandler.postDelayed(extDisplaceDwellRunnable, 110L)
+                    mainHandler.postDelayed(extDisplaceDwellRunnable, 220L)
                 }
             }
         }
@@ -1172,7 +1785,8 @@ class HomeCockpitView @JvmOverloads constructor(
             occupiedSlots = occupiedIdBySlot,
             movingItemId = if (pendingDisplaceIsSamePage) extMergeSourceId else null,
             targetSlot = targetSlot,
-            capacity = currentCapacity
+            capacity = currentCapacity,
+            blockedSlots = currentBlockedSlots
         )
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         animateTilesToTargetCells(shiftedTargets, extMergeSourceId, cells)
@@ -1193,9 +1807,28 @@ class HomeCockpitView @JvmOverloads constructor(
             lp.height = h
             dropHighlightView.layoutParams = lp
         }
-        dropHighlightView.translationX = cellRect.left + inset
-        dropHighlightView.translationY = cellRect.top + inset
-        dropHighlightView.visibility = VISIBLE
+        val targetX = cellRect.left + inset
+        val targetY = cellRect.top + inset
+        if (dropHighlightView.visibility != VISIBLE) {
+            dropHighlightView.translationX = targetX
+            dropHighlightView.translationY = targetY
+            dropHighlightView.visibility = VISIBLE
+        } else {
+            SpringPhysics.animate(
+                dropHighlightView,
+                DynamicAnimation.TRANSLATION_X,
+                targetX,
+                dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                stiffness = 750f
+            )
+            SpringPhysics.animate(
+                dropHighlightView,
+                DynamicAnimation.TRANSLATION_Y,
+                targetY,
+                dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                stiffness = 750f
+            )
+        }
     }
 
     fun consumeExternalDropTarget(): ExternalDropTarget? {
@@ -1222,8 +1855,10 @@ class HomeCockpitView @JvmOverloads constructor(
             child.translationY = 0f
             child.scaleX = 1f
             child.scaleY = 1f
-            if (renderedItems.getOrNull(i)?.id != externalHiddenItemId) {
-                child.alpha = 1f
+            val item = renderedItems.getOrNull(i)
+            if (item != null && item.id != externalHiddenItemId) {
+                val appEntry = (item as? WorkspaceItem.App)?.let { lastRenderedCatalog?.find(it.key) }
+                child.alpha = expectedTileAlpha(item, appEntry)
             }
         }
         extHoveredCell = -1
@@ -1350,6 +1985,17 @@ class HomeCockpitView @JvmOverloads constructor(
         return -1
     }
 
+    private fun findWidgetAt(x: Float, y: Float): HomeWidgetItem? {
+        val widgets = lastRenderedPage?.effectiveWidgets(currentCols, currentRows).orEmpty()
+        for (w in widgets) {
+            val wv = widgetViews[w.id] ?: continue
+            if (wv.visibility != VISIBLE) continue
+            val r = rectInSelf(wv)
+            if (x in r.left..r.right && y in r.top..r.bottom) return w
+        }
+        return null
+    }
+
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacks(extMergeArmRunnable)
         mainHandler.removeCallbacks(extDisplaceDwellRunnable)
@@ -1359,6 +2005,6 @@ class HomeCockpitView @JvmOverloads constructor(
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
     private companion object {
-        const val DEFAULT_EDIT_HINT = "Drag to adjust"
+        const val DEFAULT_EDIT_HINT = "Rearrange"
     }
 }

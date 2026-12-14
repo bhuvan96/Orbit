@@ -33,6 +33,17 @@ sealed interface ResolvedDockSlot {
 }
 
 object DockResolver {
+    fun visiblePinnedCapacity(showRecentDockApp: Boolean, maxSlots: Int = 4): Int {
+        val slotCap = maxSlots.coerceIn(2, 5)
+        return if (showRecentDockApp) (slotCap - 1).coerceAtLeast(1) else slotCap
+    }
+
+    fun visiblePinnedItems(
+        dockItems: List<WorkspaceItem>,
+        showRecentDockApp: Boolean,
+        maxSlots: Int = 4
+    ): List<WorkspaceItem> = dockItems.take(visiblePinnedCapacity(showRecentDockApp, maxSlots))
+
     fun resolve(
         dockItems: List<WorkspaceItem>,
         catalogApps: List<AppEntry>,
@@ -256,6 +267,7 @@ class DockView @JvmOverloads constructor(
     }
 
     fun isWindowPointInDock(windowX: Float, windowY: Float): Boolean {
+        if (visibility != VISIBLE || !isShown) return false
         if (dockRow.visibility != VISIBLE || dockRow.width <= 0 || dockRow.height <= 0) return false
         dockRow.getLocationInWindow(winLoc)
         val pad = dp(18).toFloat()

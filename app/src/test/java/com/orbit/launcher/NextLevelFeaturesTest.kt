@@ -7,11 +7,13 @@ import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.HomePage
+import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitBackupManager
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.PopupWidgetBinding
 import com.orbit.launcher.core.QuickNote
+import com.orbit.launcher.core.WidgetPlacement
 import com.orbit.launcher.core.WidgetStackConfig
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.search.ClipKind
@@ -172,6 +174,32 @@ class NextLevelFeaturesTest {
             mapOf("com.instagram.android" to 9, "com.google.android.gm" to 2),
             FocusModeFilter.filterBadges(badges, FocusMode.EVENING, work, mindful)
         )
+
+        assertTrue(FocusModeFilter.shouldDimApp("com.instagram.android", false, FocusMode.WORK, mindful))
+        assertFalse(FocusModeFilter.shouldDimApp("com.slack.work", true, FocusMode.WORK, mindful))
+        assertTrue(FocusModeFilter.shouldDimApp("com.slack.work", true, FocusMode.EVENING, mindful))
+        assertFalse(FocusModeFilter.shouldDimApp("com.slack.work", true, FocusMode.PERSONAL, mindful))
+        assertTrue(FocusModeFilter.description(FocusMode.WORK).isNotBlank())
+    }
+
+    @Test
+    fun visiblePinnedItemsExcludesHiddenOverflowTailWhenRecentSlotEnabled() {
+        val k1 = AppKey("pkg.1", "Main", 0L)
+        val k2 = AppKey("pkg.2", "Main", 0L)
+        val k3 = AppKey("pkg.3", "Main", 0L)
+        val k4 = AppKey("pkg.camera", "Main", 0L)
+        val dock = listOf(
+            WorkspaceItem.App("d1", k1),
+            WorkspaceItem.App("d2", k2),
+            WorkspaceItem.App("d3", k3),
+            WorkspaceItem.App("d4", k4)
+        )
+
+        val visibleWithRecent = DockResolver.visiblePinnedItems(dock, showRecentDockApp = true, maxSlots = 4)
+        assertEquals(listOf("d1", "d2", "d3"), visibleWithRecent.map { it.id })
+
+        val visibleWithoutRecent = DockResolver.visiblePinnedItems(dock, showRecentDockApp = false, maxSlots = 4)
+        assertEquals(listOf("d1", "d2", "d3", "d4"), visibleWithoutRecent.map { it.id })
     }
 
     @Test
@@ -226,5 +254,147 @@ class NextLevelFeaturesTest {
         assertTrue(page0Items.any { it.id == "home_b" && it.slot == 3 })
         assertFalse(page0Items.any { it is WorkspaceItem.Folder })
         assertTrue(page0Items.any { it is WorkspaceItem.App && it.key == c })
+    }
+
+    @Test
+    fun unifiedGridMigrationFixedRowsPlacementAndRemovalWork() {
+        val k0 = AppKey("pkg.zero", "Main", 0L)
+        val k1 = AppKey("pkg.one", "Main", 0L)
+        val k4 = AppKey("pkg.four", "Main", 0L)
+        val k9 = AppKey("pkg.nine", "Main", 0L)
+
+        // 1. Legacy widgetStack migrates cleanly into effectiveWidgets
+        val legacyPage = HomePage(
+            id = "page_legacy",
+            items = listOf(WorkspaceItem.App("app0", k0, slot = 0)),
+            widgetStack = WidgetStackConfig(
+                widgetIds = listOf(101, 102),
+                activeIndex = 1,
+                heightDp = 188,
+                placement = WidgetPlacement.BOTTOM
+            )
+        )
+        val migrated = legacyPage.effectiveWidgets(cols = 4, rows = 4)
+        assertEquals(1, migrated.size)
+        val m = migrated.first()
+        assertEquals(listOf(101, 102), m.widgetIds)
+        assertEquals(1, m.activeIndex)
+        assertEquals(4, m.colSpan)
+        assertEquals(2, m.rowSpan)
+        assertEquals(2, m.row)
+
+        // 2. gridRows stays fixed even when widgets are present
+        val withWidgetPage = HomePage(
+            id = "page_0",
+            items = listOf(
+                WorkspaceItem.App("a0", k0, slot = 0),
+                WorkspaceItem.App("a1", k1, slot = 1),
+                WorkspaceItem.App("a4", k4, slot = 4),
+                WorkspaceItem.App("a9", k9, slot = 9)
+            ),
+            widgets = listOf(HomeWidgetItem(id = "w_existing", widgetIds = listOf(200), col = 0, row = 2, colSpan = 2, rowSpan = 2))
+        )
+        assertEquals(4, withWidgetPage.gridRows(isPrimaryPage = true, gridRows = 4))
+        assertEquals(6, withWidgetPage.gridRows(isPrimaryPage = false, gridRows = 4))
+
+        // 3. findBestWidgetPlacement chooses open empty space (cols 2..3, rows 0..1 are empty, or cols 2..3 rows 2..3)
+        // Row 0 has a0(0), a1(1); Row 1 has a4(4); Row 2 has w_existing(8,9), a9? wait slot 9 is row 2 col 1 (also blocked by widget!)
+        val emptyPage = HomePage(
+            id = "page_open",
+            items = listOf(
+                WorkspaceItem.App("a0", k0, slot = 0),
+                WorkspaceItem.App("a1", k1, slot = 1),
+                WorkspaceItem.App("a4", k4, slot = 4),
+                WorkspaceItem.App("a5", k9, slot = 5)
+            )
+        )
+        val (bestCol, bestRow) = emptyPage.findBestWidgetPlacement(colSpan = 2, rowSpan = 2, cols = 4, rows = 4)
+        val candidateSlots = HomeWidgetItem("cand", listOf(1), col = bestCol, row = bestRow, colSpan = 2, rowSpan = 2).occupiedSlots(4, 4)
+        assertTrue(candidateSlots.none { it in setOf(0, 1, 4, 5) })
+
+        // 4. placeOrUpdateWidget locks non-colliding apps in exact slots and only relocates colliding apps
+        val basePage = HomePage(
+            id = "page_place",
+            items = listOf(
+                WorkspaceItem.App("a0", k0, slot = 0),
+                WorkspaceItem.App("a1", k1, slot = 1),
+                WorkspaceItem.App("a4", k4, slot = 4),
+                WorkspaceItem.App("a9", k9, slot = 9)
+            )
+        )
+        // Place a 2x2 widget at col=0, row=0 -> collides with a0(0), a1(1), a4(4), does NOT collide with a9(9)
+        val placedPage = basePage.placeOrUpdateWidget(
+            widget = HomeWidgetItem(id = "w_clock", widgetIds = listOf(301, 302), col = 0, row = 0, colSpan = 2, rowSpan = 2),
+            cols = 4,
+            rows = 4
+        )
+        val resolvedSlots = placedPage.resolveSlots(capacity = 16, blockedSlots = placedPage.allBlockedWidgetSlots(4, 4))
+        assertEquals("a9", resolvedSlots[9]?.id)
+        val blocked = placedPage.allBlockedWidgetSlots(4, 4)
+        assertEquals(setOf(0, 1, 4, 5), blocked)
+        assertTrue(resolvedSlots.keys.none { it in blocked })
+
+        // 5. removeWidgetFromItem returns removed ID and clears cleanly when last widget is removed
+        val (afterFirstRemoval, removedId1) = placedPage.removeWidgetFromItem("w_clock", removeIndex = 0, cols = 4, rows = 4)
+        assertEquals(301, removedId1)
+        assertEquals(1, afterFirstRemoval.effectiveWidgets(4, 4).size)
+        assertEquals(listOf(302), afterFirstRemoval.effectiveWidgets(4, 4).first().widgetIds)
+
+        val (afterLastRemoval, removedId2) = afterFirstRemoval.removeWidgetFromItem("w_clock", removeIndex = 0, cols = 4, rows = 4)
+        assertEquals(302, removedId2)
+        assertTrue(afterLastRemoval.effectiveWidgets(4, 4).isEmpty())
+    }
+
+    @Test
+    fun ungroupFolderPlacesBothAppsAdjacentlyWithoutVanishing() {
+        val keys = (0..7).map { AppKey("pkg.app$it", "Main", 0L) }
+        // 4x4 primary grid with a 4x2 top widget -> slots 8..15 are the 8 unblocked app slots.
+        // Page has 7 items total (a0..a4 in slots 8..12, Folder(a5, a6) at slot 13), leaving slots 14 and 15 free.
+        val page = HomePage(
+            id = "page_0",
+            items = listOf(
+                WorkspaceItem.App("i0", keys[0], slot = 8),
+                WorkspaceItem.App("i1", keys[1], slot = 9),
+                WorkspaceItem.App("i2", keys[2], slot = 10),
+                WorkspaceItem.App("i3", keys[3], slot = 11),
+                WorkspaceItem.App("i4", keys[4], slot = 12),
+                WorkspaceItem.Folder("f1", "Tools", listOf(keys[5], keys[6]), slot = 13)
+            ),
+            widgets = listOf(HomeWidgetItem("w1", listOf(99), col = 0, row = 0, colSpan = 4, rowSpan = 2))
+        )
+        val blocked = page.allBlockedWidgetSlots(4, 4)
+        val ungrouped = page.ungroupFolder("f1", capacity = 16, blockedSlots = blocked)
+        val resolved = ungrouped.resolveSlots(capacity = 16, blockedSlots = blocked)
+
+        // Both apps must exist in unblocked adjacent slots (13 and 14), neither vanishing or hitting slots 0..7
+        val app5Slot = resolved.entries.firstOrNull { (it.value as? WorkspaceItem.App)?.key == keys[5] }?.key
+        val app6Slot = resolved.entries.firstOrNull { (it.value as? WorkspaceItem.App)?.key == keys[6] }?.key
+        assertEquals(13, app5Slot)
+        assertEquals(14, app6Slot)
+        assertEquals(7, resolved.size)
+
+        // When a screen is 100% full (8 items on 8 usable slots after another app filled slot 14/15),
+        // ungrouping preserves both apps and rebalanceOverflow cleanly carries the overflowing item to screen 2.
+        val fullWithFolder = ungrouped.placeItemAtSlot("i0", 8, 16, blocked)
+            .let {
+                it.copy(
+                    items = it.items.filterNot { item -> (item as? WorkspaceItem.App)?.key in listOf(keys[5], keys[6]) } +
+                        listOf(
+                            WorkspaceItem.Folder("f2", "Full", listOf(keys[5], keys[6]), slot = 13),
+                            WorkspaceItem.App("i7", keys[7], slot = 14),
+                            WorkspaceItem.App("i_extra", AppKey("pkg.extra", "Main", 0L), slot = 15)
+                        )
+                )
+            }
+        val ungroupedFull = fullWithFolder.ungroupFolder("f2", capacity = 16, blockedSlots = blocked)
+        val rebalanced = OrbitLayout(pages = listOf(ungroupedFull))
+            .rebalanceOverflow(gridColumns = 4, gridRows = 4) { "page_1" }
+        val allKeysAfter = rebalanced.effectivePages()
+            .flatMap { p -> p.items }
+            .filterIsInstance<WorkspaceItem.App>()
+            .map { it.key }
+        assertTrue(keys[5] in allKeysAfter)
+        assertTrue(keys[6] in allKeysAfter)
+        assertEquals(9, allKeysAfter.size)
     }
 }
