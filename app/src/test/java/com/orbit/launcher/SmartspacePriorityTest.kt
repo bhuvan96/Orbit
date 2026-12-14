@@ -1,0 +1,615 @@
+package com.orbit.launcher
+
+import android.app.Notification
+import android.bluetooth.BluetoothClass
+import android.media.AudioDeviceInfo
+import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.smartspace.ActiveNotificationItem
+import com.orbit.launcher.smartspace.AudioDeviceNameFormatter
+import com.orbit.launcher.smartspace.AudioOutputClassifier
+import com.orbit.launcher.smartspace.AudioOutputDevice
+import com.orbit.launcher.smartspace.AudioRouteKind
+import com.orbit.launcher.smartspace.BluetoothDeviceBattery
+import com.orbit.launcher.smartspace.CalendarEventItem
+import com.orbit.launcher.smartspace.LiveActivityItem
+import com.orbit.launcher.smartspace.MediaInfo
+import com.orbit.launcher.smartspace.MediaOptimisticToggle
+import com.orbit.launcher.smartspace.MeetingLink
+import com.orbit.launcher.smartspace.NotificationPriority
+import com.orbit.launcher.smartspace.NotificationSnapshot
+import com.orbit.launcher.smartspace.NowPlayingSong
+import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.smartspace.OtpAlert
+import com.orbit.launcher.smartspace.SmartspaceCard
+import com.orbit.launcher.smartspace.SmartspacePrioritizer
+import com.orbit.launcher.smartspace.SmartspaceSelection
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SmartspacePriorityTest {
+
+    @Test
+    fun ordersCardsByPriorityAndExpiresOtp() {
+        val now = 1_700_000_000_000L
+        val prefs = OrbitPrefs()
+
+        val notifs = NotificationSnapshot(
+            notifications = listOf(
+                ActiveNotificationItem("k1", "com.chat", "Chat", "Alex", "On my way", now - 5000, null)
+            ),
+            otpAlert = OtpAlert("123456", "Auth", now - 30_000L)
+        )
+        val events = listOf(
+            CalendarEventItem(1L, "Sync", now + 5 * 60_000L, now + 35 * 60_000L, null, MeetingLink("https://meet.google.com/a-b-c", "Meet")),
+            CalendarEventItem(2L, "Later", now + 2 * 3600_000L, now + 3 * 3600_000L, "Room B", null)
+        )
+        val media = MediaInfo("com.music", "Track 1", "Artist", true, null)
+        val bt = listOf(BluetoothDeviceBattery("Pixel Buds Pro", "00:11", 85))
+
+        val cards = SmartspacePrioritizer.buildCards(now, prefs, notifs, events, media, bt)
+        assertTrue(cards[0] is SmartspaceCard.OtpCard)
+        assertTrue(cards[1] is SmartspaceCard.MeetingNowCard)
+        assertTrue(cards[2] is SmartspaceCard.MediaCard)
+        assertTrue(cards[3] is SmartspaceCard.LiveNotificationCard)
+        assertTrue(cards[4] is SmartspaceCard.UpcomingEventCard)
+        assertTrue(cards[5] is SmartspaceCard.BtBatteryCard)
+        assertTrue(cards[6] is SmartspaceCard.AmbientDateCard)
+
+        val expiredOtpNotifs = notifs.copy(
+            otpAlert = OtpAlert("123456", "Auth", now - OrbitNotificationListener.OTP_TTL_MS - 1L)
+        )
+        val afterExpiry = SmartspacePrioritizer.buildCards(now, prefs, expiredOtpNotifs, events, media, bt)
+        assertTrue(afterExpiry.none { it is SmartspaceCard.OtpCard })
+        assertEquals(6, afterExpiry.size)
+    }
+
+    @Test
+    fun respectsPrefsTogglesMeetingBoundariesAndAmbientSongTtl() {
+        val now = 1_700_000_000_000L
+        val disabledPrefs = OrbitPrefs(
+            smartspaceShowCalendar = false,
+            smartspaceShowMedia = false,
+            smartspaceShowNotifications = false,
+            smartspaceShowBluetooth = false
+        )
+        val notifs = NotificationSnapshot(
+            notifications = listOf(
+                ActiveNotificationItem("k1", "com.chat", "Chat", "Alex", "Hi", now, null)
+            ),
+            otpAlert = OtpAlert("9999", "Bank", now),
+            nowPlaying = NowPlayingSong("Midnight City", "M83", now - 60_000L)
+        )
+        val events = listOf(
+            CalendarEventItem(1L, "Far Future", now + 45 * 60_000L, now + 75 * 60_000L, null, null)
+        )
+        val media = MediaInfo("com.music", "Track", "Artist", true, null)
+        val bt = listOf(BluetoothDeviceBattery("Watch", "00:11", 90))
+
+        val suppressed = SmartspacePrioritizer.buildCards(now, disabledPrefs, notifs, events, media, bt)
+        assertEquals(1, suppressed.size)
+        val ambient = suppressed.first() as SmartspaceCard.AmbientDateCard
+        assertEquals("Midnight City • M83", ambient.ambientSong)
+
+        // 45 minutes out is UpcomingEventCard, not MeetingNowCard
+        val upcomingOnly = SmartspacePrioritizer.buildCards(
+            now,
+            OrbitPrefs(),
+            NotificationSnapshot(nowPlaying = NowPlayingSong("Old Song", "Old", now - SmartspacePrioritizer.AMBIENT_SONG_TTL_MS - 1L)),
+            events,
+            null,
+            emptyList()
+        )
+        assertTrue(upcomingOnly.any { it is SmartspaceCard.UpcomingEventCard })
+        assertTrue(upcomingOnly.none { it is SmartspaceCard.MeetingNowCard })
+        val staleAmbient = upcomingOnly.filterIsInstance<SmartspaceCard.AmbientDateCard>().first()
+        assertNull(staleAmbient.ambientSong)
+    }
+
+    @Test
+    fun selectionDefaultsToHighestPriorityAndPrioritizerPrefersImportantNotifications() {
+        val ambient = SmartspaceCard.AmbientDateCard("Wed, Dec 9")
+        val notif = SmartspaceCard.LiveNotificationCard("k1", "com.chat", "Chat", "Alex", "On my way")
+        val bt = SmartspaceCard.BtBatteryCard("Pixel Buds", 85)
+        val otp = SmartspaceCard.OtpCard("482910", "Messages")
+
+        // Initial load starts on AmbientDateCard -> when higher priority cards load, defaults to index 0 (1/3)
+        assertEquals(
+            0,
+            SmartspaceSelection.resolveIndex(
+                previousCard = ambient,
+                newCards = listOf(notif, bt, ambient),
+                userManuallySelected = false
+            )
+        )
+
+        // Manual user selection stays pinned on BtBatteryCard across routine updates
+        assertEquals(
+            1,
+            SmartspaceSelection.resolveIndex(
+                previousCard = bt,
+                newCards = listOf(notif, bt, ambient),
+                userManuallySelected = true
+            )
+        )
+
+        // Urgent rank <= 1 (OTP or imminent meeting) jumps straight to index 0
+        assertEquals(
+            0,
+            SmartspaceSelection.resolveIndex(
+                previousCard = bt,
+                newCards = listOf(otp, notif, bt, ambient),
+                userManuallySelected = true
+            )
+        )
+
+        // SmartspacePrioritizer prefers COMMUNICATION over newer PROMO notifications
+        val now = 1_700_000_000_000L
+        val notifs = NotificationSnapshot(
+            notifications = listOf(
+                ActiveNotificationItem("p1", "com.costco", "Costco", "Deals", "Save", now, null, priority = NotificationPriority.PROMO),
+                ActiveNotificationItem("c1", "com.slack", "Slack", "Maya", "Deploy done", now - 5_000L, null, priority = NotificationPriority.COMMUNICATION)
+            )
+        )
+        val cards = SmartspacePrioritizer.buildCards(now, OrbitPrefs(), notifs, emptyList(), null, emptyList())
+        val picked = cards.filterIsInstance<SmartspaceCard.LiveNotificationCard>().single()
+        assertEquals("c1", picked.key)
+    }
+
+    @Test
+    fun audioOutputClassifierRanksActiveConnectedAndPairedDevicesAndPopulatesMediaCard() {
+        assertEquals(
+            AudioRouteKind.WATCH,
+            AudioOutputClassifier.classifyKind("Pixel Watch 5 50EL", AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+        )
+        assertEquals(
+            AudioRouteKind.CAST,
+            AudioOutputClassifier.classifyKind("Bathroom speaker", 0, isCast = true)
+        )
+        assertEquals(
+            AudioRouteKind.BLUETOOTH_AUDIO,
+            AudioOutputClassifier.classifyKind("Google Home Mini", AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+        )
+
+        val watch = AudioOutputDevice("a1", "Pixel Watch 5 50EL", AudioRouteKind.WATCH, isActive = false, isConnected = true)
+        val speaker = AudioOutputDevice("b1", "Google Home Mini", AudioRouteKind.BLUETOOTH_AUDIO, isActive = false, isConnected = false)
+        val snap = AudioOutputClassifier.buildSnapshot(
+            selectedRouteName = "Google Home Mini",
+            selectedRouteIsCast = false,
+            connectedOutputs = listOf(watch),
+            bondedAudioDevices = listOf(speaker, watch.copy(isConnected = false))
+        )
+
+        assertEquals("Google Home Mini", snap.activeDeviceName)
+        assertEquals(AudioRouteKind.BLUETOOTH_AUDIO, snap.activeKind)
+        assertEquals(listOf("Google Home Mini", "Pixel Watch 5", "Phone"), snap.devices.map { it.name })
+        assertTrue(snap.devices[0].isActive)
+        assertTrue(snap.devices[1].isConnected)
+
+        val media = MediaInfo("com.music", "Daylight", "Artist", true, null)
+        val cards = SmartspacePrioritizer.buildCards(
+            nowMs = 1_700_000_000_000L,
+            prefs = OrbitPrefs(),
+            notifSnapshot = NotificationSnapshot(),
+            calendarEvents = emptyList(),
+            media = media,
+            btDevices = emptyList(),
+            audioOutput = snap
+        )
+        val mediaCard = cards.filterIsInstance<SmartspaceCard.MediaCard>().single()
+        assertEquals("Google Home Mini", mediaCard.outputDeviceName)
+    }
+
+    @Test
+    fun audioOutputClassifierDetectsWatchSpeakerCarAndSupportsMediaProfile() {
+        assertTrue(AudioOutputClassifier.isAudioOrWearable(0x1F00, emptyList(), "Pixel Watch 5 50EL"))
+        assertTrue(
+            AudioOutputClassifier.isAudioOrWearable(
+                BluetoothClass.Device.Major.AUDIO_VIDEO,
+                emptyList(),
+                "Bathroom speaker"
+            )
+        )
+        assertTrue(AudioOutputClassifier.isAudioOrWearable(0x1F00, emptyList(), "AirPods Pro"))
+        assertTrue(
+            AudioOutputClassifier.isAudioOrWearable(
+                BluetoothClass.Device.Major.AUDIO_VIDEO,
+                emptyList(),
+                "Bhuvan's Tucson"
+            )
+        )
+        assertFalse(AudioOutputClassifier.isAudioOrWearable(0x1F00, emptyList(), "SmartLock"))
+
+        // HFP-only Pixel Watch keeps supportsMediaAudio=false so Phone remains active media output
+        assertFalse(
+            AudioOutputClassifier.supportsMediaProfile(
+                majorDeviceClass = 0x1F00,
+                uuidStrings = listOf("0000111e-0000-1000-8000-00805f9b34fb"),
+                kind = AudioRouteKind.WATCH
+            )
+        )
+        assertTrue(
+            AudioOutputClassifier.supportsMediaProfile(
+                majorDeviceClass = 0x1F00,
+                uuidStrings = listOf("0000110b-0000-1000-8000-00805f9b34fb"),
+                kind = AudioRouteKind.WATCH
+            )
+        )
+        assertTrue(
+            AudioOutputClassifier.supportsMediaProfile(
+                majorDeviceClass = BluetoothClass.Device.Major.AUDIO_VIDEO,
+                uuidStrings = emptyList(),
+                kind = AudioRouteKind.BLUETOOTH_AUDIO
+            )
+        )
+
+        val watchConnected = AudioOutputDevice(
+            id = "bt_watch",
+            name = "Pixel Watch 5 50EL",
+            kind = AudioRouteKind.WATCH,
+            isActive = false,
+            isConnected = true,
+            address = "AA:BB:CC:DD:12:52",
+            supportsMediaAudio = false
+        )
+        val speakerPaired = AudioOutputDevice(
+            id = "bt_speaker",
+            name = "Bathroom speaker",
+            kind = AudioRouteKind.BLUETOOTH_AUDIO,
+            isActive = false,
+            isConnected = false,
+            address = "AA:BB:CC:DD:86:FD",
+            supportsMediaAudio = true
+        )
+        val airpodsPaired = AudioOutputDevice(
+            id = "bt_airpods",
+            name = "AirPods Pro",
+            kind = AudioRouteKind.BLUETOOTH_AUDIO,
+            isActive = false,
+            isConnected = false,
+            address = "AA:BB:CC:DD:16:B6",
+            supportsMediaAudio = true
+        )
+        val carPaired = AudioOutputDevice(
+            id = "bt_car",
+            name = "Bhuvan's Tucson",
+            kind = AudioRouteKind.BLUETOOTH_AUDIO,
+            isActive = false,
+            isConnected = false,
+            address = "AA:BB:CC:DD:EE:7A",
+            supportsMediaAudio = true
+        )
+
+        val snap = AudioOutputClassifier.buildSnapshot(
+            selectedRouteName = "Phone",
+            selectedRouteIsCast = false,
+            connectedOutputs = emptyList(),
+            bondedAudioDevices = listOf(watchConnected, speakerPaired, airpodsPaired, carPaired)
+        )
+
+        assertEquals("Phone", snap.activeDeviceName)
+        assertEquals(AudioRouteKind.PHONE, snap.activeKind)
+        assertEquals(
+            setOf("Phone", "Pixel Watch 5", "Bathroom speaker", "AirPods Pro", "Bhuvan's Tucson"),
+            snap.devices.map { it.name }.toSet()
+        )
+        val watchOut = snap.devices.first { it.name == "Pixel Watch 5" }
+        assertTrue(watchOut.isConnected)
+        assertFalse(watchOut.supportsMediaAudio)
+    }
+
+    @Test
+    fun smartspaceClearsAllNotificationsForPackageWithoutFallingBackToOlderAlert() {
+        val now = 1_700_000_000_000L
+        val ibkrNew = ActiveNotificationItem(
+            key = "ibkr_new",
+            packageName = "com.ibkr.mobile",
+            appLabel = "IBKR",
+            title = "Bought 10 QQQ",
+            text = "Filled",
+            postTimeMs = now,
+            contentIntent = null,
+            autoCancel = true,
+            isClearable = true
+        )
+        val ibkrOld = ActiveNotificationItem(
+            key = "ibkr_old",
+            packageName = "com.ibkr.mobile",
+            appLabel = "IBKR",
+            title = "Bought 5 VOO",
+            text = "Filled",
+            postTimeMs = now - 60_000L,
+            contentIntent = null,
+            autoCancel = true,
+            isClearable = true
+        )
+        val initial = NotificationSnapshot(
+            badgeCounts = mapOf("com.ibkr.mobile" to 2),
+            notifications = listOf(ibkrNew, ibkrOld)
+        )
+        val keysToDismiss = OrbitNotificationListener.collectDismissKeysForPackage(
+            current = initial,
+            packageName = "com.ibkr.mobile",
+            fallbackKey = "ibkr_new"
+        )
+        val afterDismiss = OrbitNotificationListener.removeAllFromSnapshot(initial, keysToDismiss)
+        val cards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = OrbitPrefs(),
+            notifSnapshot = afterDismiss,
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList()
+        )
+        assertTrue(cards.none { it is SmartspaceCard.LiveNotificationCard })
+        assertEquals(1, cards.size)
+        assertTrue(cards.single() is SmartspaceCard.AmbientDateCard)
+    }
+
+    @Test
+    fun audioOutputClassifierKeepsExplicitPhoneActiveWhenSpeakersConnectedAndMatchesRouteId() {
+        val phoneConnected = AudioOutputDevice(
+            id = "phone",
+            name = "Phone",
+            kind = AudioRouteKind.PHONE,
+            isActive = true,
+            isConnected = true,
+            routeId = "ROUTE_ID_BUILTIN_SPEAKER;address="
+        )
+        val airpodsConnected = AudioOutputDevice(
+            id = "mr2_30:D8:75:1E:16:B6",
+            name = "AirPods Pro",
+            kind = AudioRouteKind.BLUETOOTH_AUDIO,
+            isActive = false,
+            isConnected = true,
+            supportsMediaAudio = true,
+            routeId = "android/com.android.server.media.router.SystemMediaRoute2Provider:30:D8:75:1E:16:B6"
+        )
+        val speakerConnected = AudioOutputDevice(
+            id = "mr2_B4:23:A2:C2:86:FD",
+            name = "Bathroom speaker",
+            kind = AudioRouteKind.BLUETOOTH_AUDIO,
+            isActive = false,
+            isConnected = true,
+            supportsMediaAudio = true,
+            routeId = "android/com.android.server.media.router.SystemMediaRoute2Provider:B4:23:A2:C2:86:FD"
+        )
+        val bondedSpeaker = speakerConnected.copy(
+            id = "bt_B4:23:A2:C2:86:FD",
+            address = "B4:23:A2:C2:86:FD",
+            isConnected = false,
+            routeId = null
+        )
+
+        // 1) Explicit "Phone" selection stays active even when AirPods Pro & Bathroom speaker are connected
+        val phoneSnap = AudioOutputClassifier.buildSnapshot(
+            selectedRouteName = "Phone",
+            selectedRouteIsCast = false,
+            connectedOutputs = listOf(phoneConnected, airpodsConnected, speakerConnected),
+            bondedAudioDevices = listOf(bondedSpeaker)
+        )
+        assertEquals("Phone", phoneSnap.activeDeviceName)
+        assertEquals(AudioRouteKind.PHONE, phoneSnap.activeKind)
+        val mergedSpeaker = phoneSnap.devices.first { it.name == "Bathroom speaker" }
+        assertFalse(mergedSpeaker.isActive)
+        assertTrue(mergedSpeaker.isConnected)
+        assertEquals(
+            "android/com.android.server.media.router.SystemMediaRoute2Provider:B4:23:A2:C2:86:FD",
+            mergedSpeaker.routeId
+        )
+
+        // 2) Selecting Bathroom speaker makes it active while Phone and AirPods Pro remain connected non-active
+        val speakerSnap = AudioOutputClassifier.buildSnapshot(
+            selectedRouteName = "Bathroom speaker",
+            selectedRouteIsCast = false,
+            connectedOutputs = listOf(phoneConnected.copy(isActive = false), airpodsConnected, speakerConnected),
+            bondedAudioDevices = listOf(bondedSpeaker)
+        )
+        assertEquals("Bathroom speaker", speakerSnap.activeDeviceName)
+        assertEquals(AudioRouteKind.BLUETOOTH_AUDIO, speakerSnap.activeKind)
+        assertTrue(speakerSnap.devices.first { it.name == "Bathroom speaker" }.isActive)
+        assertFalse(speakerSnap.devices.first { it.name == "Phone" }.isActive)
+        assertTrue(speakerSnap.devices.first { it.name == "Phone" }.isConnected)
+        assertFalse(speakerSnap.devices.first { it.name == "AirPods Pro" }.isActive)
+        assertTrue(speakerSnap.devices.first { it.name == "AirPods Pro" }.isConnected)
+
+        // 3) Route matching resolves builtin phone, exact routeId, address substring, and name fallback
+        val candidates = listOf(
+            AudioOutputClassifier.RouteCandidate(
+                id = "android/com.android.server.media.router.SystemMediaRoute2Provider:ROUTE_ID_BUILTIN_SPEAKER;address=",
+                name = "Phone",
+                isBuiltinSpeaker = true
+            ),
+            AudioOutputClassifier.RouteCandidate(
+                id = "android/com.android.server.media.router.SystemMediaRoute2Provider:30:D8:75:1E:16:B6",
+                name = "AirPods Pro",
+                isBuiltinSpeaker = false
+            ),
+            AudioOutputClassifier.RouteCandidate(
+                id = "android/com.android.server.media.router.SystemMediaRoute2Provider:B4:23:A2:C2:86:FD",
+                name = "Bathroom speaker",
+                isBuiltinSpeaker = false
+            )
+        )
+        assertEquals(
+            candidates[0].id,
+            AudioOutputClassifier.matchRouteId(phoneConnected.copy(routeId = null), candidates)
+        )
+        assertEquals(
+            candidates[1].id,
+            AudioOutputClassifier.matchRouteId(airpodsConnected, candidates)
+        )
+        assertEquals(
+            candidates[2].id,
+            AudioOutputClassifier.matchRouteId(bondedSpeaker, candidates)
+        )
+        assertEquals(
+            candidates[2].id,
+            AudioOutputClassifier.matchRouteId(
+                AudioOutputDevice("name_only", "bathroom speaker", AudioRouteKind.BLUETOOTH_AUDIO, false, true),
+                candidates
+            )
+        )
+    }
+
+    @Test
+    fun mediaOptimisticToggleEliminatesPausePlayStaleEchoAndReconcilesAfterWindow() {
+        val now = 1_000_000L
+        val until = now + MediaOptimisticToggle.OPTIMISTIC_WINDOW_MS
+
+        // Stale "playing=true" arrives 120ms after user taps Pause (target=false): stays paused (false, clear=false)
+        assertEquals(
+            false to false,
+            MediaOptimisticToggle.resolveIsPlaying(
+                reportedPlaying = true,
+                optimisticTarget = false,
+                optimisticUntilMs = until,
+                nowMs = now + 120L
+            )
+        )
+
+        // Player catches up and reports "playing=false" at 300ms: clears optimistic state early
+        assertEquals(
+            false to true,
+            MediaOptimisticToggle.resolveIsPlaying(
+                reportedPlaying = false,
+                optimisticTarget = false,
+                optimisticUntilMs = until,
+                nowMs = now + 300L
+            )
+        )
+
+        // After optimistic window expires without catch-up, reconciles back to player's true state
+        assertEquals(
+            true to true,
+            MediaOptimisticToggle.resolveIsPlaying(
+                reportedPlaying = true,
+                optimisticTarget = false,
+                optimisticUntilMs = until,
+                nowMs = until
+            )
+        )
+
+        // No optimistic target simply passes through reported state
+        assertEquals(
+            true to true,
+            MediaOptimisticToggle.resolveIsPlaying(
+                reportedPlaying = true,
+                optimisticTarget = null,
+                optimisticUntilMs = 0L,
+                nowMs = now
+            )
+        )
+    }
+
+    @Test
+    fun audioDeviceNameFormatterStripsPairingCodeAndRouteMatcherPrefersSystemRoutes() {
+        assertEquals("Pixel Watch 5", AudioDeviceNameFormatter.clean("Pixel Watch 5 50EL"))
+        assertEquals("Pixel Watch 5", AudioDeviceNameFormatter.clean("Pixel Watch 5 (50EL)"))
+        assertEquals("Pixel Buds Pro", AudioDeviceNameFormatter.clean("Pixel Buds Pro 7K2M"))
+        assertEquals("AirPods Pro 2", AudioDeviceNameFormatter.clean("AirPods Pro 2"))
+        assertEquals("WH-1000XM5", AudioDeviceNameFormatter.clean("WH-1000XM5"))
+        assertEquals("Bathroom speaker", AudioDeviceNameFormatter.clean("Bathroom speaker"))
+
+        // System Bluetooth route wins over Cast provider route of the same name so hardware volume stays sync'd
+        val mixedCandidates = listOf(
+            AudioOutputClassifier.RouteCandidate(
+                id = "com.google.android.gms/.cast.CastMediaRoute2Provider:33fb",
+                name = "Bathroom speaker",
+                isBuiltinSpeaker = false,
+                isSystemRoute = false
+            ),
+            AudioOutputClassifier.RouteCandidate(
+                id = "android/com.android.server.media.router.SystemMediaRoute2Provider:B4:23:A2:C2:86:FD",
+                name = "Bathroom speaker",
+                isBuiltinSpeaker = false,
+                isSystemRoute = true
+            )
+        )
+        val speakerDev = AudioOutputDevice("b", "Bathroom speaker", AudioRouteKind.BLUETOOTH_AUDIO, false, true)
+        assertEquals(mixedCandidates[1].id, AudioOutputClassifier.matchRouteId(speakerDev, mixedCandidates))
+
+        // Cast-only route returns null when allowNonSystemFallback=false (falls back to OS Output Switcher)
+        assertNull(AudioOutputClassifier.matchRouteId(speakerDev, mixedCandidates.take(1)))
+    }
+
+    @Test
+    fun liveActivityDetectionCapturesCricketScoresAndPromotesIntoSmartspace() {
+        assertTrue(
+            OrbitNotificationListener.isLiveActivityNotification(
+                packageName = "com.google.android.googlequicksearchbox",
+                category = "",
+                channelId = "sports_live_scores",
+                template = "",
+                title = "IND vs AUS • Live",
+                text = "IND 245/3 (41.2 ov)",
+                flags = 0,
+                shortCriticalText = null
+            )
+        )
+        assertTrue(
+            OrbitNotificationListener.isLiveActivityNotification(
+                packageName = "com.cricbuzz.android",
+                category = "",
+                channelId = "match_updates",
+                template = "",
+                title = "IND 198/2 (32.4)",
+                text = "Kohli 78* • Need 84 off 104 balls",
+                flags = OrbitNotificationListener.FLAG_PROMOTED_ONGOING,
+                shortCriticalText = "IND 198/2"
+            )
+        )
+        assertFalse(
+            OrbitNotificationListener.isLiveActivityNotification(
+                packageName = "app.morphe.android.apps.youtube.music",
+                category = "",
+                channelId = "media",
+                template = "android.app.Notification\$MediaStyle",
+                title = "Song",
+                text = "Artist",
+                flags = 0,
+                shortCriticalText = null
+            )
+        )
+        assertFalse(
+            OrbitNotificationListener.isLiveActivityNotification(
+                packageName = "com.android.systemui",
+                category = Notification.CATEGORY_PROGRESS,
+                channelId = "battery",
+                template = "",
+                title = "Charging",
+                text = "80%",
+                flags = 0,
+                shortCriticalText = null
+            )
+        )
+
+        val now = 1_700_000_000_000L
+        val cards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = OrbitPrefs(),
+            notifSnapshot = NotificationSnapshot(
+                liveActivities = listOf(
+                    LiveActivityItem(
+                        key = "live_cricket",
+                        packageName = "com.google.android.googlequicksearchbox",
+                        appLabel = "Google",
+                        title = "IND 245/3 (41.2 ov)",
+                        text = "IND vs AUS",
+                        chipText = "IND 245/3",
+                        postTimeMs = now,
+                        contentIntent = null
+                    )
+                )
+            ),
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList()
+        )
+        val liveCard = cards.filterIsInstance<SmartspaceCard.LiveActivityCard>().single()
+        assertEquals(1, liveCard.priorityRank)
+        assertEquals("IND 245/3", liveCard.chipText)
+    }
+}

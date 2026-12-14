@@ -1,0 +1,555 @@
+package com.orbit.launcher.widgets
+
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.util.AttributeSet
+import android.util.SizeF
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import com.orbit.launcher.R
+import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SpringPhysics
+import com.orbit.launcher.core.WidgetStackConfig
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Smart Widget Stack container.
+ * Caches host views per widget ID for zero-lag card-deck vertical swiping with velocity flicks,
+ * plus an enlarged touch-friendly dot rail on the right edge.
+ */
+class WidgetStackView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : FrameLayout(context, attrs) {
+
+    private val widgetStage = FrameLayout(context)
+    private val dotRail = LinearLayout(context)
+    private val emptyTrigger = TextView(context)
+
+    private var widgetHost: OrbitWidgetHost? = null
+    private var appWidgetManager: AppWidgetManager? = null
+    private var config: WidgetStackConfig = WidgetStackConfig()
+    private var snappedHeightPx: Int = 0
+    private var palette: OrbitPalette = OrbitTheme.resolve(context)
+
+    private val hostViewCache = LinkedHashMap<Int, OrbitWidgetHostView>()
+    private var activeWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+    private var activeHostView: OrbitWidgetHostView? = null
+    private var peekWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+    private var peekHostView: OrbitWidgetHostView? = null
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var velocityTracker: VelocityTracker? = null
+    private var downX = 0f
+    private var downY = 0f
+    private var trackingSwipe = false
+
+    var onAddWidgetRequested: (() -> Unit)? = null
+    var onCycleWidget: ((Int) -> Unit)? = null
+    var onOpenStackMenu: (() -> Unit)? = null
+
+    init {
+        val cornerPx = dp(24).toFloat()
+        widgetStage.apply {
+            clipChildren = true
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
+                }
+            }
+        }
+        addView(widgetStage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        dotRail.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            visibility = GONE
+            setOnClickListener {
+                if (config.widgetIds.size > 1) {
+                    cycleBy(1)
+                }
+            }
+        }
+        addView(
+            dotRail,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                marginEnd = dp(4)
+            }
+        )
+
+        emptyTrigger.apply {
+            text = "Add Widget"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            compoundDrawablePadding = dp(6)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setOnClickListener { onAddWidgetRequested?.invoke() }
+            setOnLongClickListener {
+                onOpenStackMenu?.invoke()
+                true
+            }
+        }
+        addView(emptyTrigger, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+
+        applyPalette(palette)
+    }
+
+    fun attach(host: OrbitWidgetHost, manager: AppWidgetManager) {
+        this.widgetHost = host
+        this.appWidgetManager = manager
+    }
+
+    fun applyPalette(palette: OrbitPalette) {
+        this.palette = palette
+        val bgAlpha = if (palette.isNightMode) 0x48 else 0x5A
+        emptyTrigger.background = OrbitUi.rippleCard(
+            fillColor = (bgAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF),
+            radiusPx = dp(20).toFloat(),
+            palette = palette,
+            strokeColor = (0x28 shl 24) or (palette.outlineVariant and 0x00FFFFFF),
+            strokePx = dp(1)
+        )
+        emptyTrigger.setTextColor(palette.onSurface)
+        val addDrawable = ContextCompat.getDrawable(context, R.drawable.ic_add)?.mutate()
+        addDrawable?.setBounds(0, 0, dp(16), dp(16))
+        addDrawable?.setTint(palette.primary)
+        emptyTrigger.setCompoundDrawablesRelative(addDrawable, null, null, null)
+        renderDots()
+    }
+
+    fun cancelAllPendingTouch() {
+        activeHostView?.cancelLongPressCheck()
+        if (trackingSwipe) {
+            trackingSwipe = false
+            restoreInteractiveCancel()
+        } else {
+            resetPeek()
+        }
+        recycleVelocityTracker()
+    }
+
+    fun shouldClaimVerticalSwipe(): Boolean {
+        if (config.widgetIds.size > 1) return true
+        val host = activeHostView ?: return false
+        return host.canScrollVerticallyInDirection(1) || host.canScrollVerticallyInDirection(-1)
+    }
+
+    fun setSnappedHeightPx(heightPx: Int) {
+        val next = heightPx.coerceAtLeast(0)
+        if (snappedHeightPx == next) return
+        snappedHeightPx = next
+        if (next > 0 && layoutParams != null && layoutParams.height != next) {
+            layoutParams = layoutParams.apply { height = next }
+        }
+        activeHostView?.let { hv ->
+            updateWidgetHostSize(hv)
+            hv.post { updateWidgetHostSize(hv) }
+        }
+    }
+
+    fun bindConfig(newConfig: WidgetStackConfig) {
+        val oldActiveId = activeWidgetId
+        val prevHeightDp = config.heightDp
+        config = newConfig
+
+        if (newConfig.widgetIds.isEmpty()) {
+            hostViewCache.clear()
+            widgetStage.removeAllViews()
+            activeWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+            activeHostView = null
+            peekWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+            peekHostView = null
+            dotRail.visibility = GONE
+            emptyTrigger.visibility = GONE
+            visibility = GONE
+            return
+        }
+
+        visibility = VISIBLE
+        emptyTrigger.visibility = GONE
+        val targetH = if (snappedHeightPx > 0) {
+            snappedHeightPx
+        } else {
+            dp(newConfig.heightDp.coerceIn(110, 420))
+        }
+        val heightChanged = layoutParams != null && layoutParams.height != targetH
+        if (heightChanged) {
+            layoutParams = layoutParams.apply { height = targetH }
+        }
+
+        val validSet = newConfig.widgetIds.toSet()
+        val cacheIt = hostViewCache.entries.iterator()
+        while (cacheIt.hasNext()) {
+            val (id, view) = cacheIt.next()
+            if (id !in validSet) {
+                widgetStage.removeView(view)
+                cacheIt.remove()
+            }
+        }
+
+        val safeIndex = newConfig.activeIndex.coerceIn(0, newConfig.widgetIds.lastIndex)
+        val nextActiveId = newConfig.widgetIds[safeIndex]
+
+        if (nextActiveId != oldActiveId || activeHostView == null) {
+            showWidget(nextActiveId, animateDirection = 0)
+        } else if (heightChanged || prevHeightDp != newConfig.heightDp) {
+            activeHostView?.let { hv ->
+                updateWidgetHostSize(hv)
+                hv.post { updateWidgetHostSize(hv) }
+            }
+        }
+        renderDots()
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (config.widgetIds.size <= 1) return false
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                trackingSwipe = false
+                resetPeek()
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(ev)
+                val dx = ev.x - downX
+                val dy = ev.y - downY
+                if (abs(dx) > touchSlop * 0.55f && abs(dx) >= abs(dy) * 1.1f) {
+                    activeHostView?.cancelLongPressCheck()
+                } else if (abs(dy) > touchSlop * 0.85f && abs(dy) > abs(dx) * 1.15f) {
+                    val hostView = activeHostView
+                    val canScroll = hostView?.canScrollVerticallyInDirection(dy.toInt()) ?: false
+                    if (!canScroll) {
+                        trackingSwipe = true
+                        hostView?.cancelLongPressCheck()
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        return true
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                trackingSwipe = false
+                recycleVelocityTracker()
+            }
+        }
+        return false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (config.widgetIds.size <= 1) return super.onTouchEvent(event)
+        velocityTracker?.addMovement(event)
+
+        val stageH = widgetStage.height.takeIf { it > 0 }?.toFloat() ?: dp(180).toFloat()
+        val current = activeHostView
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                trackingSwipe = false
+                resetPeek()
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - downX
+                val rawDy = event.y - downY
+                if (!trackingSwipe) {
+                    if (abs(rawDy) > touchSlop * 0.85f && abs(rawDy) > abs(dx) * 1.15f) {
+                        val canScroll = current?.canScrollVerticallyInDirection(rawDy.toInt()) ?: false
+                        if (!canScroll) {
+                            trackingSwipe = true
+                            current?.cancelLongPressCheck()
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                        }
+                    } else if (abs(dx) > touchSlop && abs(dx) >= abs(rawDy) * 1.15f) {
+                        recycleVelocityTracker()
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                        return false
+                    } else {
+                        return true
+                    }
+                }
+                if (!trackingSwipe) return true
+
+                val progress = (abs(rawDy) / stageH).coerceIn(0f, 1f)
+                val direction = if (rawDy < 0f) 1 else -1
+
+                if (current != null) {
+                    current.translationY = rawDy * 0.72f
+                    val backScale = 1f - progress * 0.10f
+                    current.scaleX = backScale
+                    current.scaleY = backScale
+                    current.alpha = 1f - progress * 0.35f
+                }
+
+                val targetId = adjacentWidgetId(direction)
+                if (targetId != peekWidgetId) {
+                    resetPeek()
+                    if (targetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                        val pv = obtainHostView(targetId)
+                        if (pv != null) {
+                            peekWidgetId = targetId
+                            peekHostView = pv
+                            pv.visibility = VISIBLE
+                            pv.bringToFront()
+                            dotRail.bringToFront()
+                        }
+                    }
+                }
+                peekHostView?.let { pv ->
+                    val startOffset = direction * stageH * 0.55f
+                    pv.translationY = startOffset + rawDy * 0.55f
+                    val inScale = 0.94f + progress * 0.06f
+                    pv.scaleX = inScale
+                    pv.scaleY = inScale
+                    pv.alpha = 0.35f + progress * 0.65f
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                val wasTracking = trackingSwipe
+                val rawDy = event.y - downY
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vy = velocityTracker?.yVelocity ?: 0f
+                recycleVelocityTracker()
+                trackingSwipe = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                if (!wasTracking) return true
+
+                val shouldFlip = abs(rawDy) > dp(26) || (abs(vy) > 650f && abs(rawDy) > dp(12))
+                if (shouldFlip) {
+                    val delta = if (rawDy < 0f) 1 else -1
+                    cycleBy(delta, interactiveIncoming = true)
+                } else {
+                    restoreInteractiveCancel()
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                val wasTracking = trackingSwipe
+                recycleVelocityTracker()
+                trackingSwipe = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                if (wasTracking) restoreInteractiveCancel()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun restoreInteractiveCancel() {
+        activeHostView?.let { cur ->
+            SpringPhysics.animate(cur, DynamicAnimation.TRANSLATION_Y, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            SpringPhysics.animate(cur, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            SpringPhysics.animate(cur, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            SpringPhysics.animate(cur, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        }
+        resetPeek()
+    }
+
+    private fun adjacentWidgetId(delta: Int): Int {
+        val count = config.widgetIds.size
+        if (count <= 1) return AppWidgetManager.INVALID_APPWIDGET_ID
+        val nextIdx = ((config.activeIndex + delta) % count + count) % count
+        return config.widgetIds[nextIdx]
+    }
+
+    private fun cycleBy(delta: Int, interactiveIncoming: Boolean = false) {
+        val count = config.widgetIds.size
+        if (count <= 1) return
+        val next = ((config.activeIndex + delta) % count + count) % count
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        val nextId = config.widgetIds[next]
+        config = config.copy(activeIndex = next)
+        showWidget(nextId, animateDirection = delta, interactiveIncoming = interactiveIncoming)
+        renderDots()
+        onCycleWidget?.invoke(next)
+    }
+
+    private fun showWidget(
+        appWidgetId: Int,
+        animateDirection: Int,
+        interactiveIncoming: Boolean = false
+    ) {
+        val nextView = obtainHostView(appWidgetId) ?: return
+        val prevView = activeHostView
+
+        if (prevView != null && prevView !== nextView) {
+            prevView.animate().cancel()
+            prevView.translationY = 0f
+            prevView.scaleX = 1f
+            prevView.scaleY = 1f
+            prevView.alpha = 1f
+            prevView.visibility = GONE
+        }
+
+        if (peekHostView !== nextView) {
+            resetPeek()
+        } else {
+            peekHostView = null
+            peekWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        }
+
+        nextView.visibility = VISIBLE
+        nextView.bringToFront()
+        dotRail.bringToFront()
+        activeWidgetId = appWidgetId
+        activeHostView = nextView
+
+        if (animateDirection != 0) {
+            if (!interactiveIncoming) {
+                nextView.translationY = animateDirection * dp(44).toFloat()
+                nextView.scaleX = 0.94f
+                nextView.scaleY = 0.94f
+                nextView.alpha = 0.35f
+            }
+            SpringPhysics.animate(
+                nextView,
+                DynamicAnimation.TRANSLATION_Y,
+                0f,
+                dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                stiffness = SpringForce.STIFFNESS_MEDIUM
+            )
+            SpringPhysics.animate(nextView, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            SpringPhysics.animate(nextView, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            SpringPhysics.animate(nextView, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        } else {
+            nextView.translationY = 0f
+            nextView.scaleX = 1f
+            nextView.scaleY = 1f
+            nextView.alpha = 1f
+        }
+    }
+
+    private fun obtainHostView(appWidgetId: Int): OrbitWidgetHostView? {
+        hostViewCache[appWidgetId]?.let { cached ->
+            cached.onWidgetLongPress = { onOpenStackMenu?.invoke() }
+            return cached
+        }
+        val host = widgetHost ?: return null
+        val mgr = appWidgetManager ?: return null
+        val info = runCatching { mgr.getAppWidgetInfo(appWidgetId) }.getOrNull() ?: return null
+        val hostView = runCatching {
+            host.createView(context.applicationContext, appWidgetId, info) as OrbitWidgetHostView
+        }.getOrNull() ?: return null
+
+        hostView.onWidgetLongPress = { onOpenStackMenu?.invoke() }
+        hostView.visibility = GONE
+        widgetStage.addView(hostView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        hostViewCache[appWidgetId] = hostView
+
+        updateWidgetHostSize(hostView)
+        hostView.post {
+            if (hostViewCache.containsValue(hostView)) {
+                updateWidgetHostSize(hostView)
+            }
+        }
+        return hostView
+    }
+
+    private fun resetPeek() {
+        peekHostView?.let { pv ->
+            if (pv !== activeHostView) {
+                pv.translationY = 0f
+                pv.scaleX = 1f
+                pv.scaleY = 1f
+                pv.alpha = 1f
+                pv.visibility = GONE
+            }
+        }
+        peekHostView = null
+        peekWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+    }
+
+    private fun renderDots() {
+        val count = config.widgetIds.size
+        if (count <= 1) {
+            dotRail.visibility = GONE
+            return
+        }
+        dotRail.visibility = VISIBLE
+        dotRail.removeAllViews()
+        dotRail.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor((0x66 shl 24) or (palette.surfaceContainerHighest and 0x00FFFFFF))
+        }
+        val activeIdx = config.activeIndex.coerceIn(0, count - 1)
+        for (i in 0 until count) {
+            val dot = View(context).apply {
+                val isCurrent = i == activeIdx
+                val size = if (isCurrent) dp(7) else dp(5)
+                layoutParams = LinearLayout.LayoutParams(size, if (isCurrent) dp(14) else size).apply {
+                    if (i > 0) topMargin = dp(4)
+                }
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(4).toFloat()
+                    setColor(if (isCurrent) palette.primary else palette.onSurfaceVariant)
+                }
+            }
+            dotRail.addView(dot)
+        }
+    }
+
+    private fun updateWidgetHostSize(hostView: OrbitWidgetHostView) {
+        val pxWidth = width.takeIf { it > 0 }
+            ?: widgetStage.width.takeIf { it > 0 }
+            ?: (resources.displayMetrics.widthPixels - dp(40))
+        val widthDp = (pxWidth / resources.displayMetrics.density).roundToInt().coerceAtLeast(240)
+        val heightDp = if (snappedHeightPx > 0) {
+            (snappedHeightPx / resources.displayMetrics.density).roundToInt().coerceIn(110, 420)
+        } else {
+            config.heightDp.coerceIn(110, 420)
+        }
+        runCatching {
+            hostView.updateAppWidgetSize(
+                Bundle(),
+                listOf(SizeF(widthDp.toFloat(), heightDp.toFloat()))
+            )
+        }
+    }
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+    }
+
+    override fun onDetachedFromWindow() {
+        recycleVelocityTracker()
+        super.onDetachedFromWindow()
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+}

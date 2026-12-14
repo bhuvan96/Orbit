@@ -1,0 +1,365 @@
+package com.orbit.launcher.core
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.core.widget.NestedScrollView
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.orbit.launcher.R
+import com.orbit.launcher.smartspace.AudioRouteKind
+import kotlin.math.roundToInt
+
+/**
+ * Shared Material 3 Expressive visual helpers: segmented card shapes, touch ripples,
+ * unified rounded BottomSheetDialog builder, and vector audio icon resolver.
+ */
+object OrbitUi {
+
+    enum class SegmentPos {
+        SINGLE,
+        TOP,
+        MIDDLE,
+        BOTTOM;
+
+        companion object {
+            fun forIndex(index: Int, size: Int): SegmentPos = when {
+                size <= 1 -> SINGLE
+                index == 0 -> TOP
+                index >= size - 1 -> BOTTOM
+                else -> MIDDLE
+            }
+        }
+    }
+
+    fun rippleColor(palette: OrbitPalette): ColorStateList {
+        val tint = if (palette.isNightMode) {
+            (0x28 shl 24) or (palette.onSurface and 0x00FFFFFF)
+        } else {
+            (0x1E shl 24) or (palette.primary and 0x00FFFFFF)
+        }
+        return ColorStateList.valueOf(tint)
+    }
+
+    fun rippleCard(
+        fillColor: Int,
+        radiusPx: Float,
+        palette: OrbitPalette,
+        strokeColor: Int = 0,
+        strokePx: Int = 0
+    ): Drawable {
+        val content = GradientDrawable().apply {
+            cornerRadius = radiusPx
+            setColor(fillColor)
+            if (strokePx > 0 && strokeColor != 0) setStroke(strokePx, strokeColor)
+        }
+        val mask = GradientDrawable().apply {
+            cornerRadius = radiusPx
+            setColor(Color.WHITE)
+        }
+        return RippleDrawable(rippleColor(palette), content, mask)
+    }
+
+    fun segmentedCard(
+        fillColor: Int,
+        pos: SegmentPos,
+        largePx: Float,
+        smallPx: Float,
+        palette: OrbitPalette,
+        strokeColor: Int = 0,
+        strokePx: Int = 0
+    ): Drawable {
+        val top = if (pos == SegmentPos.SINGLE || pos == SegmentPos.TOP) largePx else smallPx
+        val bottom = if (pos == SegmentPos.SINGLE || pos == SegmentPos.BOTTOM) largePx else smallPx
+        val radii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+
+        val content = GradientDrawable().apply {
+            cornerRadii = radii
+            setColor(fillColor)
+            if (strokePx > 0 && strokeColor != 0) setStroke(strokePx, strokeColor)
+        }
+        val mask = GradientDrawable().apply {
+            cornerRadii = radii
+            setColor(Color.WHITE)
+        }
+        return RippleDrawable(rippleColor(palette), content, mask)
+    }
+
+    fun audioKindIconRes(kind: AudioRouteKind, deviceName: String = ""): Int = when (kind) {
+        AudioRouteKind.PHONE -> R.drawable.ic_phone
+        AudioRouteKind.WATCH -> R.drawable.ic_watch
+        AudioRouteKind.CAST -> R.drawable.ic_cast
+        AudioRouteKind.WIRED -> R.drawable.ic_headphones
+        AudioRouteKind.BLUETOOTH_AUDIO -> {
+            val lower = deviceName.lowercase()
+            if (lower.contains("pod") || lower.contains("bud") ||
+                lower.contains("headphone") || lower.contains("ear")
+            ) {
+                R.drawable.ic_headphones
+            } else {
+                R.drawable.ic_speaker
+            }
+        }
+    }
+
+    fun createBottomSheet(
+        context: Context,
+        palette: OrbitPalette,
+        title: String,
+        subtitle: String? = null,
+        scrollable: Boolean = true,
+        build: (BottomSheetDialog, LinearLayout) -> Unit
+    ): BottomSheetDialog {
+        fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
+
+        val dialog = BottomSheetDialog(context)
+        val topRadius = dp(28).toFloat()
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(22))
+            background = GradientDrawable().apply {
+                cornerRadii = floatArrayOf(topRadius, topRadius, topRadius, topRadius, 0f, 0f, 0f, 0f)
+                setColor(palette.surfaceContainerHigh)
+                setStroke(dp(1), (0x24 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+            }
+        }
+
+        val handle = View(context).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(2).toFloat()
+                setColor((0x66 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
+            }
+        }
+        root.addView(
+            handle,
+            LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(14)
+            }
+        )
+
+        val titleView = TextView(context).apply {
+            text = title
+            textSize = 20f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+            setPadding(dp(4), 0, dp(4), if (subtitle.isNullOrBlank()) dp(12) else dp(2))
+        }
+        root.addView(titleView)
+
+        if (!subtitle.isNullOrBlank()) {
+            val subView = TextView(context).apply {
+                text = subtitle
+                textSize = 13f
+                setTextColor(palette.onSurfaceVariant)
+                setPadding(dp(4), 0, dp(4), dp(12))
+            }
+            root.addView(subView)
+        }
+
+        val contentCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        build(dialog, contentCol)
+
+        if (scrollable) {
+            val scroll = NestedScrollView(context).apply {
+                overScrollMode = View.OVER_SCROLL_NEVER
+                isVerticalScrollBarEnabled = false
+                addView(
+                    contentCol,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            }
+            root.addView(
+                scroll,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        } else {
+            root.addView(
+                contentCol,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        dialog.setOnShowListener {
+            dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
+                sheet.setBackgroundColor(Color.TRANSPARENT)
+            }
+            dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+            dialog.behavior.skipCollapsed = true
+        }
+        dialog.setContentView(root)
+        return dialog
+    }
+
+    fun sheetActionRow(
+        context: Context,
+        palette: OrbitPalette,
+        iconRes: Int,
+        title: String,
+        subtitle: String? = null,
+        pos: SegmentPos = SegmentPos.SINGLE,
+        tintPrimary: Boolean = false,
+        showChevron: Boolean = false,
+        bottomMarginDp: Int = 2,
+        onClick: () -> Unit
+    ): LinearLayout {
+        fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
+
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = segmentedCard(
+                fillColor = palette.surfaceContainerHighest,
+                pos = pos,
+                largePx = dp(20).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(bottomMarginDp)
+            }
+            setOnClickListener { onClick() }
+        }
+
+        val badgeBg = if (tintPrimary) palette.primaryContainer else palette.surface
+        val badgeFg = if (tintPrimary) palette.onPrimaryContainer else palette.primary
+
+        val badge = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(badgeBg)
+            }
+        }
+        val icon = ImageView(context).apply {
+            setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+            setColorFilter(badgeFg)
+        }
+        badge.addView(icon, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        row.addView(
+            badge,
+            LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) }
+        )
+
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val titleTv = TextView(context).apply {
+            text = title
+            textSize = 15f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        }
+        col.addView(titleTv)
+
+        if (!subtitle.isNullOrBlank()) {
+            val subTv = TextView(context).apply {
+                text = subtitle
+                textSize = 12.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(palette.onSurfaceVariant)
+            }
+            col.addView(subTv)
+        }
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        if (showChevron) {
+            val chevron = ImageView(context).apply {
+                setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_chevron_right))
+                setColorFilter(palette.onSurfaceVariant)
+            }
+            row.addView(chevron, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(8) })
+        }
+
+        return row
+    }
+
+    fun sheetQuickTile(
+        context: Context,
+        palette: OrbitPalette,
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        accent: Boolean = false,
+        onClick: () -> Unit
+    ): LinearLayout {
+        fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
+
+        val tileBg = if (accent) palette.primaryContainer else palette.surfaceContainerHighest
+        val titleColor = if (accent) palette.onPrimaryContainer else palette.onSurface
+        val subColor = if (accent) palette.onPrimaryContainer else palette.onSurfaceVariant
+        val iconCircleBg = if (accent) palette.primary else palette.surface
+        val iconColor = if (accent) palette.onPrimary else palette.primary
+
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = rippleCard(tileBg, dp(20).toFloat(), palette)
+            setOnClickListener { onClick() }
+
+            val badge = FrameLayout(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(iconCircleBg)
+                }
+            }
+            val icon = ImageView(context).apply {
+                setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+                setColorFilter(iconColor)
+            }
+            badge.addView(icon, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)).apply { bottomMargin = dp(10) })
+
+            val titleTv = TextView(context).apply {
+                text = title
+                textSize = 14.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setTextColor(titleColor)
+            }
+            val subTv = TextView(context).apply {
+                text = subtitle
+                textSize = 12f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                alpha = if (accent) 0.85f else 1f
+                setTextColor(subColor)
+            }
+            addView(titleTv)
+            addView(subTv)
+        }
+    }
+}

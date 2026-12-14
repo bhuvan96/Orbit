@@ -1,0 +1,92 @@
+package com.orbit.launcher.search
+
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+
+enum class ClipKind {
+    LINK,
+    PHONE,
+    CODE,
+    TEXT
+}
+
+data class ClipboardItem(
+    val id: String,
+    val text: String,
+    val kind: ClipKind,
+    val timestampMs: Long
+)
+
+/**
+ * In-memory foreground-only Clipboard Vault with smart classification and strict
+ * sensitive-content skipping (ClipDescription.EXTRA_IS_SENSITIVE).
+ */
+class ClipboardVault(private val maxItems: Int = 8) {
+
+    private val entries = ArrayList<ClipboardItem>(maxItems)
+    private var seq = 0L
+
+    @Synchronized
+    fun captureFromClipboard(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return
+        val desc = cm.primaryClipDescription
+        if (desc != null && isSensitiveClip(desc)) return
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return
+        if (clip.itemCount <= 0) return
+        val text = clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+        recordText(text, nowMs)
+    }
+
+    @Synchronized
+    fun recordText(rawText: String, nowMs: Long = System.currentTimeMillis()) {
+        val clean = rawText.trim()
+        if (clean.length < 2 || clean.length > 280) return
+        entries.removeAll { it.text == clean }
+        val kind = classifyClip(clean)
+        seq++
+        entries.add(0, ClipboardItem(id = "clip_$seq", text = clean, kind = kind, timestampMs = nowMs))
+        while (entries.size > maxItems) {
+            entries.removeAt(entries.lastIndex)
+        }
+    }
+
+    @Synchronized
+    fun items(): List<ClipboardItem> = entries.toList()
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+    }
+
+    @Synchronized
+    fun remove(id: String) {
+        entries.removeAll { it.id == id }
+    }
+
+    private fun isSensitiveClip(desc: ClipDescription): Boolean {
+        val extras = desc.extras ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
+        } else {
+            extras.getBoolean("android.content.extra.IS_SENSITIVE", false)
+        }
+    }
+
+    companion object {
+        private val URL_REGEX = Regex("^(https?://|www\\.)\\S+", RegexOption.IGNORE_CASE)
+        private val PHONE_REGEX = Regex("^[+(]?[0-9][0-9()\\s.-]{5,19}[0-9]$")
+        private val CODE_REGEX = Regex("^[0-9]{4,8}$")
+
+        fun classifyClip(raw: String): ClipKind {
+            val s = raw.trim()
+            if (s.isEmpty()) return ClipKind.TEXT
+            if (URL_REGEX.matches(s)) return ClipKind.LINK
+            if (CODE_REGEX.matches(s)) return ClipKind.CODE
+            val digits = s.count { it.isDigit() }
+            if (PHONE_REGEX.matches(s) && digits in 7..15) return ClipKind.PHONE
+            return ClipKind.TEXT
+        }
+    }
+}

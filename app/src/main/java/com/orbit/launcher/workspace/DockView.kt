@@ -1,0 +1,472 @@
+package com.orbit.launcher.workspace
+
+import android.content.Context
+import android.graphics.drawable.GradientDrawable
+import android.util.AttributeSet
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.orbit.launcher.R
+import com.orbit.launcher.apps.AppCatalog
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.OrbitLayout
+import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.WorkspaceItem
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Slot resolved for the Home dock: either user-pinned or dynamic bottom-right MRU / audio suggestion.
+ */
+sealed interface ResolvedDockSlot {
+    data class Pinned(val item: WorkspaceItem) : ResolvedDockSlot
+    data class RecentSuggestion(val entry: AppEntry, val isAudioContext: Boolean = false) : ResolvedDockSlot
+}
+
+object DockResolver {
+    fun resolve(
+        dockItems: List<WorkspaceItem>,
+        catalogApps: List<AppEntry>,
+        recentLaunches: List<String>,
+        launchCounts: Map<String, Int>,
+        hiddenApps: Set<String>,
+        showRecentDockApp: Boolean,
+        maxSlots: Int = 4,
+        bluetoothAudioConnected: Boolean = false,
+        activeMediaPackage: String? = null,
+        audioAppPackages: Set<String> = emptySet()
+    ): List<ResolvedDockSlot> {
+        val slotCap = maxSlots.coerceIn(2, 5)
+        if (!showRecentDockApp) {
+            return dockItems.take(slotCap).map { ResolvedDockSlot.Pinned(it) }
+        }
+
+        val pinned = dockItems.take(slotCap - 1)
+        val pinnedKeys = pinned
+            .filterIsInstance<WorkspaceItem.App>()
+            .mapTo(HashSet()) { it.key.storageKey }
+        val eligibleByKey = catalogApps
+            .asSequence()
+            .filter { it.key.storageKey !in hiddenApps && it.key.storageKey !in pinnedKeys }
+            .associateBy { it.key.storageKey }
+
+        if (bluetoothAudioConnected) {
+            val activePkg = activeMediaPackage?.takeIf { it.isNotBlank() }
+            val activeAudioEntry = if (activePkg != null) {
+                eligibleByKey.values.firstOrNull { it.key.packageName == activePkg }
+            } else {
+                null
+            }
+            val recentAudioEntry = activeAudioEntry
+                ?: recentLaunches.firstNotNullOfOrNull { key ->
+                    val candidate = eligibleByKey[key]
+                    if (candidate != null && (candidate.isAudioApp || candidate.key.packageName in audioAppPackages)) {
+                        candidate
+                    } else {
+                        null
+                    }
+                }
+                ?: eligibleByKey.values.firstOrNull {
+                    it.isAudioApp || it.key.packageName in audioAppPackages
+                }
+            if (recentAudioEntry != null) {
+                return pinned.map { ResolvedDockSlot.Pinned(it) } +
+                    ResolvedDockSlot.RecentSuggestion(recentAudioEntry, isAudioContext = true)
+            }
+        }
+
+        val recentEntry = recentLaunches.firstNotNullOfOrNull { eligibleByKey[it] }
+            ?: eligibleByKey.values
+                .asSequence()
+                .filter { (launchCounts[it.key.storageKey] ?: 0) > 0 }
+                .sortedWith(
+                    compareByDescending<AppEntry> { launchCounts[it.key.storageKey] ?: 0 }
+                        .thenBy { it.normalizedLabel }
+                )
+                .firstOrNull()
+
+        val tail = when {
+            recentEntry != null -> listOf(ResolvedDockSlot.RecentSuggestion(recentEntry, isAudioContext = false))
+            dockItems.size >= slotCap -> listOf(ResolvedDockSlot.Pinned(dockItems[slotCap - 1]))
+            else -> emptyList()
+        }
+        return pinned.map { ResolvedDockSlot.Pinned(it) } + tail
+    }
+}
+
+/**
+ * Floating Monet-tinted Pixel Dock + bottom Orbit Command Pill.
+ */
+class DockView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : LinearLayout(context, attrs) {
+
+    private val dockRow = LinearLayout(context)
+    private val searchPill = LinearLayout(context)
+    private val googleBtn = ImageView(context)
+    private val searchText = TextView(context)
+    private val micBtn = ImageView(context)
+    private val lensBtn = ImageView(context)
+    private val settingsBtn = ImageView(context)
+
+    private var palette: OrbitPalette = OrbitTheme.resolve(context)
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val winLoc = IntArray(2)
+    private val dockTiles = ArrayList<IconTileView>(5)
+    private val dockTileItems = ArrayList<WorkspaceItem?>(5)
+    private var armedDockIdx = -1
+    private var armedDownX = 0f
+    private var armedDownY = 0f
+    private var dropHighlighted = false
+    private var hiddenDockItemId: String? = null
+
+    var onAppClick: ((AppEntry, View) -> Unit)? = null
+    var onAppLongPress: ((AppEntry, WorkspaceItem, View) -> Unit)? = null
+    var onAppSwipeUp: ((AppEntry, View) -> Unit)? = null
+    var onAppSwipeDown: ((AppEntry, View) -> Unit)? = null
+    var onFolderClick: ((WorkspaceItem.Folder, View) -> Unit)? = null
+    var onFolderLongPress: ((WorkspaceItem.Folder, View) -> Unit)? = null
+    var onBeginDockDrag: ((WorkspaceItem, IconTileView, Float, Float, Float, Float) -> Boolean)? = null
+    var isExternalDragActive: (() -> Boolean)? = null
+    var onOpenPalette: ((String) -> Unit)? = null
+    var onOpenGoogleSearch: (() -> Unit)? = null
+    var onOpenVoiceSearch: (() -> Unit)? = null
+    var onOpenGoogleLens: (() -> Unit)? = null
+    var onOpenSettings: (() -> Unit)? = null
+
+    init {
+        orientation = VERTICAL
+        clipChildren = false
+        clipToPadding = false
+        setPadding(dp(4), dp(6), dp(4), dp(4))
+
+        dockRow.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            clipChildren = false
+            clipToPadding = false
+        }
+        addView(dockRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        searchPill.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener { onOpenPalette?.invoke("") }
+        }
+        googleBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_google_g))
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            setOnClickListener { onOpenGoogleSearch?.invoke() }
+        }
+        searchText.apply {
+            text = context.getString(R.string.dock_search_hint)
+            textSize = 14.5f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        micBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_mic))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setOnClickListener { onOpenVoiceSearch?.invoke() }
+        }
+        lensBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_lens))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setOnClickListener { onOpenGoogleLens?.invoke() }
+        }
+        settingsBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_settings))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setOnClickListener { onOpenSettings?.invoke() }
+        }
+
+        searchPill.addView(googleBtn, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(6) })
+        searchPill.addView(searchText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        searchPill.addView(micBtn, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(2) })
+        searchPill.addView(lensBtn, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(2) })
+        searchPill.addView(settingsBtn, LayoutParams(dp(32), dp(32)))
+
+        addView(searchPill, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+
+        applyPalette(palette)
+    }
+
+    fun applyPalette(palette: OrbitPalette) {
+        this.palette = palette
+        applyDockRowBackground()
+
+        val pillAlpha = if (palette.isNightMode) 0xCC else 0xE6
+        searchPill.background = OrbitUi.rippleCard(
+            fillColor = (pillAlpha shl 24) or (palette.surfaceContainerHighest and 0x00FFFFFF),
+            radiusPx = dp(28).toFloat(),
+            palette = palette,
+            strokeColor = (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF),
+            strokePx = dp(1)
+        )
+        searchText.setTextColor(palette.onSurfaceVariant)
+        googleBtn.background = OrbitUi.rippleCard(0x00000000, dp(16).toFloat(), palette)
+        micBtn.setColorFilter(palette.onSurfaceVariant)
+        micBtn.background = OrbitUi.rippleCard(0x00000000, dp(16).toFloat(), palette)
+        lensBtn.setColorFilter(palette.onSurfaceVariant)
+        lensBtn.background = OrbitUi.rippleCard(0x00000000, dp(16).toFloat(), palette)
+        settingsBtn.setColorFilter(palette.onSurfaceVariant)
+        settingsBtn.background = OrbitUi.rippleCard(0x00000000, dp(16).toFloat(), palette)
+    }
+
+    private fun applyDockRowBackground() {
+        val dockAlpha = if (palette.isNightMode) 0xB8 else 0xD2
+        dockRow.background = GradientDrawable().apply {
+            cornerRadius = dp(28).toFloat()
+            setColor((dockAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF))
+            if (dropHighlighted) {
+                setStroke(dp(2), (0xCC shl 24) or (palette.primary and 0x00FFFFFF))
+            } else {
+                setStroke(dp(1), (0x24 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+            }
+        }
+    }
+
+    fun setDropHighlight(active: Boolean) {
+        if (dropHighlighted == active) return
+        dropHighlighted = active
+        applyDockRowBackground()
+    }
+
+    fun setDragSourceHidden(itemId: String, hidden: Boolean) {
+        hiddenDockItemId = if (hidden) itemId else null
+        for (i in dockTileItems.indices) {
+            if (dockTileItems[i]?.id == itemId) {
+                dockTiles.getOrNull(i)?.alpha = if (hidden) 0f else 1f
+            }
+        }
+    }
+
+    fun isWindowPointInDock(windowX: Float, windowY: Float): Boolean {
+        if (dockRow.visibility != VISIBLE || dockRow.width <= 0 || dockRow.height <= 0) return false
+        dockRow.getLocationInWindow(winLoc)
+        val pad = dp(18).toFloat()
+        return windowX in (winLoc[0] - pad)..(winLoc[0] + dockRow.width + pad) &&
+            windowY in (winLoc[1] - pad)..(winLoc[1] + dockRow.height + pad)
+    }
+
+    fun findDropInsertIndex(windowX: Float): Int {
+        if (dockTiles.isEmpty()) return 0
+        var insert = 0
+        for (i in dockTiles.indices) {
+            if (dockTileItems.getOrNull(i) == null) continue // Ignore tail MRU slot
+            val t = dockTiles[i]
+            t.getLocationInWindow(winLoc)
+            val cx = winLoc[0] + t.width * 0.5f
+            if (windowX > cx) insert = i + 1
+        }
+        return insert
+    }
+
+    fun getDockDropSlotWindowTopLeft(insertIndex: Int): Pair<Float, Float>? {
+        if (dockRow.visibility != VISIBLE || dockRow.width <= 0) return null
+        val sample = dockTiles.getOrNull(insertIndex.coerceIn(0, (dockTiles.size - 1).coerceAtLeast(0)))
+        if (sample != null) {
+            sample.getLocationInWindow(winLoc)
+            return winLoc[0].toFloat() to winLoc[1].toFloat()
+        }
+        dockRow.getLocationInWindow(winLoc)
+        return (winLoc[0] + dockRow.width * 0.5f - dp(32)) to (winLoc[1] + dp(8).toFloat())
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (isExternalDragActive?.invoke() == true) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                armedDockIdx = -1
+                armedDownX = ev.x
+                armedDownY = ev.y
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (armedDockIdx >= 0) {
+                    val dx = ev.x - armedDownX
+                    val dy = ev.y - armedDownY
+                    if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
+                        val src = armedDockIdx
+                        armedDockIdx = -1
+                        val tile = dockTiles.getOrNull(src)
+                        val item = dockTileItems.getOrNull(src)
+                        if (tile != null && item != null) {
+                            tile.cancelPendingLongPress()
+                            dockRow.getLocationInWindow(winLoc)
+                            val selfWin = IntArray(2)
+                            getLocationInWindow(selfWin)
+                            val tileWin = IntArray(2)
+                            tile.getLocationInWindow(tileWin)
+                            val downWinX = selfWin[0] + armedDownX
+                            val downWinY = selfWin[1] + armedDownY
+                            val offsetX = (downWinX - tileWin[0]).coerceIn(0f, tile.width.toFloat())
+                            val offsetY = (downWinY - tileWin[1]).coerceIn(0f, tile.height.toFloat())
+                            if (onBeginDockDrag?.invoke(item, tile, ev.rawX, ev.rawY, offsetX, offsetY) == true) {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                armedDockIdx = -1
+            }
+        }
+        return false
+    }
+
+    fun render(
+        layout: OrbitLayout,
+        catalog: AppCatalog,
+        iconPipeline: IconPipeline,
+        prefs: OrbitPrefs,
+        badges: Map<String, Int>,
+        recentLaunches: List<String> = emptyList(),
+        launchCounts: Map<String, Int> = emptyMap(),
+        bluetoothAudioConnected: Boolean = false,
+        activeMediaPackage: String? = null,
+        audioAppPackages: Set<String> = emptySet()
+    ) {
+        searchPill.visibility = if (prefs.showDockSearchPill) VISIBLE else GONE
+        dockRow.removeAllViews()
+        dockTiles.clear()
+        dockTileItems.clear()
+        armedDockIdx = -1
+
+        val slots = DockResolver.resolve(
+            dockItems = layout.dock,
+            catalogApps = catalog.snapshot.value.apps,
+            recentLaunches = recentLaunches,
+            launchCounts = launchCounts,
+            hiddenApps = prefs.hiddenApps,
+            showRecentDockApp = prefs.showRecentDockApp,
+            maxSlots = prefs.gridColumns.coerceIn(4, 5),
+            bluetoothAudioConnected = prefs.smartAudioDockEnabled && bluetoothAudioConnected,
+            activeMediaPackage = activeMediaPackage,
+            audioAppPackages = audioAppPackages
+        )
+        if (slots.isEmpty()) {
+            dockRow.visibility = GONE
+            return
+        }
+        dockRow.visibility = VISIBLE
+
+        for (slot in slots) {
+            val idx = dockTiles.size
+            val tile = IconTileView(context)
+            when (slot) {
+                is ResolvedDockSlot.Pinned -> when (val item = slot.item) {
+                    is WorkspaceItem.App -> {
+                        val entry = catalog.find(item.key) ?: continue
+                        val count = badges[entry.key.packageName] ?: 0
+                        val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
+                        val hasSwipeDown = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey)
+                        tile.enableLongPressDrag = true
+                        tile.onLongPressArmed = {
+                            if (idx in dockTiles.indices) {
+                                armedDockIdx = idx
+                                parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                        }
+                        tile.bindApp(
+                            entry = entry,
+                            iconPipeline = iconPipeline,
+                            palette = palette,
+                            prefs = prefs,
+                            badgeCount = count,
+                            hasPopupWidget = hasPopup,
+                            showLabel = false,
+                            iconSizeDp = 59,
+                            isSuggestedRecent = false
+                        )
+                        tile.onClick = { onAppClick?.invoke(entry, tile) }
+                        tile.onLongPress = { onAppLongPress?.invoke(entry, item, tile) }
+                        tile.onSwipeUp = { onAppSwipeUp?.invoke(entry, tile) }
+                        tile.onSwipeDown = if (hasSwipeDown) { { onAppSwipeDown?.invoke(entry, tile) } } else null
+                        dockTileItems += item
+                    }
+
+                    is WorkspaceItem.Folder -> {
+                        val folderBadges = item.apps.sumOf { badges[it.packageName] ?: 0 }
+                        tile.enableLongPressDrag = true
+                        tile.onLongPressArmed = {
+                            if (idx in dockTiles.indices) {
+                                armedDockIdx = idx
+                                parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                        }
+                        tile.bindFolder(
+                            folder = item,
+                            catalog = catalog,
+                            iconPipeline = iconPipeline,
+                            palette = palette,
+                            prefs = prefs,
+                            badgeCount = folderBadges,
+                            showLabel = false,
+                            iconSizeDp = 59
+                        )
+                        if (item.isCoverFolder) {
+                            tile.onClick = {
+                                val first = item.apps.firstOrNull()?.let { catalog.find(it) }
+                                if (first != null) onAppClick?.invoke(first, tile) else onFolderClick?.invoke(item, tile)
+                            }
+                            tile.onSwipeUp = { onFolderClick?.invoke(item, tile) }
+                        } else {
+                            tile.onClick = { onFolderClick?.invoke(item, tile) }
+                        }
+                        tile.onLongPress = { onFolderLongPress?.invoke(item, tile) }
+                        dockTileItems += item
+                    }
+                }
+
+                is ResolvedDockSlot.RecentSuggestion -> {
+                    val entry = slot.entry
+                    val count = badges[entry.key.packageName] ?: 0
+                    val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
+                    val hasSwipeDown = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey)
+                    tile.bindApp(
+                        entry = entry,
+                        iconPipeline = iconPipeline,
+                        palette = palette,
+                        prefs = prefs,
+                        badgeCount = count,
+                        hasPopupWidget = hasPopup,
+                        showLabel = false,
+                        iconSizeDp = 59,
+                        isSuggestedRecent = true
+                    )
+                    if (slot.isAudioContext) {
+                        tile.contentDescription = "${entry.label} (Audio connected)"
+                    }
+                    val syntheticItem = WorkspaceItem.App("recent_dock", entry.key)
+                    tile.onClick = { onAppClick?.invoke(entry, tile) }
+                    tile.onLongPress = { onAppLongPress?.invoke(entry, syntheticItem, tile) }
+                    tile.onSwipeUp = { onAppSwipeUp?.invoke(entry, tile) }
+                    tile.onSwipeDown = if (hasSwipeDown) { { onAppSwipeDown?.invoke(entry, tile) } } else null
+                    dockTileItems += null
+                }
+            }
+            if (hiddenDockItemId != null && dockTileItems.lastOrNull()?.id == hiddenDockItemId) {
+                tile.alpha = 0f
+            }
+            dockTiles += tile
+            dockRow.addView(tile, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+}

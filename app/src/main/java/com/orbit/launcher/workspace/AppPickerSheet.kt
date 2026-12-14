@@ -1,0 +1,293 @@
+package com.orbit.launcher.workspace
+
+import android.content.Context
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.orbit.launcher.R
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.AppKey
+import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
+import kotlin.math.roundToInt
+
+/**
+ * Searchable visual Material 3 Expressive BottomSheet app picker with real icons,
+ * optional folder title input, and multi-selection counter CTA.
+ */
+object AppPickerSheet {
+
+    fun show(
+        context: Context,
+        title: String,
+        actionLabel: String,
+        apps: List<AppEntry>,
+        iconPipeline: IconPipeline,
+        showTitleInput: Boolean = false,
+        initialTitle: String = "",
+        excludeKeys: Set<AppKey> = emptySet(),
+        preselectedKeys: Set<AppKey> = emptySet(),
+        statusLabels: Map<AppKey, String> = emptyMap(),
+        allowEmptyConfirm: Boolean = false,
+        minSelection: Int = 1,
+        confirmLabelProvider: ((selected: Set<AppKey>) -> String)? = null,
+        onConfirm: (selectedTitle: String, picked: List<AppKey>) -> Unit
+    ) {
+        val palette = OrbitTheme.resolve(context)
+        fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
+        val effectiveMin = if (allowEmptyConfirm) 0 else minSelection.coerceAtLeast(1)
+
+        val eligibleApps = apps
+            .filter { it.key !in excludeKeys }
+            .sortedBy { it.normalizedLabel }
+        val selected = LinkedHashSet<AppKey>().apply {
+            addAll(preselectedKeys.filter { it !in excludeKeys })
+        }
+
+        val sheet = OrbitUi.createBottomSheet(
+            context = context,
+            palette = palette,
+            title = title,
+            subtitle = when {
+                eligibleApps.isEmpty() -> "No apps available"
+                effectiveMin > 1 -> "Select at least $effectiveMin apps"
+                else -> "Tap apps to select"
+            },
+            scrollable = false
+        ) { dialog, contentCol ->
+            var folderTitleInput: EditText? = null
+            if (showTitleInput) {
+                val edit = EditText(context).apply {
+                    hint = "Folder name (e.g., Finance, Social)"
+                    setText(initialTitle)
+                    setSelection(initialTitle.length)
+                    textSize = 15f
+                    isSingleLine = true
+                    setTextColor(palette.onSurface)
+                    setHintTextColor(palette.onSurfaceVariant)
+                    setPadding(dp(16), dp(12), dp(16), dp(12))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(18).toFloat()
+                        setColor(palette.surfaceContainerHighest)
+                    }
+                }
+                folderTitleInput = edit
+                contentCol.addView(
+                    edit,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                )
+            }
+
+            val searchBox = EditText(context).apply {
+                hint = "Search apps…"
+                textSize = 15f
+                isSingleLine = true
+                setTextColor(palette.onSurface)
+                setHintTextColor(palette.onSurfaceVariant)
+                setPadding(dp(16), dp(11), dp(16), dp(11))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(palette.surfaceContainerHighest)
+                }
+            }
+            contentCol.addView(
+                searchBox,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            )
+
+            val confirmBtn = TextView(context).apply {
+                gravity = Gravity.CENTER
+                textSize = 15f
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+            }
+
+            fun refreshConfirmButton() {
+                val count = selected.size
+                val enabled = count >= effectiveMin
+                confirmBtn.isEnabled = enabled
+                confirmBtn.alpha = if (enabled) 1f else 0.45f
+                confirmBtn.text = confirmLabelProvider?.invoke(selected)
+                    ?: if (effectiveMin > 1 && count < effectiveMin) {
+                        "$actionLabel ($count/$effectiveMin)"
+                    } else if (count > 0) {
+                        "$actionLabel ($count)"
+                    } else {
+                        actionLabel
+                    }
+                confirmBtn.background = OrbitUi.rippleCard(
+                    fillColor = if (enabled) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(20).toFloat(),
+                    palette = palette
+                )
+                confirmBtn.setTextColor(
+                    if (enabled) palette.onPrimaryContainer else palette.onSurfaceVariant
+                )
+            }
+            refreshConfirmButton()
+
+            var filtered: List<AppEntry> = eligibleApps
+            val recycler = RecyclerView(context).apply {
+                layoutManager = LinearLayoutManager(context)
+                overScrollMode = View.OVER_SCROLL_NEVER
+            }
+
+            val adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                override fun getItemCount(): Int = filtered.size
+
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                    val row = LinearLayout(parent.context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(12), dp(9), dp(12), dp(9))
+                        layoutParams = RecyclerView.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(3) }
+                    }
+                    val icon = ImageView(parent.context)
+                    val textCol = LinearLayout(parent.context).apply {
+                        orientation = LinearLayout.VERTICAL
+                    }
+                    val label = TextView(parent.context).apply {
+                        textSize = 15f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    }
+                    val subLabel = TextView(parent.context).apply {
+                        textSize = 11.5f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        visibility = View.GONE
+                    }
+                    textCol.addView(label)
+                    textCol.addView(subLabel)
+                    val checkCircle = FrameLayout(parent.context)
+                    val checkIcon = ImageView(parent.context).apply {
+                        setImageDrawable(ContextCompat.getDrawable(parent.context, R.drawable.ic_check))
+                    }
+                    checkCircle.addView(checkIcon, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+
+                    row.addView(icon, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
+                    row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    row.addView(checkCircle, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(10) })
+                    return object : RecyclerView.ViewHolder(row) {}
+                }
+
+                override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                    val app = filtered[position]
+                    val row = holder.itemView as LinearLayout
+                    val icon = row.getChildAt(0) as ImageView
+                    val textCol = row.getChildAt(1) as LinearLayout
+                    val label = textCol.getChildAt(0) as TextView
+                    val subLabel = textCol.getChildAt(1) as TextView
+                    val checkCircle = row.getChildAt(2) as FrameLayout
+                    val checkIcon = checkCircle.getChildAt(0) as ImageView
+
+                    val isPicked = app.key in selected
+                    val pos = OrbitUi.SegmentPos.forIndex(position, filtered.size)
+                    row.background = OrbitUi.segmentedCard(
+                        fillColor = if (isPicked) (0x24 shl 24) or (palette.primary and 0x00FFFFFF) else palette.surfaceContainerHighest,
+                        pos = pos,
+                        largePx = dp(20).toFloat(),
+                        smallPx = dp(6).toFloat(),
+                        palette = palette
+                    )
+
+                    iconPipeline.bind(icon, app, dp(40))
+                    label.text = app.label
+                    label.setTextColor(palette.onSurface)
+
+                    val status = statusLabels[app.key]
+                    if (!status.isNullOrBlank()) {
+                        subLabel.visibility = View.VISIBLE
+                        subLabel.text = status
+                        subLabel.setTextColor(palette.primary)
+                    } else {
+                        subLabel.visibility = View.GONE
+                    }
+
+                    checkCircle.background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        if (isPicked) {
+                            setColor(palette.primaryContainer)
+                        } else {
+                            setColor(0x00000000)
+                            setStroke(dp(1), palette.outlineVariant)
+                        }
+                    }
+                    checkIcon.visibility = if (isPicked) View.VISIBLE else View.INVISIBLE
+                    checkIcon.setColorFilter(palette.onPrimaryContainer)
+
+                    row.setOnClickListener {
+                        if (app.key in selected) {
+                            selected.remove(app.key)
+                        } else {
+                            selected.add(app.key)
+                        }
+                        notifyItemChanged(holder.bindingAdapterPosition)
+                        refreshConfirmButton()
+                    }
+                }
+            }
+            recycler.adapter = adapter
+
+            searchBox.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    val q = s?.toString()?.trim()?.lowercase().orEmpty()
+                    filtered = if (q.isEmpty()) eligibleApps else {
+                        eligibleApps.filter { it.normalizedLabel.contains(q) }
+                    }
+                    adapter.notifyDataSetChanged()
+                }
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+
+            val maxListHeight = (context.resources.displayMetrics.heightPixels * 0.44f).roundToInt()
+            contentCol.addView(
+                recycler,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxListHeight).apply {
+                    bottomMargin = dp(12)
+                }
+            )
+
+            confirmBtn.setOnClickListener {
+                if (selected.size < effectiveMin) return@setOnClickListener
+                val finalTitle = folderTitleInput?.text?.toString()?.trim()?.ifEmpty { "Folder" } ?: "Folder"
+                val pickedList = selected.toList()
+                dialog.dismiss()
+                onConfirm(finalTitle, pickedList)
+            }
+            contentCol.addView(
+                confirmBtn,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        sheet.show()
+    }
+}

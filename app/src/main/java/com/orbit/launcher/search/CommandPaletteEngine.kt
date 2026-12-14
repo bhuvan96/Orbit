@@ -1,0 +1,332 @@
+package com.orbit.launcher.search
+
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.core.QuickNote
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.min
+
+object AppSearchRanker {
+
+    fun rank(
+        apps: List<AppEntry>,
+        query: String,
+        launchCounts: Map<String, Int>,
+        hiddenApps: Set<String> = emptySet(),
+        aliases: Map<String, String> = emptyMap(),
+        limit: Int = 4
+    ): List<SearchResult.AppResult> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return emptyList()
+
+        val strong = ArrayList<SearchResult.AppResult>(limit + 4)
+        val fuzzy = ArrayList<SearchResult.AppResult>(4)
+        for (app in apps) {
+            if (app.key.storageKey in hiddenApps) continue
+            val alias = aliases[app.key.storageKey]?.lowercase().orEmpty()
+            val matchScore = scoreApp(app, alias, q)
+            if (matchScore <= 0) continue
+            val boost = min(launchCounts[app.key.storageKey] ?: 0, 40)
+            val result = SearchResult.AppResult(
+                id = "app_${app.key.storageKey}",
+                entry = app,
+                score = matchScore + boost
+            )
+            if (matchScore >= 38) strong += result else fuzzy += result
+        }
+
+        val comparator = compareByDescending<SearchResult.AppResult> { it.score }
+            .thenBy { it.entry.normalizedLabel }
+        strong.sortWith(comparator)
+        if (strong.size >= limit) return strong.subList(0, limit)
+
+        fuzzy.sortWith(comparator)
+        val combined = ArrayList<SearchResult.AppResult>(limit)
+        combined += strong
+        for (f in fuzzy) {
+            if (combined.size >= limit) break
+            combined += f
+        }
+        return combined
+    }
+
+    private fun scoreApp(app: AppEntry, alias: String, q: String): Int {
+        val label = app.normalizedLabel
+        if (label == q || alias == q) return 140
+        if (label.startsWith(q)) return 100
+        if (alias.isNotEmpty() && alias.startsWith(q)) return 95
+        if (app.initials.startsWith(q)) return 85
+
+        // Word-start match
+        val wordIdx = label.indexOf(" $q")
+        if (wordIdx >= 0) return 75
+
+        val subIdx = label.indexOf(q)
+        if (subIdx >= 0) return 55 - min(subIdx, 15)
+
+        if (alias.isNotEmpty() && alias.contains(q)) return 50
+        if (app.packageTokens.any { it.startsWith(q) }) return 38
+
+        if (q.length >= 2 && isSubsequence(q, label)) return 22
+        return 0
+    }
+
+    private fun isSubsequence(needle: String, haystack: String): Boolean {
+        var i = 0
+        for (ch in haystack) {
+            if (ch == needle[i]) {
+                i++
+                if (i == needle.length) return true
+            }
+        }
+        return false
+    }
+}
+
+/**
+ * Two-tier Raycast-style search orchestrator:
+ * 1) Synchronous 0ms tier (ExpressionEngine, QuickCapture, SystemCommands, AppSearchRanker, Notes)
+ * 2) Cancellable background IO tier (Shortcuts, Notifications, Contacts) with generation guard.
+ */
+class CommandPaletteEngine(
+    private val scope: CoroutineScope,
+    private val asyncProviders: List<AsyncSearchProvider>,
+    private val appsProvider: () -> List<AppEntry>,
+    private val launchCountsProvider: () -> Map<String, Int>,
+    private val recentLaunchesProvider: () -> List<String> = { emptyList() },
+    private val hiddenAppsProvider: () -> Set<String> = { emptySet() },
+    private val aliasesProvider: () -> Map<String, String> = { emptyMap() },
+    private val notesProvider: () -> List<QuickNote> = { emptyList() },
+    private val backgroundDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main
+) {
+    private var asyncJob: Job? = null
+    private var generation = 0
+
+    fun search(query: String, onResults: (List<SearchResult>) -> Unit) {
+        asyncJob?.cancel()
+        generation++
+        val activeGen = generation
+
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            onResults(defaultEmptySuggestions())
+            return
+        }
+
+        val immediate = collectImmediate(trimmed)
+        onResults(sortAndBudget(immediate))
+
+        if (asyncProviders.isEmpty() || trimmed.length < 2) return
+        val matchedAppPackages = immediate
+            .filterIsInstance<SearchResult.AppResult>()
+            .mapTo(HashSet()) { it.entry.key.packageName }
+
+        asyncJob = scope.launch(backgroundDispatcher) {
+            val asyncItems = ArrayList<SearchResult>()
+            for (provider in asyncProviders) {
+                ensureActive()
+                val items = runCatching { provider.search(trimmed, matchedAppPackages) }.getOrDefault(emptyList())
+                asyncItems += items
+            }
+            ensureActive()
+            if (asyncItems.isEmpty()) return@launch
+            withContext(mainDispatcher) {
+                if (generation == activeGen) {
+                    onResults(sortAndBudget(immediate + asyncItems))
+                }
+            }
+        }
+    }
+
+    fun cancel() {
+        asyncJob?.cancel()
+        asyncJob = null
+        generation++
+    }
+
+    private fun defaultEmptySuggestions(): List<SearchResult> {
+        val counts = launchCountsProvider()
+        val recents = recentLaunchesProvider()
+        val hidden = hiddenAppsProvider()
+        val visible = appsProvider().filter { it.key.storageKey !in hidden }
+        if (visible.isEmpty()) return emptyList()
+
+        val byKey = visible.associateBy { it.key.storageKey }
+        val picked = ArrayList<AppEntry>(4)
+        val seen = HashSet<String>(4)
+
+        for (key in recents) {
+            val app = byKey[key] ?: continue
+            if (seen.add(key)) {
+                picked += app
+                if (picked.size == 4) break
+            }
+        }
+
+        if (picked.size < 4) {
+            visible.asSequence()
+                .filter { it.key.storageKey !in seen }
+                .sortedWith(compareByDescending<AppEntry> { counts[it.key.storageKey] ?: 0 }.thenBy { it.normalizedLabel })
+                .take(4 - picked.size)
+                .forEach { picked += it }
+        }
+
+        return picked.map {
+            SearchResult.AppResult("app_${it.key.storageKey}", it, counts[it.key.storageKey] ?: 0)
+        }
+    }
+
+    private fun collectImmediate(query: String): List<SearchResult> {
+        val out = ArrayList<SearchResult>(12)
+
+        // Quick-capture (`n ...` or `t ...`)
+        val trimmedStart = query.trimStart()
+        val isNote = trimmedStart.startsWith("n ", ignoreCase = true)
+        val isTask = trimmedStart.startsWith("t ", ignoreCase = true)
+        val isExplicitGoogle = trimmedStart.startsWith("g ", ignoreCase = true)
+        if (isNote || isTask) {
+            val body = trimmedStart.substring(2).trim()
+            if (body.isNotEmpty()) {
+                out += SearchResult.QuickCaptureAction(
+                    id = if (isTask) "capture_task" else "capture_note",
+                    text = body,
+                    isTask = isTask
+                )
+            }
+        }
+        if (isExplicitGoogle) {
+            val body = trimmedStart.substring(2).trim()
+            if (body.isNotEmpty()) {
+                out += SearchResult.WebSearch(
+                    id = "web_$body",
+                    query = body,
+                    prioritized = true
+                )
+            }
+        }
+
+        // Math, units, timezones, timers, alarms
+        when (val expr = ExpressionEngine.evaluate(query)) {
+            is ExpressionMatch.Answer -> {
+                out += SearchResult.Calculation("calc_$query", query, expr.value, expr.detail)
+            }
+            is ExpressionMatch.TimerIntent -> {
+                out += SearchResult.TimerAction(
+                    id = "timer_${expr.seconds}",
+                    title = expr.label,
+                    subtitle = "Tap to start system timer",
+                    isTimer = true,
+                    durationSeconds = expr.seconds
+                )
+            }
+            is ExpressionMatch.AlarmIntent -> {
+                out += SearchResult.TimerAction(
+                    id = "alarm_${expr.hour24}_${expr.minute}",
+                    title = expr.label,
+                    subtitle = "Tap to schedule system alarm",
+                    isTimer = false,
+                    hour24 = expr.hour24,
+                    minute = expr.minute
+                )
+            }
+            null -> Unit
+        }
+
+        // System commands
+        out += SystemCommands.match(query)
+
+        // Apps
+        out += AppSearchRanker.rank(
+            apps = appsProvider(),
+            query = query,
+            launchCounts = launchCountsProvider(),
+            hiddenApps = hiddenAppsProvider(),
+            aliases = aliasesProvider()
+        )
+
+        // Saved quick notes
+        val qLower = query.lowercase()
+        if (qLower.length >= 2) {
+            notesProvider()
+                .asSequence()
+                .filter { it.text.lowercase().contains(qLower) }
+                .take(4)
+                .mapTo(out) { SearchResult.NoteResult("note_${it.id}", it) }
+        }
+
+        // Google Search fallback for non-capture queries
+        if (!isNote && !isTask && !isExplicitGoogle) {
+            out += SearchResult.WebSearch(
+                id = "web_$query",
+                query = query,
+                prioritized = false
+            )
+        }
+
+        return out
+    }
+
+    private fun sortAndBudget(items: List<SearchResult>): List<SearchResult> {
+        val instant = ArrayList<SearchResult>()
+        val apps = ArrayList<SearchResult.AppResult>()
+        val content = ArrayList<SearchResult>()
+        val fallbackWeb = ArrayList<SearchResult.WebSearch>()
+
+        for (item in items) {
+            when {
+                item.sectionRank == 0 -> instant += item
+                item is SearchResult.AppResult -> apps += item
+                item is SearchResult.WebSearch -> fallbackWeb += item
+                else -> content += item
+            }
+        }
+
+        val prioritizedContent = content.sortedWith(
+            compareBy<SearchResult> { contentBucket(it) }
+                .thenBy { contentIsLowPriority(it) }
+                .thenByDescending { contentPostTimeMs(it) }
+        ).take(MAX_CONTENT_RESULTS)
+
+        return instant + apps + prioritizedContent + fallbackWeb
+    }
+
+    private fun contentBucket(item: SearchResult): Int = when (item) {
+        is SearchResult.NotificationResult -> when {
+            item.isMatchedApp -> 0
+            !item.isLowPriority -> 2
+            else -> 6
+        }
+        is SearchResult.NotificationGroup -> when {
+            item.isMatchedApp -> 0
+            !item.isLowPriority -> 2
+            else -> 6
+        }
+        is SearchResult.SystemCommand -> 1
+        is SearchResult.ShortcutResult -> 3
+        is SearchResult.ContactResult -> 4
+        is SearchResult.NoteResult -> 5
+        else -> 7
+    }
+
+    private fun contentIsLowPriority(item: SearchResult): Boolean = when (item) {
+        is SearchResult.NotificationResult -> item.isLowPriority
+        is SearchResult.NotificationGroup -> item.isLowPriority
+        else -> false
+    }
+
+    private fun contentPostTimeMs(item: SearchResult): Long = when (item) {
+        is SearchResult.NotificationResult -> item.latestPostTimeMs
+        is SearchResult.NotificationGroup -> item.latestPostTimeMs
+        else -> 0L
+    }
+
+    companion object {
+        const val MAX_CONTENT_RESULTS = 2
+    }
+}

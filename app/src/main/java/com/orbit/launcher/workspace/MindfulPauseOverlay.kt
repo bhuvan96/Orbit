@@ -1,0 +1,258 @@
+package com.orbit.launcher.workspace
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.drawable.GradientDrawable
+import android.util.AttributeSet
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SpringPhysics
+import kotlin.math.roundToInt
+
+/**
+ * Calming Mindful Pause overlay shown before opening distraction apps.
+ * Uses a single foreground ValueAnimator cancelled immediately on close (zero background work).
+ */
+class MindfulPauseOverlay @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : FrameLayout(context, attrs) {
+
+    private val scrim = View(context)
+    private val card = LinearLayout(context)
+    private val iconView = ImageView(context)
+    private val titleView = TextView(context)
+    private val subtitleView = TextView(context)
+    private val breathTrack = FrameLayout(context)
+    private val breathFill = View(context)
+    private val stayFocusedBtn = TextView(context)
+    private val openRow = LinearLayout(context)
+    private val open5mBtn = TextView(context)
+    private val open15mBtn = TextView(context)
+    private val openOnceBtn = TextView(context)
+
+    private var palette: OrbitPalette = OrbitTheme.resolve(context)
+    private var pendingEntry: AppEntry? = null
+    private var pendingAnchor: View? = null
+    private var breathAnimator: ValueAnimator? = null
+
+    var onBlurProgress: ((Float) -> Unit)? = null
+    var onProceedLaunch: ((AppEntry, View?, Int) -> Unit)? = null
+    var onClosed: (() -> Unit)? = null
+
+    val isOpen: Boolean get() = visibility == VISIBLE
+
+    init {
+        visibility = GONE
+        isClickable = true
+        isFocusable = true
+
+        addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        scrim.setOnClickListener { close() }
+
+        card.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(22), dp(24), dp(22), dp(20))
+            elevation = dp(14).toFloat()
+        }
+
+        iconView.scaleType = ImageView.ScaleType.FIT_CENTER
+        card.addView(iconView, LinearLayout.LayoutParams(dp(58), dp(58)).apply {
+            bottomMargin = dp(14)
+        })
+
+        titleView.apply {
+            textSize = 19f
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        subtitleView.apply {
+            text = "Take a 2-second breath — is opening this intentional?"
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), dp(14))
+        }
+        card.addView(titleView)
+        card.addView(subtitleView)
+
+        breathTrack.apply {
+            clipToOutline = true
+        }
+        breathTrack.addView(breathFill, FrameLayout.LayoutParams(0, LayoutParams.MATCH_PARENT))
+        card.addView(breathTrack, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(6)).apply {
+            bottomMargin = dp(18)
+        })
+
+        stayFocusedBtn.apply {
+            text = "Stay Focused"
+            textSize = 14.5f
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                close()
+            }
+        }
+        card.addView(stayFocusedBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(10)
+        })
+
+        openRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        open5mBtn.text = "Open 5m"
+        open15mBtn.text = "Open 15m"
+        openOnceBtn.text = "Just once"
+        listOf(
+            open5mBtn to 5,
+            open15mBtn to 15,
+            openOnceBtn to 0
+        ).forEachIndexed { idx, (btn, mins) ->
+            btn.apply {
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                setOnClickListener { proceed(mins) }
+            }
+            openRow.addView(btn, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < 2) marginEnd = dp(6)
+            })
+        }
+        card.addView(openRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        addView(
+            card,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER
+                marginStart = dp(24)
+                marginEnd = dp(24)
+            }
+        )
+
+        applyPalette(palette)
+    }
+
+    fun applyPalette(palette: OrbitPalette) {
+        this.palette = palette
+        scrim.setBackgroundColor(if (palette.isNightMode) 0x99080A0F.toInt() else 0x77EDF0F7.toInt())
+        card.background = GradientDrawable().apply {
+            cornerRadius = dp(28).toFloat()
+            setColor(palette.surfaceContainerHigh)
+            setStroke(dp(1), (0x44 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+        }
+        titleView.setTextColor(palette.onSurface)
+        subtitleView.setTextColor(palette.onSurfaceVariant)
+        breathTrack.background = GradientDrawable().apply {
+            cornerRadius = dp(3).toFloat()
+            setColor(palette.surfaceContainerHighest)
+        }
+        breathFill.background = GradientDrawable().apply {
+            cornerRadius = dp(3).toFloat()
+            setColor(palette.primary)
+        }
+        stayFocusedBtn.background = OrbitUi.rippleCard(palette.primaryContainer, dp(18).toFloat(), palette)
+        stayFocusedBtn.setTextColor(palette.onPrimaryContainer)
+        listOf(open5mBtn, open15mBtn, openOnceBtn).forEach { btn ->
+            btn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
+            btn.setTextColor(palette.onSurfaceVariant)
+        }
+    }
+
+    fun open(entry: AppEntry, anchor: View?, iconPipeline: IconPipeline) {
+        pendingEntry = entry
+        pendingAnchor = anchor
+        titleView.text = "Pause before ${entry.label}"
+        iconPipeline.bind(iconView, entry, dp(58))
+
+        visibility = VISIBLE
+        alpha = 0f
+        card.scaleX = 0.88f
+        card.scaleY = 0.88f
+        setActionsReady(false)
+        onBlurProgress?.invoke(1f)
+
+        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
+
+        breathAnimator?.cancel()
+        breathAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 2200L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val frac = anim.animatedValue as Float
+                val w = breathTrack.width
+                if (w > 0) {
+                    breathFill.layoutParams = breathFill.layoutParams.apply {
+                        width = (w * frac).roundToInt().coerceAtLeast(1)
+                    }
+                    breathFill.requestLayout()
+                }
+                if (frac >= 0.85f && !openOnceBtn.isEnabled) {
+                    setActionsReady(true)
+                }
+            }
+            start()
+        }
+    }
+
+    private fun setActionsReady(ready: Boolean) {
+        val alphaVal = if (ready) 1f else 0.42f
+        listOf(open5mBtn, open15mBtn, openOnceBtn).forEach { btn ->
+            btn.isEnabled = ready
+            btn.alpha = alphaVal
+        }
+    }
+
+    private fun proceed(graceMinutes: Int) {
+        val entry = pendingEntry ?: return
+        val anchor = pendingAnchor
+        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        close {
+            onProceedLaunch?.invoke(entry, anchor, graceMinutes)
+        }
+    }
+
+    fun close(afterClose: (() -> Unit)? = null) {
+        if (visibility != VISIBLE) return
+        breathAnimator?.cancel()
+        breathAnimator = null
+        pendingEntry = null
+        pendingAnchor = null
+        onBlurProgress?.invoke(0f)
+
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 0.9f, stiffness = SpringForce.STIFFNESS_HIGH)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 0.9f, stiffness = SpringForce.STIFFNESS_HIGH)
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            0f,
+            stiffness = SpringForce.STIFFNESS_HIGH,
+            onEnd = {
+                visibility = GONE
+                alpha = 1f
+                onClosed?.invoke()
+                afterClose?.invoke()
+            }
+        )
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+}

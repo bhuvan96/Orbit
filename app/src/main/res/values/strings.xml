@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Orbit</string>
+    <string name="settings_title">Orbit Settings</string>
+    <string name="accessibility_service_label">Orbit Screen Lock</string>
+    <string name="accessibility_service_desc">Used strictly to lock the screen on double-tap without disabling biometric unlock. Reads zero screen content.</string>
+    <string name="search_hint">Search apps, Google, math, notes…</string>
+    <string name="dock_search_hint">Search Orbit &amp; Google</string>
+    <string name="add_widget_cta">+ Add Widget</string>
+    <string name="empty_notes_hint">Use "n " or "t " in search to quick-capture notes &amp; tasks</string>
+</resources>

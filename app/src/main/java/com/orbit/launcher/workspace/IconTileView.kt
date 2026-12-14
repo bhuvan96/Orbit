@@ -1,0 +1,589 @@
+package com.orbit.launcher.workspace
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.util.AttributeSet
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import com.orbit.launcher.R
+import com.orbit.launcher.apps.AppCatalog
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.SpringPhysics
+import com.orbit.launcher.core.WorkspaceItem
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * 2x2 live mini-icon folder drawable rendered from cached app bitmaps.
+ */
+class FolderIconDrawable(
+    private val bgColor: Int,
+    private val strokeColor: Int,
+    private val miniBitmaps: List<Bitmap?>
+) : Drawable() {
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = strokeColor
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+    }
+    private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val rect = RectF()
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val w = b.width().toFloat()
+        val h = b.height().toFloat()
+        val r = w * 0.315f
+        rect.set(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+        canvas.drawRoundRect(rect, r, r, bgPaint)
+        canvas.drawRoundRect(rect, r, r, strokePaint)
+
+        val pad = w * 0.16f
+        val gap = w * 0.08f
+        val cell = (w - pad * 2 - gap) / 2f
+        for (i in 0 until minOf(4, miniBitmaps.size)) {
+            val bmp = miniBitmaps[i] ?: continue
+            if (bmp.isRecycled) continue
+            val col = i % 2
+            val row = i / 2
+            val left = b.left + pad + col * (cell + gap)
+            val top = b.top + pad + row * (cell + gap)
+            rect.set(left, top, left + cell, top + cell)
+            canvas.drawBitmap(bmp, null, rect, bmpPaint)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) {
+        bgPaint.alpha = alpha
+        bmpPaint.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        bmpPaint.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * Reusable lightweight icon tile supporting:
+ * - Spring press feedback
+ * - Tonal unread badge dot
+ * - Tiny upward chevron indicator when a Pop-up Widget is bound
+ * - Vertical swipe-up (>28dp) detection to open Pop-up Widget without breaking horizontal paging.
+ */
+class IconTileView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : LinearLayout(context, attrs) {
+
+    private val iconFrame = FrameLayout(context)
+    private val recentRing = View(context)
+    private val mergeHighlight = View(context)
+    private val iconView = ImageView(context)
+    private val removeBadge = ImageView(context)
+    private val badgeDot = View(context)
+    private val popupCue = ImageView(context)
+    private val labelView = TextView(context)
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val swipeTriggerPx = 28f * resources.displayMetrics.density
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var downX = 0f
+    private var downY = 0f
+    private var longPressArmed = false
+    private var longPressFired = false
+    private var swipeUpFired = false
+    private var swipeDownFired = false
+    private var pressed = false
+    private var editMode = false
+    private var onEditRemove: (() -> Unit)? = null
+
+    var enableLongPressDrag: Boolean = false
+    var onClick: (() -> Unit)? = null
+    var onLongPress: (() -> Unit)? = null
+    var onLongPressArmed: (() -> Unit)? = null
+    var onSwipeUp: (() -> Unit)? = null
+    var onSwipeDown: (() -> Unit)? = null
+    val hasSwipeDownShortcut: Boolean get() = onSwipeDown != null
+
+    private val openArmedMenuRunnable = Runnable {
+        if (longPressArmed && !editMode) {
+            longPressArmed = false
+            longPressFired = true
+            pressed = false
+            SpringPhysics.releaseBounce(this)
+            onLongPress?.invoke()
+        }
+    }
+
+    private val longPressRunnable = Runnable {
+        if (pressed && !swipeUpFired && !editMode) {
+            if (enableLongPressDrag) {
+                longPressArmed = true
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                SpringPhysics.animate(
+                    this,
+                    DynamicAnimation.SCALE_X,
+                    1.06f,
+                    dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                    stiffness = SpringForce.STIFFNESS_MEDIUM
+                )
+                SpringPhysics.animate(
+                    this,
+                    DynamicAnimation.SCALE_Y,
+                    1.06f,
+                    dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                    stiffness = SpringForce.STIFFNESS_MEDIUM
+                )
+                onLongPressArmed?.invoke()
+                mainHandler.postDelayed(openArmedMenuRunnable, 380L)
+            } else {
+                longPressFired = true
+                pressed = false
+                SpringPhysics.releaseBounce(this)
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                onLongPress?.invoke()
+            }
+        }
+    }
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(dp(4), dp(3), dp(4), dp(3))
+        clipChildren = false
+        clipToPadding = false
+
+        val iconSize = dp(59)
+        recentRing.visibility = GONE
+        iconFrame.addView(recentRing, FrameLayout.LayoutParams(iconSize + dp(6), iconSize + dp(6), Gravity.CENTER))
+
+        iconView.scaleType = ImageView.ScaleType.FIT_CENTER
+        iconFrame.addView(iconView, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+
+        mergeHighlight.visibility = GONE
+        iconFrame.addView(
+            mergeHighlight,
+            FrameLayout.LayoutParams(iconSize + dp(8), iconSize + dp(8), Gravity.CENTER)
+        )
+
+        removeBadge.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            elevation = dp(4).toFloat()
+            visibility = GONE
+            setOnClickListener {
+                if (editMode) onEditRemove?.invoke()
+            }
+        }
+        iconFrame.addView(
+            removeBadge,
+            FrameLayout.LayoutParams(dp(22), dp(22)).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+        )
+
+        badgeDot.visibility = GONE
+        iconFrame.addView(
+            badgeDot,
+            FrameLayout.LayoutParams(dp(12), dp(12)).apply {
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = dp(1)
+                marginEnd = dp(1)
+            }
+        )
+
+        popupCue.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_chevron_up))
+            alpha = 0.85f
+            visibility = GONE
+        }
+        iconFrame.addView(
+            popupCue,
+            FrameLayout.LayoutParams(dp(14), dp(14)).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                topMargin = -dp(7)
+            }
+        )
+
+        addView(iconFrame, LayoutParams(iconSize + dp(8), iconSize + dp(8)))
+
+        labelView.apply {
+            textSize = 12f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            includeFontPadding = true
+            setPadding(0, 0, 0, dp(2))
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        addView(
+            labelView,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+            }
+        )
+    }
+
+    fun bindApp(
+        entry: AppEntry,
+        iconPipeline: IconPipeline,
+        palette: OrbitPalette,
+        prefs: OrbitPrefs,
+        badgeCount: Int,
+        hasPopupWidget: Boolean,
+        showLabel: Boolean,
+        iconSizeDp: Int = 59,
+        onSurfaceLabel: Boolean = false,
+        isSuggestedRecent: Boolean = false
+    ) {
+        val px = dp(iconSizeDp)
+        val innerPx = if (isSuggestedRecent) (px * 0.84f).roundToInt() else px
+        contentDescription = if (isSuggestedRecent) "${entry.label} (Recent)" else entry.label
+        iconView.layoutParams = (iconView.layoutParams as FrameLayout.LayoutParams).apply {
+            width = innerPx
+            height = innerPx
+        }
+        iconFrame.layoutParams = (iconFrame.layoutParams as LayoutParams).apply {
+            width = px + dp(8)
+            height = px + dp(8)
+        }
+
+        if (isSuggestedRecent) {
+            val ringSize = px + dp(4)
+            recentRing.layoutParams = (recentRing.layoutParams as FrameLayout.LayoutParams).apply {
+                width = ringSize
+                height = ringSize
+            }
+            recentRing.background = GradientDrawable().apply {
+                cornerRadius = innerPx * 0.315f + (ringSize - innerPx) / 2f
+                setColor((0x1E shl 24) or (palette.primary and 0x00FFFFFF))
+                setStroke(dp(2), (0xB8 shl 24) or (palette.primary and 0x00FFFFFF))
+            }
+            recentRing.visibility = VISIBLE
+        } else {
+            recentRing.visibility = GONE
+        }
+
+        iconPipeline.bind(iconView, entry, innerPx)
+
+        if (showLabel) {
+            labelView.visibility = VISIBLE
+            labelView.text = entry.label
+            if (onSurfaceLabel) {
+                labelView.setTextColor(palette.onSurface)
+                labelView.setShadowLayer(0f, 0f, 0f, 0)
+            } else {
+                labelView.setTextColor(OrbitTheme.homeLabelColor(palette))
+                labelView.setShadowLayer(4f, 0f, 1.5f, OrbitTheme.homeLabelShadowColor(palette))
+            }
+        } else {
+            labelView.visibility = GONE
+        }
+
+        if (badgeCount > 0) {
+            badgeDot.visibility = VISIBLE
+            badgeDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.primary)
+                setStroke(dp(1), palette.surface)
+            }
+        } else {
+            badgeDot.visibility = GONE
+        }
+
+        if (hasPopupWidget) {
+            popupCue.visibility = VISIBLE
+            popupCue.setColorFilter(if (onSurfaceLabel) palette.onSurfaceVariant else OrbitTheme.homeLabelColor(palette))
+        } else {
+            popupCue.visibility = GONE
+        }
+    }
+
+    fun bindFolder(
+        folder: WorkspaceItem.Folder,
+        catalog: AppCatalog,
+        iconPipeline: IconPipeline,
+        palette: OrbitPalette,
+        prefs: OrbitPrefs,
+        badgeCount: Int,
+        showLabel: Boolean,
+        iconSizeDp: Int = 59
+    ) {
+        val px = dp(iconSizeDp)
+        iconView.layoutParams = (iconView.layoutParams as FrameLayout.LayoutParams).apply {
+            width = px
+            height = px
+        }
+        iconFrame.layoutParams = (iconFrame.layoutParams as LayoutParams).apply {
+            width = px + dp(8)
+            height = px + dp(8)
+        }
+        recentRing.visibility = GONE
+        contentDescription = folder.title
+
+        val entries = folder.apps.take(4).map { key -> catalog.find(key) }
+        val coverEntry = if (folder.isCoverFolder) entries.firstOrNull { it != null } else null
+        if (coverEntry != null) {
+            iconPipeline.bind(iconView, coverEntry, px)
+            contentDescription = "${folder.title} (Cover: ${coverEntry.label})"
+            popupCue.visibility = VISIBLE
+            popupCue.setColorFilter(OrbitTheme.homeLabelColor(palette))
+        } else {
+            val folderTag = "folder_${folder.id}_${px}_${entries.joinToString(",") { it?.key?.storageKey.orEmpty() }}"
+            iconView.setTag(R.id.orbit_icon_tag, folderTag)
+
+            val bg = (0xCC shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
+            val stroke = (0x44 shl 24) or (palette.outlineVariant and 0x00FFFFFF)
+            val cachedMinis = entries.map { entry ->
+                entry?.let { iconPipeline.getCached(it, px / 2) }
+            }
+            iconView.setImageDrawable(FolderIconDrawable(bg, stroke, cachedMinis))
+
+            if (entries.any { it != null } && cachedMinis.zip(entries).any { (bmp, entry) -> entry != null && (bmp == null || bmp.isRecycled) }) {
+                iconPipeline.loadFolderIconsAsync(entries, px / 2) { loaded ->
+                    if (iconView.getTag(R.id.orbit_icon_tag) == folderTag) {
+                        iconView.setImageDrawable(FolderIconDrawable(bg, stroke, loaded))
+                    }
+                }
+            }
+            popupCue.visibility = GONE
+        }
+
+        if (showLabel) {
+            labelView.visibility = VISIBLE
+            labelView.text = folder.title
+            labelView.setTextColor(OrbitTheme.homeLabelColor(palette))
+            labelView.setShadowLayer(4f, 0f, 1.5f, OrbitTheme.homeLabelShadowColor(palette))
+        } else {
+            labelView.visibility = GONE
+        }
+
+        updateBadgeCount(badgeCount, palette)
+    }
+
+    fun updateBadgeCount(badgeCount: Int, palette: OrbitPalette) {
+        if (badgeCount > 0) {
+            badgeDot.visibility = VISIBLE
+            badgeDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.primary)
+                setStroke(dp(1), palette.surface)
+            }
+        } else {
+            badgeDot.visibility = GONE
+        }
+    }
+
+    fun setEditMode(enabled: Boolean, palette: OrbitPalette, onRemove: (() -> Unit)? = null) {
+        editMode = enabled
+        onEditRemove = onRemove
+        if (enabled) {
+            removeBadge.visibility = VISIBLE
+            removeBadge.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.primaryContainer)
+                setStroke(dp(1), palette.outlineVariant)
+            }
+            removeBadge.setColorFilter(palette.onPrimaryContainer)
+            badgeDot.visibility = GONE
+        } else {
+            removeBadge.visibility = GONE
+            setMergeHighlight(false, palette)
+        }
+    }
+
+    fun setMergeHighlight(active: Boolean, palette: OrbitPalette) {
+        if (active) {
+            mergeHighlight.visibility = VISIBLE
+            mergeHighlight.background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor((0x28 shl 24) or (palette.primary and 0x00FFFFFF))
+                setStroke(dp(2), palette.primary)
+            }
+            SpringPhysics.animate(
+                this,
+                DynamicAnimation.SCALE_X,
+                1.10f,
+                dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                stiffness = SpringForce.STIFFNESS_MEDIUM
+            )
+            SpringPhysics.animate(
+                this,
+                DynamicAnimation.SCALE_Y,
+                1.10f,
+                dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                stiffness = SpringForce.STIFFNESS_MEDIUM
+            )
+        } else {
+            mergeHighlight.visibility = GONE
+            if (scaleX != 1f || scaleY != 1f) {
+                SpringPhysics.animate(
+                    this,
+                    DynamicAnimation.SCALE_X,
+                    1f,
+                    dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                    stiffness = SpringForce.STIFFNESS_MEDIUM
+                )
+                SpringPhysics.animate(
+                    this,
+                    DynamicAnimation.SCALE_Y,
+                    1f,
+                    dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                    stiffness = SpringForce.STIFFNESS_MEDIUM
+                )
+            }
+        }
+    }
+
+    fun isPointInRemoveBadge(localX: Float, localY: Float): Boolean {
+        if (!editMode || removeBadge.visibility != VISIBLE) return false
+        val frameLeft = iconFrame.left
+        val frameTop = iconFrame.top
+        val sl = dp(8).toFloat()
+        return localX in (frameLeft + removeBadge.left - sl)..(frameLeft + removeBadge.right + sl) &&
+            localY in (frameTop + removeBadge.top - sl)..(frameTop + removeBadge.bottom + sl)
+    }
+
+    fun exportDragBitmap(): Bitmap? {
+        if (width <= 0 || height <= 0) return null
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val badgeWasVisible = removeBadge.visibility
+        removeBadge.visibility = INVISIBLE
+        draw(c)
+        removeBadge.visibility = badgeWasVisible
+        return bmp
+    }
+
+    fun cancelPendingLongPress() {
+        mainHandler.removeCallbacks(longPressRunnable)
+        mainHandler.removeCallbacks(openArmedMenuRunnable)
+        longPressArmed = false
+        longPressFired = false
+        pressed = false
+        SpringPhysics.cancel(this, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(this, DynamicAnimation.SCALE_Y)
+        scaleX = 1f
+        scaleY = 1f
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (editMode) return true
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                longPressArmed = false
+                longPressFired = false
+                swipeUpFired = false
+                swipeDownFired = false
+                pressed = true
+                SpringPhysics.pressDown(this)
+                mainHandler.removeCallbacks(longPressRunnable)
+                mainHandler.removeCallbacks(openArmedMenuRunnable)
+                val timeoutMs = if (enableLongPressDrag) 320L else ViewConfiguration.getLongPressTimeout().toLong()
+                mainHandler.postDelayed(longPressRunnable, timeoutMs)
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - downX
+                val dy = event.y - downY
+                if (!longPressArmed && (abs(dx) > touchSlop * 0.65f || abs(dy) > touchSlop * 0.65f)) {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                }
+                if (!longPressArmed && !swipeUpFired && !swipeDownFired && !longPressFired && onSwipeUp != null &&
+                    dy < -swipeTriggerPx && abs(dy) > abs(dx) * 1.3f
+                ) {
+                    swipeUpFired = true
+                    pressed = false
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    SpringPhysics.releaseBounce(this)
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onSwipeUp?.invoke()
+                } else if (!longPressArmed && !swipeUpFired && !swipeDownFired && !longPressFired && onSwipeDown != null &&
+                    dy > swipeTriggerPx && dy > abs(dx) * 1.35f
+                ) {
+                    swipeDownFired = true
+                    pressed = false
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    SpringPhysics.releaseBounce(this)
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onSwipeDown?.invoke()
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                mainHandler.removeCallbacks(longPressRunnable)
+                mainHandler.removeCallbacks(openArmedMenuRunnable)
+                if (longPressArmed) {
+                    longPressArmed = false
+                    longPressFired = true
+                    pressed = false
+                    SpringPhysics.releaseBounce(this)
+                    onLongPress?.invoke()
+                    return true
+                }
+                val wasPressed = pressed
+                pressed = false
+                SpringPhysics.releaseBounce(this)
+                if (wasPressed && !longPressFired && !swipeUpFired && !swipeDownFired) {
+                    onClick?.invoke()
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                mainHandler.removeCallbacks(longPressRunnable)
+                mainHandler.removeCallbacks(openArmedMenuRunnable)
+                longPressArmed = false
+                pressed = false
+                SpringPhysics.releaseBounce(this)
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDetachedFromWindow() {
+        mainHandler.removeCallbacks(longPressRunnable)
+        mainHandler.removeCallbacks(openArmedMenuRunnable)
+        super.onDetachedFromWindow()
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+}

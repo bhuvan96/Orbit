@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="orbit_widget_radius">24dp</dimen>
+    <dimen name="orbit_card_radius">24dp</dimen>
+    <dimen name="orbit_pill_radius">28dp</dimen>
+    <dimen name="orbit_tile_icon_size">59dp</dimen>
+    <dimen name="orbit_dock_icon_size">59dp</dimen>
+    <dimen name="orbit_drawer_icon_size">56dp</dimen>
+    <dimen name="orbit_screen_margin_h">16dp</dimen>
+</resources>

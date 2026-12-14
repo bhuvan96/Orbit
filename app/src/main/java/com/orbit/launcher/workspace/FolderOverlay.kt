@@ -1,0 +1,395 @@
+package com.orbit.launcher.workspace
+
+import android.content.Context
+import android.graphics.drawable.GradientDrawable
+import android.util.AttributeSet
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import com.orbit.launcher.R
+import com.orbit.launcher.apps.AppCatalog
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.OrbitLayout
+import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SpringPhysics
+import com.orbit.launcher.core.WorkspaceItem
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Hardware-blurred Material 3 Folder modal with inline title editing, app additions,
+ * and expressive long-press actions per app.
+ */
+class FolderOverlay @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : FrameLayout(context, attrs) {
+
+    private val scrim = View(context)
+    private val card = LinearLayout(context)
+    private val header = LinearLayout(context)
+    private val titleEdit = EditText(context)
+    private val coverBtn = TextView(context)
+    private val ungroupBtn = TextView(context)
+    private val addBtn = ImageView(context)
+    private val closeBtn = ImageView(context)
+    private val grid = GridLayout(context)
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var palette: OrbitPalette = OrbitTheme.resolve(context)
+    private var currentFolder: WorkspaceItem.Folder? = null
+    private var armedEntry: AppEntry? = null
+    private var armedTile: IconTileView? = null
+    private var armedDownX = 0f
+    private var armedDownY = 0f
+
+    var onBlurProgress: ((Float) -> Unit)? = null
+    var onRenameFolder: ((String, String) -> Unit)? = null
+    var onToggleCoverMode: ((WorkspaceItem.Folder) -> Unit)? = null
+    var onAppClick: ((AppEntry, View) -> Unit)? = null
+    var onAddAppsToFolder: ((WorkspaceItem.Folder) -> Unit)? = null
+    var onUngroupFolder: ((WorkspaceItem.Folder) -> Unit)? = null
+    var onMoveOutOfFolder: ((String, AppEntry) -> Unit)? = null
+    var onRemoveFromFolder: ((String, AppEntry) -> Unit)? = null
+    var onBeginFolderDrag: ((String, AppEntry, IconTileView, Float, Float, Float, Float) -> Boolean)? = null
+    var onAppInfo: ((AppEntry) -> Unit)? = null
+    var onClosed: (() -> Unit)? = null
+
+    val isOpen: Boolean get() = visibility == VISIBLE
+
+    init {
+        visibility = GONE
+        isClickable = true
+
+        addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        scrim.setOnClickListener { close() }
+
+        card.apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(18))
+            elevation = dp(12).toFloat()
+        }
+
+        header.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), 0, dp(2), dp(12))
+        }
+        titleEdit.apply {
+            background = null
+            textSize = 18f
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    commitRename()
+                    clearFocus()
+                    true
+                } else false
+            }
+        }
+        coverBtn.apply {
+            text = "Cover"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener {
+                val folder = currentFolder ?: return@setOnClickListener
+                val toggled = folder.copy(isCoverFolder = !folder.isCoverFolder)
+                currentFolder = toggled
+                updateCoverButtonUi(toggled.isCoverFolder)
+                onToggleCoverMode?.invoke(folder)
+            }
+        }
+        ungroupBtn.apply {
+            text = "Ungroup"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener {
+                val folder = currentFolder ?: return@setOnClickListener
+                close()
+                onUngroupFolder?.invoke(folder)
+            }
+        }
+        addBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_add))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setOnClickListener {
+                val folder = currentFolder ?: return@setOnClickListener
+                close()
+                onAddAppsToFolder?.invoke(folder)
+            }
+        }
+        closeBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setOnClickListener { close() }
+        }
+        header.addView(titleEdit, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(
+            coverBtn,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(4)
+            }
+        )
+        header.addView(
+            ungroupBtn,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(4)
+            }
+        )
+        header.addView(addBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) })
+        header.addView(closeBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+
+        card.addView(header)
+        grid.columnCount = 3
+        card.addView(grid, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        addView(
+            card,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER
+                marginStart = dp(24)
+                marginEnd = dp(24)
+            }
+        )
+
+        applyPalette(palette)
+    }
+
+    fun applyPalette(palette: OrbitPalette) {
+        this.palette = palette
+        scrim.setBackgroundColor(if (palette.isNightMode) 0x88080A0F.toInt() else 0x66EDF0F7.toInt())
+        card.background = GradientDrawable().apply {
+            cornerRadius = dp(28).toFloat()
+            setColor(palette.surfaceContainerHigh)
+            setStroke(dp(1), (0x44 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+        }
+        titleEdit.setTextColor(palette.onSurface)
+        updateCoverButtonUi(currentFolder?.isCoverFolder == true)
+        ungroupBtn.setTextColor(palette.onSurface)
+        ungroupBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(16).toFloat(), palette)
+        addBtn.setColorFilter(palette.primary)
+        addBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(17).toFloat(), palette)
+        closeBtn.setColorFilter(palette.onSurfaceVariant)
+        closeBtn.background = OrbitUi.rippleCard(0x00000000, dp(17).toFloat(), palette)
+    }
+
+    fun open(
+        folder: WorkspaceItem.Folder,
+        layout: OrbitLayout,
+        catalog: AppCatalog,
+        iconPipeline: IconPipeline,
+        prefs: OrbitPrefs,
+        badges: Map<String, Int>
+    ) {
+        currentFolder = folder
+        armedEntry = null
+        armedTile = null
+        titleEdit.setText(folder.title)
+        updateCoverButtonUi(folder.isCoverFolder)
+        grid.removeAllViews()
+        grid.columnCount = if (folder.apps.size <= 4) 2 else 3
+
+        for (key in folder.apps) {
+            val entry = catalog.find(key) ?: continue
+            val tile = IconTileView(context)
+            tile.enableLongPressDrag = onBeginFolderDrag != null
+            tile.onLongPressArmed = {
+                armedEntry = entry
+                armedTile = tile
+                requestDisallowInterceptTouchEvent(true)
+            }
+            tile.bindApp(
+                entry = entry,
+                iconPipeline = iconPipeline,
+                palette = palette,
+                prefs = prefs,
+                badgeCount = badges[entry.key.packageName] ?: 0,
+                hasPopupWidget = layout.popupWidgets.containsKey(entry.key.storageKey),
+                showLabel = true,
+                iconSizeDp = 56,
+                onSurfaceLabel = true
+            )
+            tile.onClick = {
+                close()
+                onAppClick?.invoke(entry, tile)
+            }
+            tile.onLongPress = {
+                armedEntry = null
+                armedTile = null
+                showFolderAppMenu(folder, entry)
+            }
+            val lp = GridLayout.LayoutParams().apply {
+                width = 0
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+            }
+            grid.addView(tile, lp)
+        }
+
+        visibility = VISIBLE
+        alpha = 0f
+        card.scaleX = 0.85f
+        card.scaleY = 0.85f
+        onBlurProgress?.invoke(1f)
+        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
+    }
+
+    fun close() {
+        if (visibility != VISIBLE) return
+        commitRename()
+        onBlurProgress?.invoke(0f)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            0f,
+            stiffness = SpringForce.STIFFNESS_HIGH,
+            onEnd = {
+                visibility = GONE
+                alpha = 1f
+                onClosed?.invoke()
+            }
+        )
+    }
+
+    private fun updateCoverButtonUi(isCover: Boolean) {
+        coverBtn.background = OrbitUi.rippleCard(
+            fillColor = if (isCover) palette.primaryContainer else palette.surfaceContainerHighest,
+            radiusPx = dp(16).toFloat(),
+            palette = palette
+        )
+        coverBtn.setTextColor(if (isCover) palette.onPrimaryContainer else palette.onSurface)
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                armedEntry = null
+                armedTile = null
+                armedDownX = ev.x
+                armedDownY = ev.y
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val entry = armedEntry
+                val tile = armedTile
+                val folder = currentFolder
+                if (entry != null && tile != null && folder != null) {
+                    val dx = ev.x - armedDownX
+                    val dy = ev.y - armedDownY
+                    if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
+                        armedEntry = null
+                        armedTile = null
+                        tile.cancelPendingLongPress()
+                        val selfWin = IntArray(2)
+                        val tileWin = IntArray(2)
+                        getLocationInWindow(selfWin)
+                        tile.getLocationInWindow(tileWin)
+                        val offsetX = (selfWin[0] + armedDownX - tileWin[0]).coerceIn(0f, tile.width.toFloat())
+                        val offsetY = (selfWin[1] + armedDownY - tileWin[1]).coerceIn(0f, tile.height.toFloat())
+                        val started = onBeginFolderDrag?.invoke(
+                            folder.id,
+                            entry,
+                            tile,
+                            ev.rawX,
+                            ev.rawY,
+                            offsetX,
+                            offsetY
+                        ) == true
+                        if (started) {
+                            close()
+                            return true
+                        }
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                armedEntry = null
+                armedTile = null
+            }
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    private fun commitRename() {
+        val folder = currentFolder ?: return
+        val next = titleEdit.text?.toString()?.trim().orEmpty()
+        if (next.isNotEmpty() && next != folder.title) {
+            onRenameFolder?.invoke(folder.id, next)
+        }
+    }
+
+    private fun showFolderAppMenu(folder: WorkspaceItem.Folder, entry: AppEntry) {
+        OrbitUi.createBottomSheet(
+            context = context,
+            palette = palette,
+            title = entry.label,
+            subtitle = "In ${folder.title}"
+        ) { sheet, col ->
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_apps,
+                    title = "Move to Home Screen",
+                    pos = OrbitUi.SegmentPos.TOP,
+                    tintPrimary = true
+                ) {
+                    sheet.dismiss()
+                    close()
+                    onMoveOutOfFolder?.invoke(folder.id, entry)
+                }
+            )
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_delete,
+                    title = "Remove from Folder",
+                    pos = OrbitUi.SegmentPos.MIDDLE
+                ) {
+                    sheet.dismiss()
+                    close()
+                    onRemoveFromFolder?.invoke(folder.id, entry)
+                }
+            )
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_info,
+                    title = "App Info",
+                    pos = OrbitUi.SegmentPos.BOTTOM
+                ) {
+                    sheet.dismiss()
+                    close()
+                    onAppInfo?.invoke(entry)
+                }
+            )
+        }.show()
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+}
