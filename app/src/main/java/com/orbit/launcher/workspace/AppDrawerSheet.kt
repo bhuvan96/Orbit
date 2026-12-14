@@ -444,6 +444,65 @@ class AppDrawerSheet @JvmOverloads constructor(
 
     private var dragDownInHeader = false
 
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (armedTile != null && disallowIntercept) {
+            // Keep RecyclerView from scrolling while armed, without setting FLAG_DISALLOW_INTERCEPT
+            // on AppDrawerSheet or DragRootFrameLayout.
+            return
+        }
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (isOpen) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    armedEntry = null
+                    armedTile = null
+                    armedDownX = ev.x
+                    armedDownY = ev.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val entry = armedEntry
+                    val tile = armedTile
+                    if (entry != null && tile != null) {
+                        val dx = ev.x - armedDownX
+                        val dy = ev.y - armedDownY
+                        if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
+                            armedEntry = null
+                            armedTile = null
+                            tile.cancelPendingLongPress()
+                            parent?.requestDisallowInterceptTouchEvent(false)
+                            val selfWin = IntArray(2)
+                            val tileWin = IntArray(2)
+                            getLocationInWindow(selfWin)
+                            tile.getLocationInWindow(tileWin)
+                            val downWinX = selfWin[0] + armedDownX
+                            val downWinY = selfWin[1] + armedDownY
+                            val offsetX = (downWinX - tileWin[0]).coerceIn(0f, tile.width.toFloat())
+                            val offsetY = (downWinY - tileWin[1]).coerceIn(0f, tile.height.toFloat())
+                            if (onBeginDrawerDrag?.invoke(entry, tile, ev.rawX, ev.rawY, offsetX, offsetY) == true) {
+                                val cancelEv = MotionEvent.obtain(ev)
+                                cancelEv.action = MotionEvent.ACTION_CANCEL
+                                super.dispatchTouchEvent(cancelEv)
+                                cancelEv.recycle()
+                                return true
+                            }
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (armedTile != null) {
+                        armedEntry = null
+                        armedTile = null
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         if (!isOpen) return false
         when (ev.actionMasked) {
@@ -452,37 +511,11 @@ class AppDrawerSheet @JvmOverloads constructor(
                 dragDownY = ev.y
                 dragDownRawX = ev.rawX
                 dragDownRawY = ev.rawY
-                armedEntry = null
-                armedTile = null
-                armedDownX = ev.x
-                armedDownY = ev.y
                 dragDownInHeader = ev.y < contentCol.top + bodyFrame.top
                 pullingToClose = false
             }
             MotionEvent.ACTION_MOVE -> {
-                val entry = armedEntry
-                val tile = armedTile
-                if (entry != null && tile != null) {
-                    val dx = ev.x - armedDownX
-                    val dy = ev.y - armedDownY
-                    if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
-                        armedEntry = null
-                        armedTile = null
-                        tile.cancelPendingLongPress()
-                        val selfWin = IntArray(2)
-                        val tileWin = IntArray(2)
-                        getLocationInWindow(selfWin)
-                        tile.getLocationInWindow(tileWin)
-                        val downWinX = selfWin[0] + armedDownX
-                        val downWinY = selfWin[1] + armedDownY
-                        val offsetX = (downWinX - tileWin[0]).coerceIn(0f, tile.width.toFloat())
-                        val offsetY = (downWinY - tileWin[1]).coerceIn(0f, tile.height.toFloat())
-                        if (onBeginDrawerDrag?.invoke(entry, tile, ev.rawX, ev.rawY, offsetX, offsetY) == true) {
-                            return false
-                        }
-                    }
-                    return false
-                }
+                if (armedTile != null) return false
                 val dx = ev.rawX - dragDownRawX
                 val dy = ev.rawY - dragDownRawY
                 val canPull = dragDownInHeader || !recycler.canScrollVertically(-1)
@@ -494,8 +527,6 @@ class AppDrawerSheet @JvmOverloads constructor(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 pullingToClose = false
                 dragDownInHeader = false
-                armedEntry = null
-                armedTile = null
             }
         }
         return false

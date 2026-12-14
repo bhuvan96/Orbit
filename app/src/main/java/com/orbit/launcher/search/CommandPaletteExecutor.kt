@@ -35,9 +35,13 @@ internal class CommandPaletteExecutor(
     private val onLaunchAppProvider: () -> ((AppEntry, View) -> Unit)?
 ) {
 
-    fun findAppByPackage(packageName: String): AppEntry? {
+    fun findAppByPackage(packageName: String, userSerial: Long? = null): AppEntry? {
         if (packageName.isBlank()) return null
-        return appCatalogProvider()?.snapshot?.value?.apps?.firstOrNull { it.key.packageName == packageName }
+        val apps = appCatalogProvider()?.snapshot?.value?.apps ?: return null
+        if (userSerial != null) {
+            apps.firstOrNull { it.key.packageName == packageName && it.key.userSerial == userSerial }?.let { return it }
+        }
+        return apps.firstOrNull { it.key.packageName == packageName }
     }
 
     fun executeResult(item: SearchResult, anchor: View) {
@@ -102,7 +106,7 @@ internal class CommandPaletteExecutor(
             }
             is SearchResult.ShortcutResult -> {
                 appLauncher?.launchShortcut(item.shortcut, anchor)
-                findAppByPackage(item.shortcut.`package`)?.let { appLauncher?.recordLaunch(it) }
+                findAppByPackage(item.shortcut.`package`, item.userSerial)?.let { appLauncher?.recordLaunch(it) }
                 onClose()
             }
             is SearchResult.NotificationResult -> {

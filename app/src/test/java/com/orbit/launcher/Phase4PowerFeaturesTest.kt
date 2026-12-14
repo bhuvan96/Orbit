@@ -53,6 +53,12 @@ class Phase4PowerFeaturesTest {
         assertTrue(nowTokyo.value.contains("9:00 PM"))
         assertEquals("Asia/Tokyo", nowTokyo.detail)
 
+        val multiWordCity = ExpressionEngine.evaluate("3pm new york", fixedNow, ZoneId.of("UTC")) as ExpressionMatch.Answer
+        assertEquals("8:00 PM local", multiWordCity.value)
+
+        val multiWordHongKong = ExpressionEngine.evaluate("10am hong kong", fixedNow, ZoneId.of("UTC")) as ExpressionMatch.Answer
+        assertEquals("2:00 AM local", multiWordHongKong.value)
+
         assertNull(ExpressionEngine.evaluate("3pm mars to venus", fixedNow, local))
     }
 
@@ -308,6 +314,20 @@ class Phase4PowerFeaturesTest {
         val movedToDock = deduped.moveHomeItemToDock(0, "sc_compose", dockInsertIndex = 0, maxDockSlots = 4)
         assertTrue(movedToDock.pages[0].items.isEmpty())
         assertTrue(movedToDock.dock.single() is WorkspaceItem.Shortcut)
+
+        // Pinning a shortcut into a full Dock relocates the displaced Dock item safely to Home Page 0
+        val fullDockLayout = OrbitLayout(
+            pages = listOf(HomePage(id = "p0", items = emptyList())),
+            dock = listOf(
+                WorkspaceItem.App("d1", AppKey("com.a", "A")),
+                WorkspaceItem.App("d2", AppKey("com.b", "B")),
+                WorkspaceItem.App("d3", AppKey("com.c", "C"))
+            )
+        )
+        val afterPinDock = fullDockLayout.pinShortcutToDock(shortcut, maxDockSlots = 3)
+        assertEquals(3, afterPinDock.dock.size)
+        assertTrue(afterPinDock.dock.last() is WorkspaceItem.Shortcut)
+        assertEquals("d3", afterPinDock.pages[0].items.single().id)
 
         // Backup JSON round-trip preserves WorkspaceItem.Shortcut + gesture preferences
         val cameraKey = AppKey("com.google.android.GoogleCamera", "Camera")

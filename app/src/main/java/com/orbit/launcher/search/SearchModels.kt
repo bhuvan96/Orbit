@@ -71,7 +71,8 @@ sealed interface SearchResult {
         override val id: String,
         val shortcut: ShortcutInfo,
         val label: String,
-        val appLabel: String
+        val appLabel: String,
+        val userSerial: Long = 0L
     ) : SearchResult {
         override val sectionRank: Int = 3
     }

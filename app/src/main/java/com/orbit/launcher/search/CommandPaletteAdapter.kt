@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
 internal class CommandPaletteAdapter(
     private val paletteProvider: () -> OrbitPalette,
     private val iconPipelineProvider: () -> IconPipeline?,
-    private val findAppByPackage: (String) -> AppEntry?,
+    private val findAppByPackage: (String, Long?) -> AppEntry?,
     private val isGroupExpanded: (String) -> Boolean,
     private val onResultClick: (SearchResult, View) -> Unit,
     private val onToggleNotificationGroup: (String, Int) -> Unit,
@@ -193,14 +193,12 @@ internal class CommandPaletteAdapter(
                     val pipeline = iconPipelineProvider()
                     if (pipeline != null) {
                         icon.setPadding(0, 0, 0, 0)
-                        val um = card.context.getSystemService(android.os.UserManager::class.java)
-                        val serial = runCatching { um?.getSerialNumberForUser(item.shortcut.userHandle) ?: 0L }.getOrDefault(0L)
                         pipeline.bindShortcut(
                             imageView = icon,
                             packageName = item.shortcut.`package`,
                             shortcutId = item.shortcut.id,
-                            userSerial = serial,
-                            parentEntry = findAppByPackage(item.shortcut.`package`),
+                            userSerial = item.userSerial,
+                            parentEntry = findAppByPackage(item.shortcut.`package`, item.userSerial),
                             sizePx = dp(34),
                             shortcutInfo = item.shortcut,
                             showParentBadge = true
@@ -403,7 +401,7 @@ internal class CommandPaletteAdapter(
         }
 
         private fun bindPackageIconOrGlyph(packageName: String, fallbackResId: Int, palette: OrbitPalette) {
-            val app = findAppByPackage(packageName)
+            val app = findAppByPackage(packageName, null)
             val pipeline = iconPipelineProvider()
             if (app != null && pipeline != null) {
                 icon.setPadding(0, 0, 0, 0)

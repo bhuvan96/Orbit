@@ -543,10 +543,13 @@ internal object OrbitLayoutEngine {
                 it.shortcutId == shortcut.shortcutId &&
                 it.userSerial == shortcut.userSerial
         }.toMutableList()
+        val pagesList = layout.effectivePages().toMutableList()
         while (nextDock.size >= maxDockSlots && maxDockSlots > 0) {
-            nextDock.removeAt(nextDock.lastIndex)
+            val evicted = nextDock.removeAt(nextDock.lastIndex).withSlot(-1)
+            val home0 = pagesList[0]
+            pagesList[0] = home0.copy(items = home0.items + evicted)
         }
         nextDock.add(shortcut.withSlot(-1))
-        return layout.copy(dock = nextDock)
+        return layout.withPages(pagesList).copy(dock = nextDock)
     }
 }

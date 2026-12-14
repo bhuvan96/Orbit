@@ -47,7 +47,7 @@ object ExpressionEngine {
         RegexOption.IGNORE_CASE
     )
     private val TIME_CONV_REGEX = Regex(
-        """^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+([a-zA-Z/_]+)\s*$""",
+        """^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+([a-zA-Z/_ ]+)\s*$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -511,7 +511,7 @@ object ExpressionEngine {
 
         val m = TIME_CONV_REGEX.matchEntire(q) ?: return null
         val parsedTime = parseClockTime(m.groupValues[1], m.groupValues[2], m.groupValues[3]) ?: return null
-        val zoneKey = m.groupValues[4].lowercase(Locale.US)
+        val zoneKey = m.groupValues[4].trim().lowercase(Locale.US)
         val srcZone = resolveZone(zoneKey) ?: return null
 
         val todayInSrc = ZonedDateTime.ofInstant(now, srcZone).toLocalDate()

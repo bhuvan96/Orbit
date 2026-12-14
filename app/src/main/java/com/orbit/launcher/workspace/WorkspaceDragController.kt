@@ -309,6 +309,7 @@ class WorkspaceDragController(
 
         isDragging = true
         isSettlingDrop = false
+        rootOverlay.requestDisallowInterceptTouchEvent(false)
         dragOrigin = origin
         sourcePageIdx = pageIndex
         activePageIdx = pageIndex

@@ -114,7 +114,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     private val adapter: CommandPaletteAdapter = CommandPaletteAdapter(
         paletteProvider = { palette },
         iconPipelineProvider = { iconPipeline },
-        findAppByPackage = { executor.findAppByPackage(it) },
+        findAppByPackage = { pkg, userSerial -> executor.findAppByPackage(pkg, userSerial) },
         isGroupExpanded = { it in expandedNotifGroups },
         onResultClick = { item, anchor -> executor.executeResult(item, anchor) },
         onToggleNotificationGroup = { groupId, position -> toggleNotificationGroup(groupId, position) },

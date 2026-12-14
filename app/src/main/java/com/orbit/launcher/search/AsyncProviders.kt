@@ -112,7 +112,9 @@ class ShortcutSearchProvider(
             val queryFlags = LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
                 LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
                 LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
-            val byPkg = catalog.snapshot.value.apps.associateBy { it.key.packageName }
+            val catalogApps = catalog.snapshot.value.apps
+            val byPkgAndSerial = catalogApps.associateBy { it.key.packageName to it.key.userSerial }
+            val byPkgFallback = catalogApps.associateBy { it.key.packageName }
             val profiles = runCatching { la.profiles }.getOrNull().orEmpty()
                 .ifEmpty { listOf(Process.myUserHandle()) }
             for (profile in profiles) {
@@ -124,7 +126,9 @@ class ShortcutSearchProvider(
                 for (s in shortcuts) {
                     val label = (s.shortLabel ?: s.longLabel)?.toString()?.trim().orEmpty()
                     if (label.isEmpty()) continue
-                    val appLabel = byPkg[s.`package`]?.label ?: s.`package`
+                    val appLabel = byPkgAndSerial[s.`package` to serial]?.label
+                        ?: byPkgFallback[s.`package`]?.label
+                        ?: s.`package`
                     candidates += ShortcutCandidate(
                         id = s.id,
                         packageName = s.`package`,
@@ -142,7 +146,8 @@ class ShortcutSearchProvider(
                 id = "sc_${c.packageName}_${c.id}_${c.userSerial}",
                 shortcut = c.payload,
                 label = c.shortcutLabel,
-                appLabel = c.appLabel
+                appLabel = c.appLabel,
+                userSerial = c.userSerial
             )
         }
     }
