@@ -1,0 +1,398 @@
+package com.orbit.launcher.widgets
+
+import android.app.Activity
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
+import android.content.Intent
+import android.graphics.Typeface
+import android.os.Build
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import com.orbit.launcher.AppGraph
+import com.orbit.launcher.R
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.core.HomePage
+import com.orbit.launcher.core.HomeWidgetItem
+import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.PopupWidgetBinding
+import com.orbit.launcher.workspace.HomeCockpitView
+import java.util.UUID
+import kotlin.math.roundToInt
+
+internal enum class WidgetTarget {
+    STACK,
+    FEED,
+    POPUP_APP
+}
+
+/**
+ * Pure JVM-testable cell span calculation for newly picked AppWidgets.
+ */
+internal object WidgetSpanMath {
+
+    fun computeNaturalSpan(
+        minWidthDp: Int,
+        minHeightDp: Int,
+        targetCellWidth: Int,
+        targetCellHeight: Int,
+        cols: Int,
+        rows: Int
+    ): Pair<Int, Int> {
+        val rawC = if (targetCellWidth > 0) {
+            targetCellWidth
+        } else {
+            ((minWidthDp + 30) / 70f).roundToInt()
+        }
+        val rawR = if (targetCellHeight > 0) {
+            targetCellHeight
+        } else {
+            ((minHeightDp + 30) / 70f).roundToInt()
+        }
+        return rawC.coerceIn(1, cols.coerceAtLeast(1)) to
+            rawR.coerceIn(1, (rows - 1).coerceAtLeast(1))
+    }
+}
+
+/**
+ * Coordinates AppWidget picking, binding, configuration, stacking, placement handoff,
+ * popup-widget binding, feed-widget binding, and the Widget action sheet.
+ */
+internal class LauncherWidgetCoordinator(
+    private val activity: Activity,
+    private val graph: AppGraph,
+    private val currentHomePageIndexProvider: () -> Int,
+    private val launchBindIntent: (Intent) -> Unit,
+    private val onNavigateToHomePage: (pageIndex: Int, afterScroll: () -> Unit) -> Unit,
+    private val obtainHomePageView: (HomePage, Int) -> HomeCockpitView
+) {
+    private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+    private var pendingWidgetProvider: AppWidgetProviderInfo? = null
+    private var pendingWidgetTarget: WidgetTarget = WidgetTarget.STACK
+    private var pendingWidgetPageIndex: Int = 0
+    private var pendingStackTargetWidgetId: String? = null
+    private var pendingPopupApp: AppEntry? = null
+
+    fun beginPickWidget(
+        target: WidgetTarget,
+        filterPackage: String? = null,
+        pageIndex: Int = currentHomePageIndexProvider(),
+        stackTargetWidgetId: String? = null,
+        popupApp: AppEntry? = null
+    ) {
+        pendingStackTargetWidgetId = stackTargetWidgetId
+        if (target == WidgetTarget.POPUP_APP) {
+            pendingPopupApp = popupApp
+        }
+        WidgetPickerSheet.show(activity, filterPackage) { info ->
+            val widgetId = graph.widgetHost.allocateAppWidgetId()
+            pendingWidgetId = widgetId
+            pendingWidgetProvider = info
+            pendingWidgetTarget = target
+            pendingWidgetPageIndex = pageIndex
+
+            val bound = runCatching {
+                graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, info.profile, info.provider, null)
+            }.getOrDefault(false)
+
+            if (bound) {
+                maybeConfigureOrCommitWidget(widgetId, info)
+            } else {
+                val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile)
+                }
+                launchBindIntent(intent)
+            }
+        }
+    }
+
+    fun onBindResult(resultCode: Int) {
+        val id = pendingWidgetId
+        val info = pendingWidgetProvider
+        if (resultCode == Activity.RESULT_OK && id != AppWidgetManager.INVALID_APPWIDGET_ID && info != null) {
+            maybeConfigureOrCommitWidget(id, info)
+        } else {
+            cleanupPendingWidget()
+        }
+    }
+
+    fun onConfigureResult(resultCode: Int) {
+        val id = pendingWidgetId
+        val info = pendingWidgetProvider
+        if (resultCode == Activity.RESULT_OK && id != AppWidgetManager.INVALID_APPWIDGET_ID && info != null) {
+            commitWidget(id, info)
+        } else {
+            cleanupPendingWidget()
+        }
+    }
+
+    private fun maybeConfigureOrCommitWidget(widgetId: Int, info: AppWidgetProviderInfo) {
+        if (info.configure != null) {
+            runCatching {
+                graph.widgetHost.startAppWidgetConfigureActivityForResult(
+                    activity,
+                    widgetId,
+                    0,
+                    REQUEST_CONFIGURE_WIDGET,
+                    null
+                )
+            }.onFailure { commitWidget(widgetId, info) }
+        } else {
+            commitWidget(widgetId, info)
+        }
+    }
+
+    private fun commitWidget(widgetId: Int, info: AppWidgetProviderInfo) {
+        when (pendingWidgetTarget) {
+            WidgetTarget.STACK -> {
+                val pIdx = pendingWidgetPageIndex
+                val stackTargetId = pendingStackTargetWidgetId
+                val prefs = graph.store.prefs.value
+                val curLayout = graph.store.layout.value
+                val pages = curLayout.effectivePages()
+                val page = pages.getOrNull(pIdx) ?: pages.firstOrNull()
+                if (page != null) {
+                    val cols = prefs.gridColumns.coerceIn(3, 6)
+                    val rows = page.gridRows(pIdx == 0, prefs.gridRows)
+                    if (stackTargetId != null) {
+                        graph.store.updateLayout { layout ->
+                            layout.withUpdatedPage(pIdx) { p ->
+                                p.addWidgetToExistingItem(stackTargetId, widgetId, cols, rows)
+                            }
+                        }
+                    } else {
+                        val (colSpan, rowSpan) = computeNaturalWidgetSpan(info, cols, rows)
+                        val (bestCol, bestRow) = page.findBestWidgetPlacement(colSpan, rowSpan, cols, rows)
+                        val newWidget = HomeWidgetItem(
+                            id = "widget_${UUID.randomUUID()}",
+                            widgetIds = listOf(widgetId),
+                            activeIndex = 0,
+                            col = bestCol,
+                            row = bestRow,
+                            colSpan = colSpan,
+                            rowSpan = rowSpan
+                        )
+                        onNavigateToHomePage(pIdx) {
+                            obtainHomePageView(page, pIdx).beginWidgetPlacement(newWidget, isNew = true)
+                        }
+                    }
+                }
+            }
+            WidgetTarget.FEED -> {
+                val oldId = graph.store.layout.value.feedWidgetId
+                if (oldId > 0) runCatching { graph.widgetHost.deleteAppWidgetId(oldId) }
+                graph.store.updateLayout { it.copy(feedWidgetId = widgetId) }
+            }
+            WidgetTarget.POPUP_APP -> {
+                val app = pendingPopupApp
+                if (app == null) {
+                    runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
+                } else {
+                    val old = graph.store.layout.value.popupWidgets[app.key.storageKey]
+                    if (old != null) runCatching { graph.widgetHost.deleteAppWidgetId(old.appWidgetId) }
+                    val binding = PopupWidgetBinding(
+                        appStorageKey = app.key.storageKey,
+                        appWidgetId = widgetId,
+                        providerComponent = info.provider.flattenToString()
+                    )
+                    graph.store.updateLayout { cur ->
+                        cur.copy(popupWidgets = cur.popupWidgets + (app.key.storageKey to binding))
+                    }
+                    Toast.makeText(activity, "Swipe up on ${app.label} to open widget", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        pendingWidgetProvider = null
+        pendingStackTargetWidgetId = null
+        pendingPopupApp = null
+    }
+
+    private fun computeNaturalWidgetSpan(
+        info: AppWidgetProviderInfo,
+        cols: Int,
+        rows: Int
+    ): Pair<Int, Int> {
+        val targetW = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) info.targetCellWidth else 0
+        val targetH = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) info.targetCellHeight else 0
+        return WidgetSpanMath.computeNaturalSpan(
+            minWidthDp = info.minWidth,
+            minHeightDp = info.minHeight,
+            targetCellWidth = targetW,
+            targetCellHeight = targetH,
+            cols = cols,
+            rows = rows
+        )
+    }
+
+    fun cleanupPendingWidget() {
+        if (pendingWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            runCatching { graph.widgetHost.deleteAppWidgetId(pendingWidgetId) }
+        }
+        pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        pendingWidgetProvider = null
+        pendingStackTargetWidgetId = null
+        pendingPopupApp = null
+    }
+
+    fun showWidgetMenu(pageIndex: Int, widgetItem: HomeWidgetItem) {
+        val palette = OrbitTheme.resolve(activity)
+        val activeId = widgetItem.widgetIds.getOrNull(
+            widgetItem.activeIndex.coerceIn(0, (widgetItem.widgetIds.size - 1).coerceAtLeast(0))
+        )
+        val activeInfo = activeId?.let { runCatching { graph.widgetManager.getAppWidgetInfo(it) }.getOrNull() }
+        val widgetTitle = activeInfo?.let { runCatching { it.loadLabel(activity.packageManager) }.getOrNull() } ?: "Widget"
+
+        OrbitUi.createBottomSheet(
+            context = activity,
+            palette = palette,
+            title = widgetTitle,
+            subtitle = "Screen ${pageIndex + 1} • ${widgetItem.colSpan}×${widgetItem.rowSpan}" +
+                if (widgetItem.widgetIds.size > 1) " • Stack (${widgetItem.widgetIds.size})" else ""
+        ) { sheet, col ->
+            val quickBar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            fun quickBtn(iconRes: Int, label: String, accent: Boolean, isLast: Boolean, onClick: () -> Unit) {
+                val btn = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(6), dp(10), dp(6), dp(10))
+                    background = OrbitUi.rippleCard(
+                        fillColor = if (accent) palette.primaryContainer else palette.surfaceContainerHighest,
+                        radiusPx = dp(18).toFloat(),
+                        palette = palette
+                    )
+                    val ic = ImageView(activity).apply {
+                        setImageDrawable(ContextCompat.getDrawable(activity, iconRes))
+                        setColorFilter(if (accent) palette.onPrimaryContainer else palette.onSurface)
+                    }
+                    val tv = TextView(activity).apply {
+                        text = label
+                        textSize = 11.5f
+                        maxLines = 1
+                        gravity = Gravity.CENTER
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(if (accent) palette.onPrimaryContainer else palette.onSurface)
+                        setPadding(0, dp(4), 0, 0)
+                    }
+                    addView(ic, LinearLayout.LayoutParams(dp(20), dp(20)))
+                    addView(tv)
+                    setOnClickListener { onClick() }
+                }
+                quickBar.addView(
+                    btn,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (!isLast) marginEnd = dp(6)
+                    }
+                )
+            }
+
+            quickBtn(R.drawable.ic_reorder, "Move & Resize", accent = true, isLast = false) {
+                sheet.dismiss()
+                val page = graph.store.layout.value.effectivePages().getOrNull(pageIndex) ?: return@quickBtn
+                obtainHomePageView(page, pageIndex).beginWidgetPlacement(widgetItem, isNew = false)
+            }
+            quickBtn(R.drawable.ic_add, "Stack +", accent = false, isLast = false) {
+                sheet.dismiss()
+                beginPickWidget(WidgetTarget.STACK, pageIndex = pageIndex, stackTargetWidgetId = widgetItem.id)
+            }
+            quickBtn(R.drawable.ic_delete, "Remove", accent = false, isLast = true) {
+                sheet.dismiss()
+                val prefs = graph.store.prefs.value
+                var removedId: Int? = null
+                graph.store.updateLayout { cur ->
+                    cur.withUpdatedPage(pageIndex) { p ->
+                        val rows = p.gridRows(pageIndex == 0, prefs.gridRows)
+                        val (nextPage, popped) = p.removeWidgetFromItem(
+                            widgetItemId = widgetItem.id,
+                            removeIndex = widgetItem.activeIndex,
+                            cols = prefs.gridColumns.coerceIn(3, 6),
+                            rows = rows
+                        )
+                        removedId = popped
+                        nextPage
+                    }
+                }
+                removedId?.let { runCatching { graph.widgetHost.deleteAppWidgetId(it) } }
+            }
+
+            col.addView(
+                quickBar,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+
+            val extraRows = ArrayList<Pair<Triple<Int, String, String?>, () -> Unit>>()
+            if (activeId != null && activeInfo?.configure != null) {
+                extraRows += Triple(R.drawable.ic_tune, "Configure Widget", "Adjust widget settings") to {
+                    sheet.dismiss()
+                    runCatching {
+                        graph.widgetHost.startAppWidgetConfigureActivityForResult(
+                            activity,
+                            activeId,
+                            0,
+                            REQUEST_RECONFIGURE_WIDGET,
+                            null
+                        )
+                    }
+                }
+            }
+            if (widgetItem.widgetIds.size > 1) {
+                val curIdx = widgetItem.activeIndex.coerceIn(0, widgetItem.widgetIds.lastIndex)
+                extraRows += Triple(
+                    R.drawable.ic_next,
+                    "Next in Stack (${curIdx + 1}/${widgetItem.widgetIds.size})",
+                    "Swipe widget up/down anytime to cycle"
+                ) to {
+                    sheet.dismiss()
+                    val prefs = graph.store.prefs.value
+                    val next = (curIdx + 1) % widgetItem.widgetIds.size
+                    graph.store.updateLayout { cur ->
+                        cur.withUpdatedPage(pageIndex) { p ->
+                            val rows = p.gridRows(pageIndex == 0, prefs.gridRows)
+                            p.cycleWidgetInItem(widgetItem.id, next, prefs.gridColumns.coerceIn(3, 6), rows)
+                        }
+                    }
+                }
+            }
+
+            extraRows.forEachIndexed { idx, (meta, action) ->
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = activity,
+                        palette = palette,
+                        iconRes = meta.first,
+                        title = meta.second,
+                        subtitle = meta.third,
+                        pos = OrbitUi.SegmentPos.forIndex(idx, extraRows.size),
+                        tintPrimary = false,
+                        bottomMarginDp = if (idx < extraRows.lastIndex) 2 else 0,
+                        onClick = action
+                    ).also { view ->
+                        if (idx == 0) {
+                            (view.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10)
+                        }
+                    }
+                )
+            }
+        }.show()
+    }
+
+    private fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).roundToInt()
+
+    companion object {
+        const val REQUEST_CONFIGURE_WIDGET = 7701
+        const val REQUEST_RECONFIGURE_WIDGET = 7702
+    }
+}

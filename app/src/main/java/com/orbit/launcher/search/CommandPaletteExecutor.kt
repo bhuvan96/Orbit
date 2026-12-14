@@ -1,0 +1,180 @@
+package com.orbit.launcher.search
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.AlarmClock
+import android.view.View
+import android.widget.Toast
+import com.orbit.launcher.apps.AppCatalog
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.AppLauncher
+import com.orbit.launcher.core.FocusMode
+import com.orbit.launcher.core.PendingIntentHelper
+import com.orbit.launcher.smartspace.OrbitNotificationListener
+
+/**
+ * Pure selection and action execution coordinator for Command Palette results and clipboard clips.
+ */
+internal class CommandPaletteExecutor(
+    private val context: Context,
+    private val appLauncherProvider: () -> AppLauncher?,
+    private val quickCaptureStoreProvider: () -> QuickCaptureStore?,
+    private val appCatalogProvider: () -> AppCatalog?,
+    private val onClose: () -> Unit,
+    private val onToggleNotificationGroup: (groupId: String) -> Unit,
+    private val onOpenAudioOutputProvider: () -> (() -> Unit)?,
+    private val onSelectFocusModeProvider: () -> ((FocusMode) -> Unit)?,
+    private val onLaunchAppProvider: () -> ((AppEntry, View) -> Unit)?
+) {
+
+    fun findAppByPackage(packageName: String): AppEntry? {
+        if (packageName.isBlank()) return null
+        return appCatalogProvider()?.snapshot?.value?.apps?.firstOrNull { it.key.packageName == packageName }
+    }
+
+    fun executeResult(item: SearchResult, anchor: View) {
+        val appLauncher = appLauncherProvider()
+        when (item) {
+            is SearchResult.Calculation -> {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("Calculation", item.formattedResult))
+                Toast.makeText(context, "Copied ${item.formattedResult}", Toast.LENGTH_SHORT).show()
+                onClose()
+            }
+            is SearchResult.TimerAction -> {
+                val intent = if (item.isTimer) {
+                    Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                        putExtra(AlarmClock.EXTRA_LENGTH, item.durationSeconds)
+                        putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    }
+                } else {
+                    Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                        putExtra(AlarmClock.EXTRA_HOUR, item.hour24)
+                        putExtra(AlarmClock.EXTRA_MINUTES, item.minute)
+                    }
+                }
+                appLauncher?.safeStartIntent(intent)
+                onClose()
+            }
+            is SearchResult.QuickCaptureAction -> {
+                quickCaptureStoreProvider()?.commitCapture(item)
+                Toast.makeText(
+                    context,
+                    if (item.isTask) "Task saved" else "Note saved",
+                    Toast.LENGTH_SHORT
+                ).show()
+                onClose()
+            }
+            is SearchResult.SystemCommand -> {
+                when (item.commandId) {
+                    "audio_output" -> onOpenAudioOutputProvider()?.invoke() ?: SystemCommands.execute(context, item.commandId)
+                    "focus_all" -> onSelectFocusModeProvider()?.invoke(FocusMode.ALL)
+                    "focus_work" -> onSelectFocusModeProvider()?.invoke(FocusMode.WORK)
+                    "focus_personal" -> onSelectFocusModeProvider()?.invoke(FocusMode.PERSONAL)
+                    "focus_evening" -> onSelectFocusModeProvider()?.invoke(FocusMode.EVENING)
+                    else -> SystemCommands.execute(context, item.commandId)
+                }
+                onClose()
+            }
+            is SearchResult.AppResult -> {
+                val launchHandler = onLaunchAppProvider()
+                if (launchHandler != null) {
+                    onClose()
+                    launchHandler(item.entry, anchor)
+                } else {
+                    appLauncher?.launch(item.entry, anchor)
+                    onClose()
+                }
+            }
+            is SearchResult.ShortcutResult -> {
+                appLauncher?.launchShortcut(item.shortcut, anchor)
+                findAppByPackage(item.shortcut.`package`)?.let { appLauncher?.recordLaunch(it) }
+                onClose()
+            }
+            is SearchResult.NotificationResult -> {
+                val launched = PendingIntentHelper.sendOrLaunchPackage(context, item.contentIntent, item.packageName)
+                if (launched) {
+                    findAppByPackage(item.packageName)?.let { appLauncher?.recordLaunch(it) }
+                    if (item.packageName.isNotBlank()) {
+                        OrbitNotificationListener.dismissPackageNotifications(
+                            packageName = item.packageName,
+                            fallbackKey = item.notificationKey.takeIf { item.autoCancel && it.isNotBlank() }
+                        )
+                    } else if (item.autoCancel && item.notificationKey.isNotBlank()) {
+                        OrbitNotificationListener.dismissNotification(item.notificationKey)
+                    }
+                }
+                onClose()
+            }
+            is SearchResult.NotificationGroup -> {
+                onToggleNotificationGroup(item.id)
+            }
+            is SearchResult.ContactResult -> {
+                val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(item.phoneNumber)}"))
+                appLauncher?.safeStartIntent(dial)
+                onClose()
+            }
+            is SearchResult.NoteResult -> {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("Note", item.note.text))
+                Toast.makeText(context, "Copied note", Toast.LENGTH_SHORT).show()
+                onClose()
+            }
+            is SearchResult.WebSearch -> {
+                GoogleSearchHelper.searchQuery(context, item.query)
+                onClose()
+            }
+        }
+    }
+
+    fun executeExpandedNotification(entry: NotificationEntry, groupDismissKeys: List<String>) {
+        val appLauncher = appLauncherProvider()
+        val launched = PendingIntentHelper.sendOrLaunchPackage(context, entry.contentIntent, entry.packageName)
+        if (launched) {
+            findAppByPackage(entry.packageName)?.let { appLauncher?.recordLaunch(it) }
+            if (entry.packageName.isNotBlank()) {
+                OrbitNotificationListener.dismissPackageNotifications(
+                    packageName = entry.packageName,
+                    fallbackKey = entry.key.takeIf { entry.autoCancel && it.isNotBlank() }
+                )
+            }
+            if (groupDismissKeys.isNotEmpty()) {
+                OrbitNotificationListener.dismissNotifications(groupDismissKeys)
+            }
+        }
+        onClose()
+    }
+
+    fun handleClipTap(clip: ClipboardItem) {
+        val appLauncher = appLauncherProvider()
+        when (clip.kind) {
+            ClipKind.LINK -> {
+                val url = if (clip.text.startsWith("http", ignoreCase = true)) clip.text else "https://${clip.text}"
+                appLauncher?.safeStartIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                onClose()
+            }
+            ClipKind.PHONE -> {
+                appLauncher?.safeStartIntent(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(clip.text)}")))
+                onClose()
+            }
+            ClipKind.CODE, ClipKind.TEXT -> {
+                context.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("Clip", clip.text))
+                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                onClose()
+            }
+        }
+    }
+
+    companion object {
+        fun selectPrimaryGoResult(results: List<SearchResult>): SearchResult? {
+            val instant = results.firstOrNull { it.sectionRank == 0 }
+            if (instant != null) return instant
+            return results.firstOrNull { it is SearchResult.AppResult }
+                ?: results.firstOrNull()
+        }
+    }
+}

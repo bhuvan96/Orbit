@@ -1,42 +1,28 @@
 package com.orbit.launcher
 
-import android.Manifest
-import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.os.Bundle
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.BackEventCompat
-import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.dynamicanimation.animation.DynamicAnimation
-import androidx.dynamicanimation.animation.SpringForce
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.recyclerview.widget.DiffUtil
-import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.CatalogSnapshot
 import com.orbit.launcher.apps.IconRenderStyle
 import com.orbit.launcher.apps.ProfileKind
 import com.orbit.launcher.core.AppKey
@@ -45,32 +31,25 @@ import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.HomePage
-import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitLayout
+import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
-import com.orbit.launcher.core.PopupWidgetBinding
-import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.SwipeDownAction
 import com.orbit.launcher.core.WallpaperDepthEngine
-import com.orbit.launcher.core.WidgetPlacement
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.search.ClipboardVault
 import com.orbit.launcher.search.CommandPaletteOverlay
 import com.orbit.launcher.search.GoogleSearchHelper
 import com.orbit.launcher.search.SystemCommands
-import com.orbit.launcher.smartspace.AudioOutputDevice
 import com.orbit.launcher.smartspace.AudioRouteKind
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceCard
+import com.orbit.launcher.widgets.LauncherWidgetCoordinator
 import com.orbit.launcher.widgets.PopupWidgetOverlay
-import com.orbit.launcher.widgets.WidgetPickerSheet
-import com.orbit.launcher.workspace.AppActionMenu
+import com.orbit.launcher.widgets.WidgetTarget
 import com.orbit.launcher.workspace.AppDrawerSheet
-import com.orbit.launcher.workspace.AppPickerSheet
-import com.orbit.launcher.workspace.AudioOutputSheet
-import com.orbit.launcher.workspace.DockResolver
 import com.orbit.launcher.workspace.DockView
 import com.orbit.launcher.workspace.DragOrigin
 import com.orbit.launcher.workspace.DragRootFrameLayout
@@ -79,7 +58,7 @@ import com.orbit.launcher.workspace.FolderOverlay
 import com.orbit.launcher.workspace.HomeCockpitView
 import com.orbit.launcher.workspace.MindfulPauseOverlay
 import com.orbit.launcher.workspace.PageIndicatorView
-import com.orbit.launcher.workspace.SwipeShortcutPickerSheet
+import com.orbit.launcher.workspace.WorkspaceActionsCoordinator
 import com.orbit.launcher.workspace.WorkspaceDragController
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -97,8 +76,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var bottomChrome: LinearLayout
     private lateinit var pageIndicatorView: PageIndicatorView
     private lateinit var dockView: DockView
-    private lateinit var editBottomBar: LinearLayout
-    private val editBottomActionViews = ArrayList<Triple<LinearLayout, ImageView, TextView>>(3)
+    private lateinit var editBottomBar: EditModeBottomBar
     private lateinit var drawerSheet: AppDrawerSheet
     private lateinit var paletteOverlay: CommandPaletteOverlay
     private lateinit var folderOverlay: FolderOverlay
@@ -107,27 +85,15 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var blurEngine: BlurEngine
     private lateinit var wallpaperDepthEngine: WallpaperDepthEngine
     private lateinit var dragController: WorkspaceDragController
+    private lateinit var widgetCoordinator: LauncherWidgetCoordinator
+    private lateinit var workspaceActions: WorkspaceActionsCoordinator
 
     private val clipboardVault = ClipboardVault()
     private val mindfulGraceUntilMs = HashMap<String, Long>()
     private val homePageViews = LinkedHashMap<String, HomeCockpitView>()
-    private val editModeUndoStack = ArrayDeque<OrbitLayout>()
+    private val editModeUndoStack = EditModeUndoStack()
     private var latestSmartspaceCards: List<SmartspaceCard> = emptyList()
     private var latestRenderPayload: RenderPayload? = null
-
-    private enum class WidgetTarget {
-        STACK,
-        FEED,
-        POPUP_APP
-    }
-
-    private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
-    private var pendingWidgetProvider: AppWidgetProviderInfo? = null
-    private var pendingWidgetTarget: WidgetTarget = WidgetTarget.STACK
-    private var pendingWidgetPageIndex: Int = 0
-    private var pendingStackTargetWidgetId: String? = null
-    private var pendingPopupApp: AppEntry? = null
-    private var pendingAudioSwitchDevice: AudioOutputDevice? = null
 
     private var feedPageEnabled: Boolean = true
     private var currentPagerPageIds: List<String> = emptyList()
@@ -143,47 +109,21 @@ class LauncherActivity : AppCompatActivity() {
     private val bindWidgetLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val id = pendingWidgetId
-        val info = pendingWidgetProvider
-        if (result.resultCode == RESULT_OK && id != AppWidgetManager.INVALID_APPWIDGET_ID && info != null) {
-            maybeConfigureOrCommitWidget(id, info)
-        } else {
-            cleanupPendingWidget()
-        }
+        widgetCoordinator.onBindResult(result.resultCode)
     }
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_CONFIGURE_WIDGET) {
-            val id = pendingWidgetId
-            val info = pendingWidgetProvider
-            if (resultCode == RESULT_OK && id != AppWidgetManager.INVALID_APPWIDGET_ID && info != null) {
-                commitWidget(id, info)
-            } else {
-                cleanupPendingWidget()
-            }
+        if (requestCode == LauncherWidgetCoordinator.REQUEST_CONFIGURE_WIDGET) {
+            widgetCoordinator.onConfigureResult(resultCode)
         }
     }
 
     private val bluetoothRoutingPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        val target = pendingAudioSwitchDevice
-        pendingAudioSwitchDevice = null
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
-            PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) ==
-            PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            graph.smartspace.audioOutputSource.onInactive()
-            graph.smartspace.audioOutputSource.onActive()
-            if (target != null) {
-                graph.smartspace.audioOutputSource.switchToDevice(target, this)
-            }
-        } else if (target != null) {
-            com.orbit.launcher.smartspace.AudioOutputController.openSystemOutputSwitcher(this)
-        }
+        workspaceActions.onBluetoothPermissionsResult()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -202,7 +142,17 @@ class LauncherActivity : AppCompatActivity() {
         feedPane = FeedPaneView(this)
         pageIndicatorView = PageIndicatorView(this)
         dockView = DockView(this)
-        editBottomBar = buildEditBottomBar()
+        editBottomBar = EditModeBottomBar(
+            context = this,
+            onAddApps = { workspaceActions.showAddAppsToHomeSheet(currentHomePageIndex()) },
+            onAddWidgets = {
+                widgetCoordinator.beginPickWidget(WidgetTarget.STACK, pageIndex = currentHomePageIndex())
+            },
+            onWallpaperAndStyle = {
+                exitAllEditModes()
+                runCatching { startActivity(Intent(Intent.ACTION_SET_WALLPAPER)) }
+            }
+        )
         bottomChrome = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
@@ -216,7 +166,7 @@ class LauncherActivity : AppCompatActivity() {
             )
             addView(dockView, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(
-                editBottomBar,
+                editBottomBar.view,
                 LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dp(6)
                 }
@@ -247,164 +197,46 @@ class LauncherActivity : AppCompatActivity() {
         rootFrame.addView(mindfulPauseOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(rootFrame)
 
-        dragController = WorkspaceDragController(
-            context = this,
-            rootOverlay = rootFrame,
-            homePager = pager,
-            pageProvider = { idx ->
-                graph.store.layout.value.effectivePages().getOrNull(idx)?.id?.let { homePageViews[it] }
+        widgetCoordinator = LauncherWidgetCoordinator(
+            activity = this,
+            graph = graph,
+            currentHomePageIndexProvider = { currentHomePageIndex() },
+            launchBindIntent = { bindWidgetLauncher.launch(it) },
+            onNavigateToHomePage = { pageIdx, afterScroll ->
+                val targetPos = (if (feedPageEnabled) 1 else 0) + pageIdx
+                if (pager.currentItem != targetPos) {
+                    pager.setCurrentItem(targetPos, false)
+                }
+                pager.post { afterScroll() }
             },
-            pageCountProvider = {
-                graph.store.layout.value.effectivePages().size
-            },
-            onNavigateToPage = { targetIdx, createTrailing ->
-                if (targetIdx < 0 || targetIdx >= OrbitLayout.MAX_HOME_PAGES) {
-                    false
-                } else {
-                    if (createTrailing) {
-                        graph.store.updateLayout { it.addHomePage("page_${UUID.randomUUID()}") }
-                        setupPager(
-                            showFeed = graph.store.prefs.value.showFeedPage,
-                            pages = graph.store.layout.value.effectivePages(),
-                            jumpToHome = false
-                        )
-                    }
-                    val homeStart = if (feedPageEnabled) 1 else 0
-                    val count = graph.store.layout.value.effectivePages().size
-                    if (targetIdx < count) {
-                        pager.setCurrentItem(homeStart + targetIdx, true)
-                        true
-                    } else {
-                        false
-                    }
-                }
-            },
-            onCommitMove = { srcPageIdx, itemId, dstPageIdx, dstSlotIdx ->
-                val prefs = graph.store.prefs.value
-                var resolvedPage = dstPageIdx
-                updateLayoutWithEditUndo { cur ->
-                    val (nextLayout, actualDest) = cur.moveItemToPageSlot(
-                        fromPageIndex = srcPageIdx,
-                        itemId = itemId,
-                        toPageIndex = dstPageIdx,
-                        targetSlot = dstSlotIdx,
-                        gridColumns = prefs.gridColumns,
-                        gridRows = prefs.gridRows,
-                        newPageIdProvider = { "page_${UUID.randomUUID()}" }
-                    )
-                    resolvedPage = actualDest
-                    nextLayout
-                }
-                if (resolvedPage != dstPageIdx) {
-                    pager.post {
-                        val homeStart = if (feedPageEnabled) 1 else 0
-                        val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
-                        pager.setCurrentItem(homeStart + safe, true)
-                    }
-                }
-            },
-            onCommitGroup = { srcPageIdx, srcItemId, dstPageIdx, dstItemId ->
-                updateLayoutWithEditUndo { cur ->
-                    cur.groupItemAcrossPages(
-                        fromPageIndex = srcPageIdx,
-                        draggedItemId = srcItemId,
-                        toPageIndex = dstPageIdx,
-                        targetItemId = dstItemId,
-                        newFolderId = "folder_${UUID.randomUUID()}"
-                    ).first
-                }
-            },
-            dockView = dockView,
-            onCommitDropToDock = { origin, srcPageIdx, folderId, itemId, appKey, dockInsertIdx ->
-                val dockCap = graph.store.prefs.value.gridColumns.coerceIn(4, 5)
-                val maxPinned = (dockCap - if (graph.store.prefs.value.showRecentDockApp) 1 else 0).coerceAtLeast(3)
-                updateLayoutWithEditUndo { cur ->
-                    when (origin) {
-                        DragOrigin.HOME_PAGE -> cur.moveHomeItemToDock(srcPageIdx, itemId, dockInsertIdx, maxPinned)
-                        DragOrigin.DOCK -> {
-                            val fromIdx = cur.dock.indexOfFirst { it.id == itemId }
-                            if (fromIdx >= 0) cur.moveDockItem(fromIdx, dockInsertIdx.coerceIn(0, cur.dock.lastIndex)) else cur
-                        }
-                        DragOrigin.FOLDER -> {
-                            if (folderId != null && appKey != null) {
-                                cur.moveFolderAppToDock(
-                                    folderId = folderId,
-                                    appKey = appKey,
-                                    dockInsertIndex = dockInsertIdx,
-                                    newItemId = "dock_${UUID.randomUUID()}",
-                                    maxDockSlots = maxPinned
-                                )
-                            } else cur
-                        }
-                    }
-                }
-            },
-            onCommitDockToHome = { dockItemId, dstPageIdx, dstSlotIdx, mergeTargetId ->
-                val prefs = graph.store.prefs.value
-                var resolvedPage = dstPageIdx
-                updateLayoutWithEditUndo { cur ->
-                    val (movedLayout, actualDest) = cur.moveDockItemToHomeSlot(
-                        dockItemId = dockItemId,
-                        toPageIndex = dstPageIdx,
-                        targetSlot = dstSlotIdx,
-                        gridColumns = prefs.gridColumns,
-                        gridRows = prefs.gridRows,
-                        newPageIdProvider = { "page_${UUID.randomUUID()}" }
-                    )
-                    resolvedPage = actualDest
-                    if (mergeTargetId != null) {
-                        movedLayout.groupItemAcrossPages(
-                            fromPageIndex = actualDest,
-                            draggedItemId = dockItemId,
-                            toPageIndex = actualDest,
-                            targetItemId = mergeTargetId,
-                            newFolderId = "folder_${UUID.randomUUID()}"
-                        ).first
-                    } else movedLayout
-                }
-                if (resolvedPage != dstPageIdx) {
-                    pager.post {
-                        val homeStart = if (feedPageEnabled) 1 else 0
-                        val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
-                        pager.setCurrentItem(homeStart + safe, true)
-                    }
-                }
-            },
-            onCommitFolderToHome = { folderId, appKey, dstPageIdx, dstSlotIdx, mergeTargetId ->
-                val prefs = graph.store.prefs.value
-                val newItemId = "home_${UUID.randomUUID()}"
-                var resolvedPage = dstPageIdx
-                updateLayoutWithEditUndo { cur ->
-                    val (movedLayout, actualDest) = cur.moveFolderAppToHomeSlot(
-                        folderId = folderId,
-                        appKey = appKey,
-                        toPageIndex = dstPageIdx,
-                        targetSlot = dstSlotIdx,
-                        newItemId = newItemId,
-                        gridColumns = prefs.gridColumns,
-                        gridRows = prefs.gridRows,
-                        newPageIdProvider = { "page_${UUID.randomUUID()}" }
-                    )
-                    resolvedPage = actualDest
-                    if (mergeTargetId != null) {
-                        movedLayout.groupItemAcrossPages(
-                            fromPageIndex = actualDest,
-                            draggedItemId = newItemId,
-                            toPageIndex = actualDest,
-                            targetItemId = mergeTargetId,
-                            newFolderId = "folder_${UUID.randomUUID()}"
-                        ).first
-                    } else movedLayout
-                }
-                if (resolvedPage != dstPageIdx) {
-                    pager.post {
-                        val homeStart = if (feedPageEnabled) 1 else 0
-                        val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
-                        pager.setCurrentItem(homeStart + safe, true)
-                    }
-                }
-            }
+            obtainHomePageView = { page, idx -> obtainHomePageView(page, idx) }
         )
+
+        workspaceActions = WorkspaceActionsCoordinator(
+            context = this,
+            graph = graph,
+            currentHomePageIndexProvider = { currentHomePageIndex() },
+            updateLayoutWithEditUndo = { transform -> updateLayoutWithEditUndo(transform) },
+            onSetHomeEditMode = { pageId, enabled -> setHomeEditMode(pageId, enabled) },
+            onNavigateToHomePage = { destIndex ->
+                val targetPos = (if (feedPageEnabled) 1 else 0) + destIndex
+                pager.setCurrentItem(targetPos, true)
+            },
+            onBindPopupWidget = { targetApp ->
+                widgetCoordinator.beginPickWidget(
+                    target = WidgetTarget.POPUP_APP,
+                    filterPackage = targetApp.key.packageName,
+                    popupApp = targetApp
+                )
+            },
+            onOpenFolder = { folder, sourceView -> openFolderOverlay(folder, sourceView) },
+            onOpenPalette = { initial -> paletteOverlay.open(initial) },
+            onLaunchAppWithMindfulCheck = { entry, source -> launchAppWithMindfulCheck(entry, source) },
+            onRequestBluetoothPermissions = { perms -> bluetoothRoutingPermLauncher.launch(perms) },
+            rootAnchorProvider = { rootFrame }
+        )
+
+        dragController = createDragController()
         rootFrame.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (r - l != oldR - oldL || b - t != oldB - oldT) {
                 updateHomeGestureExclusion()
@@ -431,6 +263,165 @@ class LauncherActivity : AppCompatActivity() {
         setupBackNavigation()
         ViewCompat.requestApplyInsets(rootFrame)
     }
+
+    private fun createDragController(): WorkspaceDragController = WorkspaceDragController(
+        context = this,
+        rootOverlay = rootFrame,
+        homePager = pager,
+        pageProvider = { idx ->
+            graph.store.layout.value.effectivePages().getOrNull(idx)?.id?.let { homePageViews[it] }
+        },
+        pageCountProvider = {
+            graph.store.layout.value.effectivePages().size
+        },
+        onNavigateToPage = { targetIdx, createTrailing ->
+            if (targetIdx < 0 || targetIdx >= OrbitLayout.MAX_HOME_PAGES) {
+                false
+            } else {
+                if (createTrailing) {
+                    graph.store.updateLayout { it.addHomePage("page_${UUID.randomUUID()}") }
+                    setupPager(
+                        showFeed = graph.store.prefs.value.showFeedPage,
+                        pages = graph.store.layout.value.effectivePages(),
+                        jumpToHome = false
+                    )
+                }
+                val homeStart = if (feedPageEnabled) 1 else 0
+                val count = graph.store.layout.value.effectivePages().size
+                if (targetIdx < count) {
+                    pager.setCurrentItem(homeStart + targetIdx, true)
+                    true
+                } else {
+                    false
+                }
+            }
+        },
+        onCommitMove = { srcPageIdx, itemId, dstPageIdx, dstSlotIdx ->
+            val prefs = graph.store.prefs.value
+            var resolvedPage = dstPageIdx
+            updateLayoutWithEditUndo { cur ->
+                val (nextLayout, actualDest) = cur.moveItemToPageSlot(
+                    fromPageIndex = srcPageIdx,
+                    itemId = itemId,
+                    toPageIndex = dstPageIdx,
+                    targetSlot = dstSlotIdx,
+                    gridColumns = prefs.gridColumns,
+                    gridRows = prefs.gridRows,
+                    newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                )
+                resolvedPage = actualDest
+                nextLayout
+            }
+            if (resolvedPage != dstPageIdx) {
+                pager.post {
+                    val homeStart = if (feedPageEnabled) 1 else 0
+                    val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+                    pager.setCurrentItem(homeStart + safe, true)
+                }
+            }
+        },
+        onCommitGroup = { srcPageIdx, srcItemId, dstPageIdx, dstItemId ->
+            updateLayoutWithEditUndo { cur ->
+                cur.groupItemAcrossPages(
+                    fromPageIndex = srcPageIdx,
+                    draggedItemId = srcItemId,
+                    toPageIndex = dstPageIdx,
+                    targetItemId = dstItemId,
+                    newFolderId = "folder_${UUID.randomUUID()}"
+                ).first
+            }
+        },
+        dockView = dockView,
+        onCommitDropToDock = { origin, srcPageIdx, folderId, itemId, appKey, dockInsertIdx ->
+            val dockCap = graph.store.prefs.value.gridColumns.coerceIn(4, 5)
+            val maxPinned = (dockCap - if (graph.store.prefs.value.showRecentDockApp) 1 else 0).coerceAtLeast(3)
+            updateLayoutWithEditUndo { cur ->
+                when (origin) {
+                    DragOrigin.HOME_PAGE -> cur.moveHomeItemToDock(srcPageIdx, itemId, dockInsertIdx, maxPinned)
+                    DragOrigin.DOCK -> {
+                        val fromIdx = cur.dock.indexOfFirst { it.id == itemId }
+                        if (fromIdx >= 0) cur.moveDockItem(fromIdx, dockInsertIdx.coerceIn(0, cur.dock.lastIndex)) else cur
+                    }
+                    DragOrigin.FOLDER -> {
+                        if (folderId != null && appKey != null) {
+                            cur.moveFolderAppToDock(
+                                folderId = folderId,
+                                appKey = appKey,
+                                dockInsertIndex = dockInsertIdx,
+                                newItemId = "dock_${UUID.randomUUID()}",
+                                maxDockSlots = maxPinned
+                            )
+                        } else cur
+                    }
+                }
+            }
+        },
+        onCommitDockToHome = { dockItemId, dstPageIdx, dstSlotIdx, mergeTargetId ->
+            val prefs = graph.store.prefs.value
+            var resolvedPage = dstPageIdx
+            updateLayoutWithEditUndo { cur ->
+                val (movedLayout, actualDest) = cur.moveDockItemToHomeSlot(
+                    dockItemId = dockItemId,
+                    toPageIndex = dstPageIdx,
+                    targetSlot = dstSlotIdx,
+                    gridColumns = prefs.gridColumns,
+                    gridRows = prefs.gridRows,
+                    newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                )
+                resolvedPage = actualDest
+                if (mergeTargetId != null) {
+                    movedLayout.groupItemAcrossPages(
+                        fromPageIndex = actualDest,
+                        draggedItemId = dockItemId,
+                        toPageIndex = actualDest,
+                        targetItemId = mergeTargetId,
+                        newFolderId = "folder_${UUID.randomUUID()}"
+                    ).first
+                } else movedLayout
+            }
+            if (resolvedPage != dstPageIdx) {
+                pager.post {
+                    val homeStart = if (feedPageEnabled) 1 else 0
+                    val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+                    pager.setCurrentItem(homeStart + safe, true)
+                }
+            }
+        },
+        onCommitFolderToHome = { folderId, appKey, dstPageIdx, dstSlotIdx, mergeTargetId ->
+            val prefs = graph.store.prefs.value
+            val newItemId = "home_${UUID.randomUUID()}"
+            var resolvedPage = dstPageIdx
+            updateLayoutWithEditUndo { cur ->
+                val (movedLayout, actualDest) = cur.moveFolderAppToHomeSlot(
+                    folderId = folderId,
+                    appKey = appKey,
+                    toPageIndex = dstPageIdx,
+                    targetSlot = dstSlotIdx,
+                    newItemId = newItemId,
+                    gridColumns = prefs.gridColumns,
+                    gridRows = prefs.gridRows,
+                    newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                )
+                resolvedPage = actualDest
+                if (mergeTargetId != null) {
+                    movedLayout.groupItemAcrossPages(
+                        fromPageIndex = actualDest,
+                        draggedItemId = newItemId,
+                        toPageIndex = actualDest,
+                        targetItemId = mergeTargetId,
+                        newFolderId = "folder_${UUID.randomUUID()}"
+                    ).first
+                } else movedLayout
+            }
+            if (resolvedPage != dstPageIdx) {
+                pager.post {
+                    val homeStart = if (feedPageEnabled) 1 else 0
+                    val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+                    pager.setCurrentItem(homeStart + safe, true)
+                }
+            }
+        }
+    )
 
     private fun setupInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, insets ->
@@ -504,7 +495,9 @@ class LauncherActivity : AppCompatActivity() {
         if (Intent.ACTION_MAIN == intent.action) {
             exitAllEditModes()
             closeAllOverlays()
-            homePageViews.values.firstOrNull()?.smartspaceView?.resetToTopPriority()
+            val primaryPage = currentPagerPageIds.firstOrNull()?.let { homePageViews[it] }
+                ?: homePageViews.values.firstOrNull()
+            primaryPage?.smartspaceView?.resetToTopPriority()
             val homeIndex = if (feedPageEnabled) 1 else 0
             if (pager.currentItem != homeIndex) {
                 pager.setCurrentItem(homeIndex, true)
@@ -517,6 +510,19 @@ class LauncherActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         OrbitTheme.invalidateCache()
         applyPaletteToAll()
+    }
+
+    private fun openFolderOverlay(folder: WorkspaceItem.Folder, sourceView: View) {
+        val anchorRect = Rect().apply { sourceView.getGlobalVisibleRect(this) }
+        folderOverlay.open(
+            folder = folder,
+            layout = graph.store.layout.value,
+            catalog = graph.catalog,
+            iconPipeline = graph.iconPipeline,
+            prefs = graph.store.prefs.value,
+            badges = OrbitNotificationListener.snapshot.value.badgeCounts,
+            anchorRect = anchorRect.takeUnless { it.isEmpty }
+        )
     }
 
     private fun wireCockpit() {
@@ -539,8 +545,7 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         val updateBlur: () -> Unit = {
-            val anyOpen = drawerSheet.isOpen || paletteOverlay.isOpen ||
-                folderOverlay.isOpen || popupWidgetOverlay.isOpen || mindfulPauseOverlay.isOpen
+            val anyOpen = hasAnyOverlayOpen()
             setOverlaysOpenState(anyOpen)
             blurEngine.setProgress(if (anyOpen) 1f else 0f)
             updateHomeGestureExclusion()
@@ -570,16 +575,15 @@ class LauncherActivity : AppCompatActivity() {
             graph.appLauncher.launch(entry, anchor)
         }
 
-        // Media controls & Audio Output Sheet
         feedPane.onMediaToggle = { graph.smartspace.mediaSource.playPause() }
         feedPane.onMediaNext = { graph.smartspace.mediaSource.next() }
-        feedPane.onOpenAudioOutput = { openAudioSheet() }
+        feedPane.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
         feedPane.onRefreshAudioOutput = { graph.smartspace.audioOutputSource.refresh() }
         feedPane.onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
         feedPane.onSelectFocusMode = { mode ->
             graph.store.updatePrefs { it.copy(focusMode = mode) }
         }
-        paletteOverlay.onOpenAudioOutput = { openAudioSheet() }
+        paletteOverlay.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
         paletteOverlay.onSelectFocusMode = { mode ->
             graph.store.updatePrefs { it.copy(focusMode = mode) }
             Toast.makeText(this, "Focus: ${FocusModeFilter.label(mode)}", Toast.LENGTH_SHORT).show()
@@ -589,24 +593,21 @@ class LauncherActivity : AppCompatActivity() {
         }
         paletteOverlay.onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) }
 
-        // Feed quick capture & feed widget
         feedPane.onAddQuickNote = { text, isTask -> graph.store.addQuickNote(text, isTask) }
         feedPane.onToggleNoteDone = { id -> graph.store.toggleNoteDone(id) }
         feedPane.onDeleteNote = { id -> graph.store.deleteNote(id) }
-        feedPane.onPickFeedWidget = { beginPickWidget(WidgetTarget.FEED) }
+        feedPane.onPickFeedWidget = { widgetCoordinator.beginPickWidget(WidgetTarget.FEED) }
         feedPane.onRemoveFeedWidget = {
             val oldId = graph.store.layout.value.feedWidgetId
             if (oldId > 0) runCatching { graph.widgetHost.deleteAppWidgetId(oldId) }
             graph.store.updateLayout { it.copy(feedWidgetId = 0) }
         }
 
-        // Page Indicator dot tap
         pageIndicatorView.onPageSelected = { homeIdx ->
             val targetPos = (if (feedPageEnabled) 1 else 0) + homeIdx
             pager.setCurrentItem(targetPos, true)
         }
 
-        // Shared App, Folder, and Dock handlers
         val launchApp: (AppEntry, View) -> Unit = { entry, view ->
             launchAppWithMindfulCheck(entry, view)
         }
@@ -621,151 +622,12 @@ class LauncherActivity : AppCompatActivity() {
             }
         }
         val openAppMenu: (AppEntry, WorkspaceItem?, View) -> Unit = { entry, _, _ ->
-            val prefs = graph.store.prefs.value
-            val layout = graph.store.layout.value
-            val pages = layout.effectivePages()
-            val pageIdx = currentHomePageIndex()
-            val currentPage = pages.getOrNull(pageIdx) ?: pages.first()
-            val homeIndex = currentPage.items.indexOfFirst { it is WorkspaceItem.App && it.key == entry.key }
-            val isOnThisPage = homeIndex >= 0
-            val visibleCap = DockResolver.visiblePinnedCapacity(prefs.showRecentDockApp, prefs.gridColumns.coerceIn(4, 5))
-            val visibleDock = DockResolver.visiblePinnedItems(layout.dock, prefs.showRecentDockApp, prefs.gridColumns.coerceIn(4, 5))
-            val dockIndex = visibleDock.indexOfFirst { it is WorkspaceItem.App && it.key == entry.key }
-            val isInDock = dockIndex >= 0
-            val homeFolders = currentPage.items.filterIsInstance<WorkspaceItem.Folder>()
-
-            AppActionMenu.show(
-                context = this,
-                entry = entry,
-                layout = layout,
-                appLauncher = graph.appLauncher,
-                iconPipeline = graph.iconPipeline,
-                isOnHome = isOnThisPage,
-                isInDock = isInDock,
-                homeIndex = homeIndex,
-                homeItemCount = currentPage.items.size,
-                dockIndex = dockIndex,
-                dockItemCount = visibleDock.size,
-                homeFolders = homeFolders,
-                homePageCount = pages.size,
-                currentPageIndex = pageIdx,
-                onBindPopupWidget = { targetApp ->
-                    pendingPopupApp = targetApp
-                    beginPickWidget(WidgetTarget.POPUP_APP, filterPackage = targetApp.key.packageName)
-                },
-                onRemovePopupWidget = { targetApp ->
-                    val old = layout.popupWidgets[targetApp.key.storageKey]
-                    if (old != null) runCatching { graph.widgetHost.deleteAppWidgetId(old.appWidgetId) }
-                    graph.store.updateLayout { cur ->
-                        cur.copy(popupWidgets = cur.popupWidgets - targetApp.key.storageKey)
-                    }
-                },
-                onToggleHome = { targetApp, remove ->
-                    val prefs = graph.store.prefs.value
-                    graph.store.updateLayout { cur ->
-                        val updated = cur.withUpdatedPage(pageIdx) { p ->
-                            if (remove) {
-                                p.copy(items = p.items.filterNot { it is WorkspaceItem.App && it.key == targetApp.key })
-                            } else {
-                                p.copy(items = p.items + WorkspaceItem.App("home_${UUID.randomUUID()}", targetApp.key))
-                            }
-                        }
-                        if (remove) updated else updated.rebalanceOverflow(prefs.gridColumns, prefs.gridRows) {
-                            "page_${UUID.randomUUID()}"
-                        }
-                    }
-                },
-                onMoveHomeItem = { fromIdx, toIdx ->
-                    graph.store.updateLayout { cur ->
-                        cur.withUpdatedPage(pageIdx) { it.moveItem(fromIdx, toIdx) }
-                    }
-                },
-                onAddToExistingFolder = { targetApp, folder ->
-                    graph.store.updateLayout { cur ->
-                        cur.withUpdatedPage(pageIdx) { it.addAppsToFolder(folder.id, listOf(targetApp.key)) }
-                    }
-                },
-                onCreateFolderWithApp = { targetApp ->
-                    showCreateFolderSheet(pageIdx, preselected = setOf(targetApp.key))
-                },
-                onEnterRearrangeMode = {
-                    setHomeEditMode(currentPage.id, true)
-                },
-                onMoveToPage = { targetApp, destIndex ->
-                    graph.store.updateLayout { cur ->
-                        val removedFromCurrent = cur.withUpdatedPage(pageIdx) { p ->
-                            p.copy(items = p.items.filterNot { it is WorkspaceItem.App && it.key == targetApp.key })
-                        }
-                        removedFromCurrent.withUpdatedPage(destIndex) { dest ->
-                            val already = dest.items.any { it is WorkspaceItem.App && it.key == targetApp.key }
-                            if (already) dest else dest.copy(
-                                items = dest.items + WorkspaceItem.App("home_${UUID.randomUUID()}", targetApp.key)
-                            )
-                        }
-                    }
-                    val targetPos = (if (feedPageEnabled) 1 else 0) + destIndex
-                    pager.setCurrentItem(targetPos, true)
-                },
-                onAddToDock = { targetApp ->
-                    graph.store.updateLayout { cur ->
-                        val cleaned = cur.dock.take(visibleCap)
-                            .filterNot { it is WorkspaceItem.App && it.key == targetApp.key }
-                            .toMutableList()
-                        while (cleaned.size >= visibleCap) {
-                            cleaned.removeAt(cleaned.lastIndex)
-                        }
-                        cleaned.add(WorkspaceItem.App("dock_${UUID.randomUUID()}", targetApp.key))
-                        cur.copy(dock = cleaned)
-                    }
-                },
-                onMoveDockItem = { fromIdx, toIdx ->
-                    graph.store.updateLayout { cur ->
-                        val cleaned = cur.dock.take(visibleCap)
-                        cur.copy(dock = cleaned).moveDockItem(fromIdx, toIdx)
-                    }
-                },
-                onRemoveFromDock = { targetApp ->
-                    graph.store.updateLayout { cur ->
-                        cur.copy(dock = cur.dock.take(visibleCap).filterNot { it is WorkspaceItem.App && it.key == targetApp.key })
-                    }
-                },
-                onHideApp = { targetApp ->
-                    graph.store.updatePrefs { p -> p.copy(hiddenApps = p.hiddenApps + targetApp.key.storageKey) }
-                },
-                isMindful = entry.key.packageName in graph.store.prefs.value.mindfulPackages,
-                hasSwipeDownShortcut = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey),
-                onToggleMindful = { targetApp ->
-                    val pkg = targetApp.key.packageName
-                    graph.store.updatePrefs { p ->
-                        val next = if (pkg in p.mindfulPackages) p.mindfulPackages - pkg else p.mindfulPackages + pkg
-                        p.copy(mindfulPackages = next)
-                    }
-                },
-                onConfigureSwipeDown = { targetApp ->
-                    val curBinding = graph.store.layout.value.iconSwipeDownShortcuts[targetApp.key.storageKey]
-                    SwipeShortcutPickerSheet.show(
-                        context = this,
-                        sourceApp = targetApp,
-                        currentBinding = curBinding,
-                        allApps = graph.catalog.snapshot.value.apps,
-                        iconPipeline = graph.iconPipeline
-                    ) { assigned ->
-                        graph.store.updateLayout { cur ->
-                            val nextMap = if (assigned == null) {
-                                cur.iconSwipeDownShortcuts - targetApp.key.storageKey
-                            } else {
-                                cur.iconSwipeDownShortcuts + (targetApp.key.storageKey to assigned)
-                            }
-                            cur.copy(iconSwipeDownShortcuts = nextMap)
-                        }
-                    }
-                }
-            )
+            workspaceActions.showAppActionMenu(entry)
         }
 
         dockView.onAppClick = launchApp
         dockView.onAppSwipeUp = swipeUpPopup
-        dockView.onAppSwipeDown = { entry, v -> executeSwipeDownShortcut(entry, v) }
+        dockView.onAppSwipeDown = { entry, v -> workspaceActions.executeSwipeDownShortcut(entry, v) }
         dockView.onAppLongPress = openAppMenu
         dockView.onBeginDockDrag = { item, tile, rawX, rawY, ox, oy ->
             dragController.beginDockDrag(currentHomePageIndex(), item, tile, rawX, rawY, ox, oy)
@@ -800,103 +662,13 @@ class LauncherActivity : AppCompatActivity() {
         drawerSheet.onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
         drawerSheet.onTogglePrivateSpace = { unlock -> graph.catalog.lockOrUnlockPrivateSpace(unlock) }
 
-        val openFolder: (WorkspaceItem.Folder, View) -> Unit = { folder, sourceView ->
-            val anchorRect = Rect().apply { sourceView.getGlobalVisibleRect(this) }
-            folderOverlay.open(
-                folder = folder,
-                layout = graph.store.layout.value,
-                catalog = graph.catalog,
-                iconPipeline = graph.iconPipeline,
-                prefs = graph.store.prefs.value,
-                badges = OrbitNotificationListener.snapshot.value.badgeCounts,
-                anchorRect = anchorRect.takeUnless { it.isEmpty }
-            )
-        }
-        val folderMenu: (WorkspaceItem.Folder, View) -> Unit = { folder, _ ->
-            val pageIdx = currentHomePageIndex()
-            val palette = OrbitTheme.resolve(this)
-            OrbitUi.createBottomSheet(
-                context = this,
-                palette = palette,
-                title = folder.title,
-                subtitle = "${folder.apps.size} apps"
-            ) { sheet, col ->
-                col.addView(
-                    OrbitUi.sheetActionRow(
-                        context = this,
-                        palette = palette,
-                        iconRes = R.drawable.ic_folder,
-                        title = "Open Folder",
-                        pos = OrbitUi.SegmentPos.TOP,
-                        tintPrimary = true
-                    ) {
-                        sheet.dismiss()
-                        openFolder(folder, rootFrame)
-                    }
-                )
-                col.addView(
-                    OrbitUi.sheetActionRow(
-                        context = this,
-                        palette = palette,
-                        iconRes = R.drawable.ic_add,
-                        title = "Add Apps to Folder",
-                        pos = OrbitUi.SegmentPos.MIDDLE
-                    ) {
-                        sheet.dismiss()
-                        showAddAppsToFolderSheet(folder)
-                    }
-                )
-                col.addView(
-                    OrbitUi.sheetActionRow(
-                        context = this,
-                        palette = palette,
-                        iconRes = R.drawable.ic_apps,
-                        title = "Ungroup Folder",
-                        pos = OrbitUi.SegmentPos.MIDDLE
-                    ) {
-                        sheet.dismiss()
-                        ungroupFolderById(folder.id)
-                    }
-                )
-                col.addView(
-                    OrbitUi.sheetActionRow(
-                        context = this,
-                        palette = palette,
-                        iconRes = R.drawable.ic_reorder,
-                        title = "Rearrange Home",
-                        pos = OrbitUi.SegmentPos.MIDDLE
-                    ) {
-                        sheet.dismiss()
-                        val pageId = graph.store.layout.value.effectivePages().getOrNull(pageIdx)?.id
-                        if (pageId != null) setHomeEditMode(pageId, true)
-                    }
-                )
-                col.addView(
-                    OrbitUi.sheetActionRow(
-                        context = this,
-                        palette = palette,
-                        iconRes = R.drawable.ic_delete,
-                        title = "Remove Folder",
-                        pos = OrbitUi.SegmentPos.BOTTOM,
-                        bottomMarginDp = 0
-                    ) {
-                        sheet.dismiss()
-                        graph.store.updateLayout { cur ->
-                            cur.withUpdatedPage(pageIdx) { p ->
-                                p.copy(items = p.items.filterNot { it.id == folder.id })
-                            }.copy(dock = cur.dock.filterNot { it.id == folder.id })
-                        }
-                    }
-                )
-            }.show()
-        }
-        dockView.onFolderClick = openFolder
-        dockView.onFolderLongPress = folderMenu
+        dockView.onFolderClick = { folder, source -> openFolderOverlay(folder, source) }
+        dockView.onFolderLongPress = { folder, _ -> workspaceActions.showFolderMenu(folder) }
 
         folderOverlay.onAppClick = launchApp
         folderOverlay.onAppInfo = { app -> graph.appLauncher.openAppInfo(app) }
-        folderOverlay.onAddAppsToFolder = { folder -> showAddAppsToFolderSheet(folder) }
-        folderOverlay.onUngroupFolder = { folder -> ungroupFolderById(folder.id) }
+        folderOverlay.onAddAppsToFolder = { folder -> workspaceActions.showAddAppsToFolderSheet(folder) }
+        folderOverlay.onUngroupFolder = { folder -> workspaceActions.ungroupFolderById(folder.id) }
         folderOverlay.onToggleCoverMode = { folder ->
             updateLayoutWithEditUndo { cur -> cur.toggleFolderCoverMode(folder.id) }
         }
@@ -949,9 +721,10 @@ class LauncherActivity : AppCompatActivity() {
         }
         folderOverlay.onRemoveFromFolder = { folderId, app ->
             updateLayoutWithEditUndo { cur ->
-                fun stripPages(p: HomePage): HomePage =
+                val updatedPages = cur.effectivePages().map { p ->
                     p.removeAppFromFolder(folderId, app.key, moveToHome = false)
-                fun stripDock(list: List<WorkspaceItem>) = list.mapNotNull { item ->
+                }
+                val updatedDock = cur.dock.mapNotNull { item ->
                     if (item is WorkspaceItem.Folder && item.id == folderId) {
                         val remaining = item.apps.filterNot { it == app.key }
                         when {
@@ -961,17 +734,19 @@ class LauncherActivity : AppCompatActivity() {
                         }
                     } else item
                 }
-                val updatedPages = cur.effectivePages().map { stripPages(it) }
-                cur.withPages(updatedPages).copy(dock = stripDock(cur.dock))
+                cur.withPages(updatedPages).copy(dock = updatedDock)
             }
         }
 
         popupWidgetOverlay.onChangeWidget = { storageKey ->
-            val key = com.orbit.launcher.core.AppKey.parse(storageKey)
+            val key = AppKey.parse(storageKey)
             val entry = key?.let { graph.catalog.find(it) }
             if (entry != null) {
-                pendingPopupApp = entry
-                beginPickWidget(WidgetTarget.POPUP_APP, filterPackage = entry.key.packageName)
+                widgetCoordinator.beginPickWidget(
+                    target = WidgetTarget.POPUP_APP,
+                    filterPackage = entry.key.packageName,
+                    popupApp = entry
+                )
             }
         }
 
@@ -1040,13 +815,13 @@ class LauncherActivity : AppCompatActivity() {
             view.submitSmartspace(latestSmartspaceCards)
             view.smartspaceView.onMediaToggle = { graph.smartspace.mediaSource.playPause() }
             view.smartspaceView.onMediaNext = { graph.smartspace.mediaSource.next() }
-            view.smartspaceView.onOpenAudioOutput = { openAudioSheet() }
+            view.smartspaceView.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
         }
 
         view.onOpenWidgetMenu = { widgetItem ->
             val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
                 .takeIf { it >= 0 } ?: currentHomePageIndex()
-            showWidgetMenu(pIdx, widgetItem)
+            widgetCoordinator.showWidgetMenu(pIdx, widgetItem)
         }
         view.onCycleWidgetItem = { widgetItemId, nextIndex ->
             val prefs = graph.store.prefs.value
@@ -1090,7 +865,7 @@ class LauncherActivity : AppCompatActivity() {
         view.onSwipeDown = {
             when (graph.store.prefs.value.swipeDownAction) {
                 SwipeDownAction.COMMAND_PALETTE -> paletteOverlay.open()
-                SwipeDownAction.NOTIFICATION_SHADE -> expandNotificationShade()
+                SwipeDownAction.NOTIFICATION_SHADE -> workspaceActions.expandNotificationShade()
             }
         }
         view.onDoubleTap = {
@@ -1103,10 +878,8 @@ class LauncherActivity : AppCompatActivity() {
             setHomeEditMode(page.id, true)
         }
 
-        val launchApp: (AppEntry, View) -> Unit = { entry, source ->
-            launchAppWithMindfulCheck(entry, source)
-        }
-        val swipeUpPopup: (AppEntry, View) -> Unit = { entry, source ->
+        view.onAppClick = { entry, source -> launchAppWithMindfulCheck(entry, source) }
+        view.onAppSwipeUp = { entry, source ->
             val binding = graph.store.layout.value.popupWidgets[entry.key.storageKey]
             if (binding != null) {
                 val rect = Rect()
@@ -1116,11 +889,8 @@ class LauncherActivity : AppCompatActivity() {
                 drawerSheet.open()
             }
         }
-        view.onAppClick = launchApp
-        view.onAppSwipeUp = swipeUpPopup
-        view.onAppSwipeDown = { entry, source -> executeSwipeDownShortcut(entry, source) }
+        view.onAppSwipeDown = { entry, source -> workspaceActions.executeSwipeDownShortcut(entry, source) }
         view.onAppLongPress = { entry, _, source ->
-            // Delegate cleanly through DockView's shared menu callback
             dockView.onAppLongPress?.invoke(entry, WorkspaceItem.App("tmp", entry.key), source)
         }
         view.onFolderClick = { folder, source -> dockView.onFolderClick?.invoke(folder, source) }
@@ -1161,7 +931,7 @@ class LauncherActivity : AppCompatActivity() {
 
         val reservedBottom = maxOf(bottomChromeHeight, lastBottomInset + dp(164)) + dp(22)
         view.applySystemInsets(lastTopInset, reservedBottom)
-        view.setCanUndo(editModeUndoStack.isNotEmpty())
+        view.setCanUndo(editModeUndoStack.canUndo)
         if (hasActiveEditMode()) {
             view.setEditMode(true)
         }
@@ -1177,71 +947,6 @@ class LauncherActivity : AppCompatActivity() {
         return view
     }
 
-    private data class PagerSlot(val id: String, val view: View)
-
-    private class OrbitPagerAdapter : RecyclerView.Adapter<OrbitPagerAdapter.PageVH>() {
-
-        class PageVH(val container: FrameLayout) : RecyclerView.ViewHolder(container)
-
-        private var slots: List<PagerSlot> = emptyList()
-        private val stableIds = HashMap<String, Long>(16)
-        private var nextStableId = 1L
-
-        init {
-            setHasStableIds(true)
-        }
-
-        fun submitPages(nextSlots: List<PagerSlot>) {
-            val oldSlots = slots
-            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
-                override fun getOldListSize(): Int = oldSlots.size
-                override fun getNewListSize(): Int = nextSlots.size
-                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
-                    oldSlots[oldItemPosition].id == nextSlots[newItemPosition].id
-
-                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
-                    oldSlots[oldItemPosition].view === nextSlots[newItemPosition].view
-            })
-            slots = nextSlots
-            diff.dispatchUpdatesTo(this)
-        }
-
-        override fun getItemCount(): Int = slots.size
-
-        override fun getItemId(position: Int): Long =
-            stableIds.getOrPut(slots[position].id) { nextStableId++ }
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
-            val container = FrameLayout(parent.context).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            }
-            return PageVH(container)
-        }
-
-        override fun onBindViewHolder(holder: PageVH, position: Int) {
-            val pageView = slots[position].view
-            if (pageView.parent !== holder.container) {
-                (pageView.parent as? ViewGroup)?.removeView(pageView)
-                holder.container.removeAllViews()
-                holder.container.addView(
-                    pageView,
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-                )
-            }
-        }
-
-        override fun onViewRecycled(holder: PageVH) {
-            holder.container.removeAllViews()
-            super.onViewRecycled(holder)
-        }
-    }
-
     private fun setupPager(showFeed: Boolean, pages: List<HomePage>, jumpToHome: Boolean = false) {
         val pageIds = pages.map { it.id }
         if (showFeed == feedPageEnabled && pageIds == currentPagerPageIds && pagerAdapter.itemCount > 0) {
@@ -1254,7 +959,6 @@ class LauncherActivity : AppCompatActivity() {
         currentPagerPageIds = pageIds
         currentHomePageCount = pages.size
 
-        // Evict deleted HomePage views
         val activeSet = pageIds.toSet()
         homePageViews.keys.retainAll(activeSet)
 
@@ -1417,7 +1121,7 @@ class LauncherActivity : AppCompatActivity() {
         val iconStyleChanged = graph.iconPipeline.updateStyle(IconRenderStyle.from(prefs, palette))
         homePageViews.values.forEach { it.applyPalette(palette) }
         dockView.applyPalette(palette)
-        applyEditBottomBarPalette(palette)
+        if (::editBottomBar.isInitialized) editBottomBar.applyPalette(palette)
         pageIndicatorView.applyPalette(palette)
         feedPane.applyPalette(palette)
         drawerSheet.applyTheme(palette, prefs)
@@ -1428,7 +1132,6 @@ class LauncherActivity : AppCompatActivity() {
         if (::dragController.isInitialized) {
             dragController.applyPalette(palette)
         }
-        // Rebind Home & Dock icons live when wallpaper colors change while Themed Icons are active
         if (iconStyleChanged) {
             latestRenderPayload?.let { payload ->
                 val filteredBadges = filteredBadgesFor(payload)
@@ -1457,25 +1160,6 @@ class LauncherActivity : AppCompatActivity() {
             return
         }
         graph.appLauncher.launch(entry, source)
-    }
-
-    private fun executeSwipeDownShortcut(entry: AppEntry, source: View?) {
-        val target = graph.store.layout.value.iconSwipeDownShortcuts[entry.key.storageKey] ?: return
-        when (target) {
-            SwipeShortcutPickerSheet.ACTION_SEARCH -> paletteOverlay.open()
-            SwipeShortcutPickerSheet.ACTION_NOTE -> paletteOverlay.open("n ")
-            SwipeShortcutPickerSheet.ACTION_AUDIO -> openAudioSheet()
-            SwipeShortcutPickerSheet.ACTION_LOCK -> {
-                if (!OrbitAccessibilityService.lockScreen()) {
-                    Toast.makeText(this, "Enable Orbit Screen Lock in Settings › Accessibility", Toast.LENGTH_SHORT).show()
-                }
-            }
-            else -> {
-                val targetKey = AppKey.parse(target) ?: return
-                val targetEntry = graph.catalog.find(targetKey) ?: return
-                launchAppWithMindfulCheck(targetEntry, source)
-            }
-        }
     }
 
     private fun filteredBadgesFor(payload: RenderPayload): Map<String, Int> {
@@ -1517,534 +1201,15 @@ class LauncherActivity : AppCompatActivity() {
         )
     }
 
-    private fun beginPickWidget(
-        target: WidgetTarget,
-        filterPackage: String? = null,
-        pageIndex: Int = currentHomePageIndex(),
-        stackTargetWidgetId: String? = null
-    ) {
-        pendingStackTargetWidgetId = stackTargetWidgetId
-        WidgetPickerSheet.show(this, filterPackage) { info ->
-            val widgetId = graph.widgetHost.allocateAppWidgetId()
-            pendingWidgetId = widgetId
-            pendingWidgetProvider = info
-            pendingWidgetTarget = target
-            pendingWidgetPageIndex = pageIndex
-
-            val bound = runCatching {
-                graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, info.profile, info.provider, null)
-            }.getOrDefault(false)
-
-            if (bound) {
-                maybeConfigureOrCommitWidget(widgetId, info)
-            } else {
-                val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile)
-                }
-                bindWidgetLauncher.launch(intent)
-            }
-        }
-    }
-
-    private fun maybeConfigureOrCommitWidget(widgetId: Int, info: AppWidgetProviderInfo) {
-        if (info.configure != null) {
-            runCatching {
-                graph.widgetHost.startAppWidgetConfigureActivityForResult(
-                    this,
-                    widgetId,
-                    0,
-                    REQUEST_CONFIGURE_WIDGET,
-                    null
-                )
-            }.onFailure { commitWidget(widgetId, info) }
-        } else {
-            commitWidget(widgetId, info)
-        }
-    }
-
-    private fun commitWidget(widgetId: Int, info: AppWidgetProviderInfo) {
-        when (pendingWidgetTarget) {
-            WidgetTarget.STACK -> {
-                val pIdx = pendingWidgetPageIndex
-                val stackTargetId = pendingStackTargetWidgetId
-                val prefs = graph.store.prefs.value
-                val curLayout = graph.store.layout.value
-                val pages = curLayout.effectivePages()
-                val page = pages.getOrNull(pIdx) ?: pages.firstOrNull()
-                if (page != null) {
-                    val cols = prefs.gridColumns.coerceIn(3, 6)
-                    val rows = page.gridRows(pIdx == 0, prefs.gridRows)
-                    if (stackTargetId != null) {
-                        graph.store.updateLayout { layout ->
-                            layout.withUpdatedPage(pIdx) { p ->
-                                p.addWidgetToExistingItem(stackTargetId, widgetId, cols, rows)
-                            }
-                        }
-                    } else {
-                        val (colSpan, rowSpan) = computeNaturalWidgetSpan(info, cols, rows)
-                        val (bestCol, bestRow) = page.findBestWidgetPlacement(colSpan, rowSpan, cols, rows)
-                        val newWidget = HomeWidgetItem(
-                            id = "widget_${UUID.randomUUID()}",
-                            widgetIds = listOf(widgetId),
-                            activeIndex = 0,
-                            col = bestCol,
-                            row = bestRow,
-                            colSpan = colSpan,
-                            rowSpan = rowSpan
-                        )
-                        val targetPos = (if (feedPageEnabled) 1 else 0) + pIdx
-                        if (pager.currentItem != targetPos) {
-                            pager.setCurrentItem(targetPos, false)
-                        }
-                        pager.post {
-                            obtainHomePageView(page, pIdx).beginWidgetPlacement(newWidget, isNew = true)
-                        }
-                    }
-                }
-            }
-            WidgetTarget.FEED -> {
-                val oldId = graph.store.layout.value.feedWidgetId
-                if (oldId > 0) runCatching { graph.widgetHost.deleteAppWidgetId(oldId) }
-                graph.store.updateLayout { it.copy(feedWidgetId = widgetId) }
-            }
-            WidgetTarget.POPUP_APP -> {
-                val app = pendingPopupApp
-                if (app == null) {
-                    runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
-                } else {
-                    val old = graph.store.layout.value.popupWidgets[app.key.storageKey]
-                    if (old != null) runCatching { graph.widgetHost.deleteAppWidgetId(old.appWidgetId) }
-                    val binding = PopupWidgetBinding(
-                        appStorageKey = app.key.storageKey,
-                        appWidgetId = widgetId,
-                        providerComponent = info.provider.flattenToString()
-                    )
-                    graph.store.updateLayout { cur ->
-                        cur.copy(popupWidgets = cur.popupWidgets + (app.key.storageKey to binding))
-                    }
-                    Toast.makeText(this, "Swipe up on ${app.label} to open widget", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
-        pendingWidgetProvider = null
-        pendingStackTargetWidgetId = null
-        pendingPopupApp = null
-    }
-
-    private fun computeNaturalWidgetSpan(
-        info: AppWidgetProviderInfo,
-        cols: Int,
-        rows: Int
-    ): Pair<Int, Int> {
-        val rawC = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && info.targetCellWidth > 0) {
-            info.targetCellWidth
-        } else {
-            ((info.minWidth + 30) / 70f).roundToInt()
-        }
-        val rawR = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && info.targetCellHeight > 0) {
-            info.targetCellHeight
-        } else {
-            ((info.minHeight + 30) / 70f).roundToInt()
-        }
-        return rawC.coerceIn(1, cols) to rawR.coerceIn(1, (rows - 1).coerceAtLeast(1))
-    }
-
-    private fun cleanupPendingWidget() {
-        if (pendingWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            runCatching { graph.widgetHost.deleteAppWidgetId(pendingWidgetId) }
-        }
-        pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
-        pendingWidgetProvider = null
-        pendingStackTargetWidgetId = null
-        pendingPopupApp = null
-    }
-
-    private fun showWidgetMenu(pageIndex: Int, widgetItem: HomeWidgetItem) {
-        val palette = OrbitTheme.resolve(this)
-        val activeId = widgetItem.widgetIds.getOrNull(widgetItem.activeIndex.coerceIn(0, (widgetItem.widgetIds.size - 1).coerceAtLeast(0)))
-        val activeInfo = activeId?.let { runCatching { graph.widgetManager.getAppWidgetInfo(it) }.getOrNull() }
-        val widgetTitle = activeInfo?.let { runCatching { it.loadLabel(packageManager) }.getOrNull() } ?: "Widget"
-
-        OrbitUi.createBottomSheet(
-            context = this,
-            palette = palette,
-            title = widgetTitle,
-            subtitle = "Screen ${pageIndex + 1} • ${widgetItem.colSpan}×${widgetItem.rowSpan}" +
-                if (widgetItem.widgetIds.size > 1) " • Stack (${widgetItem.widgetIds.size})" else ""
-        ) { sheet, col ->
-            val quickBar = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-
-            fun quickBtn(iconRes: Int, label: String, accent: Boolean, isLast: Boolean, onClick: () -> Unit) {
-                val btn = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    isClickable = true
-                    isFocusable = true
-                    setPadding(dp(6), dp(10), dp(6), dp(10))
-                    background = OrbitUi.rippleCard(
-                        fillColor = if (accent) palette.primaryContainer else palette.surfaceContainerHighest,
-                        radiusPx = dp(18).toFloat(),
-                        palette = palette
-                    )
-                    val ic = android.widget.ImageView(this@LauncherActivity).apply {
-                        setImageDrawable(ContextCompat.getDrawable(this@LauncherActivity, iconRes))
-                        setColorFilter(if (accent) palette.onPrimaryContainer else palette.onSurface)
-                    }
-                    val tv = android.widget.TextView(this@LauncherActivity).apply {
-                        text = label
-                        textSize = 11.5f
-                        maxLines = 1
-                        gravity = Gravity.CENTER
-                        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                        setTextColor(if (accent) palette.onPrimaryContainer else palette.onSurface)
-                        setPadding(0, dp(4), 0, 0)
-                    }
-                    addView(ic, LinearLayout.LayoutParams(dp(20), dp(20)))
-                    addView(tv)
-                    setOnClickListener { onClick() }
-                }
-                quickBar.addView(
-                    btn,
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        if (!isLast) marginEnd = dp(6)
-                    }
-                )
-            }
-
-            quickBtn(R.drawable.ic_reorder, "Move & Resize", accent = true, isLast = false) {
-                sheet.dismiss()
-                val page = graph.store.layout.value.effectivePages().getOrNull(pageIndex) ?: return@quickBtn
-                obtainHomePageView(page, pageIndex).beginWidgetPlacement(widgetItem, isNew = false)
-            }
-            quickBtn(R.drawable.ic_add, "Stack +", accent = false, isLast = false) {
-                sheet.dismiss()
-                beginPickWidget(WidgetTarget.STACK, pageIndex = pageIndex, stackTargetWidgetId = widgetItem.id)
-            }
-            quickBtn(R.drawable.ic_delete, "Remove", accent = false, isLast = true) {
-                sheet.dismiss()
-                val prefs = graph.store.prefs.value
-                var removedId: Int? = null
-                graph.store.updateLayout { cur ->
-                    cur.withUpdatedPage(pageIndex) { p ->
-                        val rows = p.gridRows(pageIndex == 0, prefs.gridRows)
-                        val (nextPage, popped) = p.removeWidgetFromItem(
-                            widgetItemId = widgetItem.id,
-                            removeIndex = widgetItem.activeIndex,
-                            cols = prefs.gridColumns.coerceIn(3, 6),
-                            rows = rows
-                        )
-                        removedId = popped
-                        nextPage
-                    }
-                }
-                removedId?.let { runCatching { graph.widgetHost.deleteAppWidgetId(it) } }
-            }
-
-            col.addView(quickBar, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-            val extraRows = ArrayList<Pair<Triple<Int, String, String?>, () -> Unit>>()
-            if (activeId != null && activeInfo?.configure != null) {
-                extraRows += Triple(R.drawable.ic_tune, "Configure Widget", "Adjust widget settings") to {
-                    sheet.dismiss()
-                    runCatching {
-                        graph.widgetHost.startAppWidgetConfigureActivityForResult(
-                            this,
-                            activeId,
-                            0,
-                            REQUEST_RECONFIGURE_WIDGET,
-                            null
-                        )
-                    }
-                }
-            }
-            if (widgetItem.widgetIds.size > 1) {
-                val curIdx = widgetItem.activeIndex.coerceIn(0, widgetItem.widgetIds.lastIndex)
-                extraRows += Triple(
-                    R.drawable.ic_next,
-                    "Next in Stack (${curIdx + 1}/${widgetItem.widgetIds.size})",
-                    "Swipe widget up/down anytime to cycle"
-                ) to {
-                    sheet.dismiss()
-                    val prefs = graph.store.prefs.value
-                    val next = (curIdx + 1) % widgetItem.widgetIds.size
-                    graph.store.updateLayout { cur ->
-                        cur.withUpdatedPage(pageIndex) { p ->
-                            val rows = p.gridRows(pageIndex == 0, prefs.gridRows)
-                            p.cycleWidgetInItem(widgetItem.id, next, prefs.gridColumns.coerceIn(3, 6), rows)
-                        }
-                    }
-                }
-            }
-
-            extraRows.forEachIndexed { idx, (meta, action) ->
-                col.addView(
-                    OrbitUi.sheetActionRow(
-                        context = this,
-                        palette = palette,
-                        iconRes = meta.first,
-                        title = meta.second,
-                        subtitle = meta.third,
-                        pos = OrbitUi.SegmentPos.forIndex(idx, extraRows.size),
-                        tintPrimary = false,
-                        bottomMarginDp = if (idx < extraRows.lastIndex) 2 else 0,
-                        onClick = action
-                    ).also { view ->
-                        if (idx == 0) {
-                            (view.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10)
-                        }
-                    }
-                )
-            }
-        }.show()
-    }
-
-    private fun buildEditBottomBar(): LinearLayout {
-        editBottomActionViews.clear()
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            visibility = View.GONE
-        }
-
-        val actions = listOf(
-            Triple(R.drawable.ic_apps, "Add apps") {
-                showAddAppsToHomeSheet(currentHomePageIndex())
-            },
-            Triple(R.drawable.ic_widgets, "Add widgets") {
-                beginPickWidget(WidgetTarget.STACK, pageIndex = currentHomePageIndex())
-            },
-            Triple(R.drawable.ic_wallpaper, "Wallpaper & Style") {
-                exitAllEditModes()
-                runCatching { startActivity(Intent(Intent.ACTION_SET_WALLPAPER)) }
-            }
-        )
-
-        actions.forEach { (iconRes, title, onClick) ->
-            val btn = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                isClickable = true
-                isFocusable = true
-                setPadding(dp(6), dp(9), dp(6), dp(9))
-                setOnClickListener {
-                    OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
-                    onClick()
-                }
-            }
-            val icon = ImageView(this).apply {
-                setImageResource(iconRes)
-            }
-            val label = TextView(this).apply {
-                text = title
-                textSize = 11.5f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            }
-            btn.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)))
-            btn.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(5)
-            })
-            bar.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(3)
-                marginEnd = dp(3)
-            })
-            editBottomActionViews += Triple(btn, icon, label)
-        }
-
-        applyEditBottomBarPalette(OrbitTheme.resolve(this))
-        return bar
-    }
-
-    private fun applyEditBottomBarPalette(palette: com.orbit.launcher.core.OrbitPalette) {
-        if (!::editBottomBar.isInitialized) return
-        val dockAlpha = if (palette.isNightMode) 0xB8 else 0xD2
-        editBottomBar.background = GradientDrawable().apply {
-            cornerRadius = dp(26).toFloat()
-            setColor((dockAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF))
-            setStroke(dp(1), (0x28 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
-        }
-        editBottomActionViews.forEachIndexed { idx, (btn, icon, label) ->
-            val tint = if (idx == 0) palette.primary else palette.onSurface
-            val cardColor = (0x1A shl 24) or (tint and 0x00FFFFFF)
-            btn.background = OrbitUi.rippleCard(cardColor, dp(18).toFloat(), palette)
-            icon.setColorFilter(tint)
-            label.setTextColor(palette.onSurface)
-        }
-    }
-
     private fun updateBottomChromeForEditMode() {
         if (!::dockView.isInitialized || !::editBottomBar.isInitialized) return
         val placingWidget = homePageViews.values.any { it.isInWidgetPlacementMode() }
-        val inEdit = hasActiveEditMode()
-        when {
-            placingWidget -> {
-                dockView.visibility = View.GONE
-                editBottomBar.visibility = View.GONE
-                pageIndicatorView.visibility = View.GONE
-            }
-            inEdit -> {
-                dockView.visibility = View.GONE
-                editBottomBar.visibility = View.VISIBLE
-                pageIndicatorView.visibility = View.VISIBLE
-            }
-            else -> {
-                dockView.visibility = View.VISIBLE
-                editBottomBar.visibility = View.GONE
-                pageIndicatorView.visibility = View.VISIBLE
-            }
-        }
-    }
-
-    private fun showAddAppsToHomeSheet(pageIndex: Int) {
-        val apps = graph.catalog.snapshot.value.apps
-        if (apps.isEmpty()) return
-        val prefs = graph.store.prefs.value
-        val layout = graph.store.layout.value
-        val pages = layout.effectivePages()
-        val page = pages.getOrNull(pageIndex) ?: return
-        val currentPageApps = page.items.filterIsInstance<WorkspaceItem.App>().mapTo(LinkedHashSet()) { it.key }
-        val visibleDock = DockResolver.visiblePinnedItems(layout.dock, prefs.showRecentDockApp, prefs.gridColumns.coerceIn(4, 5))
-        val dockApps = visibleDock.filterIsInstance<WorkspaceItem.App>().mapTo(HashSet()) { it.key }
-
-        val statusLabels = HashMap<AppKey, String>()
-        pages.forEachIndexed { idx, p ->
-            p.items.forEach { item ->
-                when (item) {
-                    is WorkspaceItem.App -> {
-                        val existing = statusLabels[item.key]
-                        val tag = if (idx == pageIndex) "On this screen" else "On Screen ${idx + 1}"
-                        statusLabels[item.key] = if (existing == null) tag else "$existing • $tag"
-                    }
-                    is WorkspaceItem.Folder -> {
-                        item.apps.forEach { k ->
-                            val tag = if (idx == pageIndex) "In folder • ${item.title}" else "Folder on Screen ${idx + 1}"
-                            statusLabels.putIfAbsent(k, tag)
-                        }
-                    }
-                }
-            }
-        }
-        for (k in dockApps) {
-            val existing = statusLabels[k]
-            statusLabels[k] = if (existing == null) "In Dock" else "$existing • In Dock"
-        }
-
-        AppPickerSheet.show(
-            context = this,
-            title = if (pages.size > 1) "Home Screen ${pageIndex + 1} Apps" else "Home Screen Apps",
-            actionLabel = "Save",
-            apps = apps,
-            iconPipeline = graph.iconPipeline,
-            showTitleInput = false,
-            excludeKeys = emptySet(),
-            preselectedKeys = currentPageApps,
-            statusLabels = statusLabels,
-            allowEmptyConfirm = true,
-            confirmLabelProvider = { selected ->
-                val added = (selected - currentPageApps).size
-                val removed = (currentPageApps - selected).size
-                when {
-                    added > 0 && removed > 0 -> "Save Changes (+$added / -$removed)"
-                    added > 0 -> "Add $added to Home"
-                    removed > 0 -> "Remove $removed from Home"
-                    else -> "Done"
-                }
-            }
-        ) { _, picked ->
-            val pickedSet = picked.toSet()
-            if (pickedSet == currentPageApps) return@show
-            val newlyAdded = picked.filter { it !in currentPageApps }
-            graph.store.updateLayout { cur ->
-                val updated = cur.withUpdatedPage(pageIndex) { p ->
-                    val kept = p.items.filterNot { it is WorkspaceItem.App && it.key in currentPageApps && it.key !in pickedSet }
-                    val existingKeys = kept.filterIsInstance<WorkspaceItem.App>().mapTo(HashSet()) { it.key }
-                    val extra = newlyAdded.filter { it !in existingKeys }.map { k ->
-                        WorkspaceItem.App("home_${UUID.randomUUID()}", k)
-                    }
-                    p.copy(items = kept + extra)
-                }
-                if (newlyAdded.isEmpty()) updated else updated.rebalanceOverflow(prefs.gridColumns, prefs.gridRows) {
-                    "page_${UUID.randomUUID()}"
-                }
-            }
-        }
-    }
-
-    private fun showCreateFolderSheet(pageIndex: Int, preselected: Set<AppKey> = emptySet()) {
-        val apps = graph.catalog.snapshot.value.apps
-        if (apps.isEmpty()) return
-        AppPickerSheet.show(
-            context = this,
-            title = "Create Folder",
-            actionLabel = "Create Folder",
-            apps = apps,
-            iconPipeline = graph.iconPipeline,
-            showTitleInput = true,
-            initialTitle = "Folder",
-            preselectedKeys = preselected,
-            minSelection = 2
-        ) { folderTitle, picked ->
-            val pickedSet = picked.toSet()
-            graph.store.updateLayout { cur ->
-                cur.withUpdatedPage(pageIndex) { p ->
-                    val remainingItems = p.items.filterNot { it is WorkspaceItem.App && it.key in pickedSet }
-                    p.copy(
-                        items = remainingItems + WorkspaceItem.Folder(
-                            id = "folder_${UUID.randomUUID()}",
-                            title = folderTitle,
-                            apps = picked
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    private fun showAddAppsToFolderSheet(folder: WorkspaceItem.Folder) {
-        val apps = graph.catalog.snapshot.value.apps
-        if (apps.isEmpty()) return
-        val pageIdx = currentHomePageIndex()
-        AppPickerSheet.show(
-            context = this,
-            title = "Add to ${folder.title}",
-            actionLabel = "Add Apps",
-            apps = apps,
-            iconPipeline = graph.iconPipeline,
-            showTitleInput = false,
-            excludeKeys = folder.apps.toSet()
-        ) { _, picked ->
-            graph.store.updateLayout { cur ->
-                cur.withUpdatedPage(pageIdx) { p ->
-                    p.addAppsToFolder(folder.id, picked)
-                }
-            }
-        }
-    }
-
-    private fun expandNotificationShade() {
-        val expandedByReflect = runCatching {
-            val sbs = getSystemService("statusbar")
-            val cls = Class.forName("android.app.StatusBarManager")
-            cls.getMethod("expandNotificationsPanel").invoke(sbs)
-            true
-        }.getOrDefault(false)
-
-        if (!expandedByReflect && !OrbitAccessibilityService.expandNotifications()) {
-            Toast.makeText(
-                this,
-                "Swipe down from the very top edge, or enable Orbit Accessibility Service",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
+        editBottomBar.syncChromeVisibility(
+            placingWidget = placingWidget,
+            inEditMode = hasActiveEditMode(),
+            dockView = dockView,
+            pageIndicatorView = pageIndicatorView
+        )
     }
 
     private fun hasActiveEditMode(): Boolean = homePageViews.values.any { it.isEditMode() }
@@ -2146,75 +1311,20 @@ class LauncherActivity : AppCompatActivity() {
         graph.store.updateLayout(transform)
         val next = graph.store.layout.value
         if (hasActiveEditMode() && next != prev) {
-            editModeUndoStack.addLast(prev)
-            while (editModeUndoStack.size > MAX_UNDO_SNAPSHOTS) {
-                editModeUndoStack.removeFirst()
-            }
+            editModeUndoStack.push(prev)
             refreshUndoButtons()
         }
     }
 
     private fun undoLastEdit() {
-        val prev = editModeUndoStack.removeLastOrNull() ?: return
+        val prev = editModeUndoStack.pop() ?: return
         graph.store.updateLayout { prev }
         refreshUndoButtons()
     }
 
     private fun refreshUndoButtons() {
-        val canUndo = editModeUndoStack.isNotEmpty()
+        val canUndo = editModeUndoStack.canUndo
         homePageViews.values.forEach { it.setCanUndo(canUndo) }
-    }
-
-    private fun ungroupFolderById(folderId: String) {
-        val prefs = graph.store.prefs.value
-        val beforePages = graph.store.layout.value.effectivePages()
-        val srcPageIdx = beforePages.indexOfFirst { p -> p.items.any { it.id == folderId } }
-        val unwrappedKeys = beforePages.getOrNull(srcPageIdx)
-            ?.items?.firstOrNull { it.id == folderId }
-            ?.let { (it as? WorkspaceItem.Folder)?.apps }
-            .orEmpty()
-
-        updateLayoutWithEditUndo { cur ->
-            val cols = prefs.gridColumns.coerceIn(3, 6)
-            val updatedPages = cur.effectivePages().mapIndexed { idx, p ->
-                val rows = p.gridRows(idx == 0, prefs.gridRows)
-                p.ungroupFolder(
-                    folderId = folderId,
-                    capacity = cols * rows,
-                    blockedSlots = p.allBlockedWidgetSlots(cols, rows)
-                )
-            }
-            val updatedDock = cur.dock.flatMap { item ->
-                if (item is WorkspaceItem.Folder && item.id == folderId) {
-                    item.apps.map { key ->
-                        WorkspaceItem.App(id = "dock_${key.packageName}", key = key)
-                    }
-                } else {
-                    listOf(item)
-                }
-            }
-            cur.withPages(updatedPages)
-                .copy(dock = updatedDock)
-                .rebalanceOverflow(prefs.gridColumns, prefs.gridRows) { "page_${UUID.randomUUID()}" }
-        }
-
-        if (srcPageIdx >= 0 && unwrappedKeys.isNotEmpty()) {
-            val afterPages = graph.store.layout.value.effectivePages()
-            val movedElsewhere = afterPages.withIndex().firstNotNullOfOrNull { (idx, p) ->
-                if (idx == srcPageIdx) return@firstNotNullOfOrNull null
-                val found = p.items.firstOrNull { it is WorkspaceItem.App && it.key in unwrappedKeys } as? WorkspaceItem.App
-                if (found != null) idx to found.key else null
-            }
-            if (movedElsewhere != null) {
-                val (dstIdx, movedKey) = movedElsewhere
-                val label = graph.catalog.find(movedKey)?.label ?: "App"
-                Toast.makeText(
-                    this,
-                    "Screen ${srcPageIdx + 1} is full — moved $label to Screen ${dstIdx + 1}",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
     }
 
     private fun closeAllOverlays(): Boolean {
@@ -2228,147 +1338,29 @@ class LauncherActivity : AppCompatActivity() {
         return closed
     }
 
-    private enum class PredictiveBackTarget {
-        NONE,
-        MINDFUL,
-        PALETTE,
-        POPUP_WIDGET,
-        FOLDER,
-        DRAWER,
-        PAGER_RETURN
-    }
-
-    private fun resolveActiveBackTarget(): PredictiveBackTarget = when {
-        mindfulPauseOverlay.isOpen -> PredictiveBackTarget.MINDFUL
-        paletteOverlay.isOpen -> PredictiveBackTarget.PALETTE
-        popupWidgetOverlay.isOpen -> PredictiveBackTarget.POPUP_WIDGET
-        folderOverlay.isOpen -> PredictiveBackTarget.FOLDER
-        drawerSheet.isOpen -> PredictiveBackTarget.DRAWER
-        else -> {
-            val homeIndex = if (feedPageEnabled) 1 else 0
-            if (pager.currentItem != homeIndex) PredictiveBackTarget.PAGER_RETURN else PredictiveBackTarget.NONE
-        }
-    }
-
     private fun setupBackNavigation() {
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            private var activeTarget: PredictiveBackTarget = PredictiveBackTarget.NONE
-
-            override fun handleOnBackStarted(backEvent: BackEventCompat) {
-                activeTarget = resolveActiveBackTarget()
-                when (activeTarget) {
-                    PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackStart()
-                    PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackStart()
-                    PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackStart()
-                    PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackStart()
-                    PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackStart()
-                    PredictiveBackTarget.PAGER_RETURN -> {
-                        PlatformCapabilities.requestHighRefreshRate(pager)
-                        SpringPhysics.cancel(pager, DynamicAnimation.TRANSLATION_X)
-                    }
-                    PredictiveBackTarget.NONE -> Unit
-                }
-            }
-
-            override fun handleOnBackProgressed(backEvent: BackEventCompat) {
-                val p = backEvent.progress.coerceIn(0f, 1f)
-                val fromLeft = backEvent.swipeEdge == BackEventCompat.EDGE_LEFT
-                when (activeTarget) {
-                    PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackProgress(p, fromLeft)
-                    PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackProgress(p, fromLeft)
-                    PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackProgress(p, fromLeft)
-                    PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackProgress(p, fromLeft)
-                    PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackProgress(p, fromLeft)
-                    PredictiveBackTarget.PAGER_RETURN -> {
-                        val homeIndex = if (feedPageEnabled) 1 else 0
-                        val towardHome = if (pager.currentItem < homeIndex) -1f else 1f
-                        pager.translationX = towardHome * dp(28) * p
-                    }
-                    PredictiveBackTarget.NONE -> Unit
-                }
-            }
-
-            override fun handleOnBackCancelled() {
-                when (activeTarget) {
-                    PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackCancel()
-                    PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackCancel()
-                    PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackCancel()
-                    PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackCancel()
-                    PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackCancel()
-                    PredictiveBackTarget.PAGER_RETURN -> {
-                        SpringPhysics.animate(
-                            pager,
-                            DynamicAnimation.TRANSLATION_X,
-                            0f,
-                            stiffness = SpringForce.STIFFNESS_MEDIUM,
-                            onEnd = { PlatformCapabilities.clearRefreshRateHint(pager) }
-                        )
-                    }
-                    PredictiveBackTarget.NONE -> Unit
-                }
-                activeTarget = PredictiveBackTarget.NONE
-            }
-
-            override fun handleOnBackPressed() {
-                if (activeTarget == PredictiveBackTarget.PAGER_RETURN && pager.translationX != 0f) {
-                    SpringPhysics.cancel(pager, DynamicAnimation.TRANSLATION_X)
-                    pager.translationX = 0f
-                    PlatformCapabilities.clearRefreshRateHint(pager)
-                }
-                activeTarget = PredictiveBackTarget.NONE
-                if (closeAllOverlays()) return
-                val canceledPlacement = homePageViews.values.any { page ->
-                    if (page.isInWidgetPlacementMode()) {
-                        page.cancelWidgetPlacement()
-                        true
-                    } else false
-                }
-                if (canceledPlacement) return
-                if (exitAllEditModes()) return
-                val homeIndex = if (feedPageEnabled) 1 else 0
-                if (pager.currentItem != homeIndex) {
-                    pager.setCurrentItem(homeIndex, true)
-                }
-            }
-        })
-        updateHomeGestureExclusion()
-    }
-
-    private fun openAudioSheet() {
-        AudioOutputSheet.show(
-            context = this,
-            snapshot = graph.smartspace.audioOutputSource.snapshot.value,
-            activeMedia = graph.smartspace.mediaSource.media.value,
-            palette = OrbitTheme.resolve(this),
-            onRefresh = { graph.smartspace.audioOutputSource.refresh() },
-            onSelectDevice = { device -> switchAudioDevice(device) }
+        val coordinator = BackNavigationCoordinator(
+            pager = pager,
+            mindfulPauseOverlay = mindfulPauseOverlay,
+            paletteOverlay = paletteOverlay,
+            popupWidgetOverlay = popupWidgetOverlay,
+            folderOverlay = folderOverlay,
+            drawerSheet = drawerSheet,
+            feedPageEnabledProvider = { feedPageEnabled },
+            homePagesProvider = { homePageViews.values },
+            closeAllOverlays = { closeAllOverlays() },
+            exitAllEditModes = { exitAllEditModes() }
         )
-    }
-
-    private fun switchAudioDevice(device: AudioOutputDevice) {
-        val btRoutingGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
-            PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!btRoutingGranted && device.isConnected && device.supportsMediaAudio) {
-            pendingAudioSwitchDevice = device
-            bluetoothRoutingPermLauncher.launch(
-                arrayOf(
-                    Manifest.permission.BLUETOOTH_CONNECT,
-                    Manifest.permission.BLUETOOTH_SCAN
-                )
-            )
-            return
-        }
-        graph.smartspace.audioOutputSource.switchToDevice(device, this)
+        onBackPressedDispatcher.addCallback(this, coordinator.createCallback())
+        updateHomeGestureExclusion()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
     private data class RenderPayload(
-        val prefs: com.orbit.launcher.core.OrbitPrefs,
+        val prefs: OrbitPrefs,
         val layout: OrbitLayout,
-        val catalog: com.orbit.launcher.apps.CatalogSnapshot,
+        val catalog: CatalogSnapshot,
         val badges: Map<String, Int>,
         val counts: Map<String, Int>,
         val recentLaunches: List<String>
@@ -2376,8 +1368,5 @@ class LauncherActivity : AppCompatActivity() {
 
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-        const val REQUEST_CONFIGURE_WIDGET = 7701
-        const val REQUEST_RECONFIGURE_WIDGET = 7702
-        const val MAX_UNDO_SNAPSHOTS = 15
     }
 }

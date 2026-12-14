@@ -1,0 +1,609 @@
+package com.orbit.launcher
+
+import android.content.Context
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.orbit.launcher.apps.ExpressiveIconShapes
+import com.orbit.launcher.core.DockSearchAction
+import com.orbit.launcher.core.FocusMode
+import com.orbit.launcher.core.FocusModeFilter
+import com.orbit.launcher.core.HapticPreset
+import com.orbit.launcher.core.IconShape
+import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SpringPhysics
+import kotlin.math.roundToInt
+
+/**
+ * Material 3 Expressive segmented card component builders for SettingsActivity.
+ */
+internal class SettingsComponents(
+    private val context: Context,
+    private val contentCol: LinearLayout,
+    private val paletteProvider: () -> OrbitPalette
+) {
+    private val palette: OrbitPalette get() = paletteProvider()
+
+    fun addFocusModeCard(
+        active: FocusMode,
+        pos: OrbitUi.SegmentPos,
+        onSelectMode: (FocusMode) -> Unit
+    ) {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+        }
+        val labelRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        labelRow.addView(iconBadge(R.drawable.ic_sparkle), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            marginEnd = dp(12)
+        })
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(context).apply {
+            text = "Active Focus Mode"
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        val descView = TextView(context).apply {
+            text = FocusModeFilter.description(active)
+            textSize = 12.5f
+            setTextColor(palette.onSurfaceVariant)
+        }
+        col.addView(descView)
+        labelRow.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(labelRow)
+
+        val segRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        val modes = FocusMode.values()
+        var currentActive = active
+        val chips = ArrayList<Pair<FocusMode, TextView>>(modes.size)
+
+        fun syncFocusChips(selectedMode: FocusMode) {
+            currentActive = selectedMode
+            descView.text = FocusModeFilter.description(selectedMode)
+            for ((m, chipView) in chips) {
+                val selected = m == selectedMode
+                chipView.background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette
+                )
+                chipView.setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            }
+        }
+
+        modes.forEachIndexed { idx, mode ->
+            val chip = TextView(context).apply {
+                text = FocusModeFilter.label(mode)
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setOnClickListener {
+                    if (currentActive == mode) return@setOnClickListener
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    onSelectMode(mode)
+                    syncFocusChips(mode)
+                }
+            }
+            chips += mode to chip
+            segRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < modes.lastIndex) marginEnd = dp(6)
+            })
+        }
+        syncFocusChips(active)
+        card.addView(segRow)
+        contentCol.addView(card)
+    }
+
+    fun addHubRow(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        pos: OrbitUi.SegmentPos,
+        onClick: () -> Unit
+    ) {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+            setOnClickListener { onClick() }
+        }
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(context).apply {
+            text = title
+            textSize = 15.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        col.addView(TextView(context).apply {
+            text = subtitle
+            textSize = 12.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(palette.onSurfaceVariant)
+        })
+        val chevron = ImageView(context).apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_chevron_right))
+            setColorFilter(palette.onSurfaceVariant)
+        }
+        row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
+        row.addView(chevron, LinearLayout.LayoutParams(dp(20), dp(20)))
+        contentCol.addView(row)
+    }
+
+    fun addGridSizeSelector(
+        cols: Int,
+        rows: Int,
+        pos: OrbitUi.SegmentPos,
+        onSelectGrid: (Int, Int) -> Unit
+    ) {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+        }
+        val labelRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        labelRow.addView(iconBadge(R.drawable.ic_apps), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            marginEnd = dp(12)
+        })
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(context).apply {
+            text = "Home Grid Size"
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        val summaryView = TextView(context).apply {
+            text = "Current: ${cols}×${rows} (${cols * rows} slots per screen)"
+            textSize = 12.5f
+            setTextColor(palette.onSurfaceVariant)
+        }
+        col.addView(summaryView)
+        labelRow.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(labelRow)
+
+        val options = listOf(4 to 4, 4 to 5, 5 to 4, 5 to 5)
+        val segRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        var activePair = cols to rows
+        val chips = ArrayList<Pair<Pair<Int, Int>, TextView>>(options.size)
+
+        fun syncGridChips(selectedPair: Pair<Int, Int>) {
+            activePair = selectedPair
+            val (c, r) = selectedPair
+            summaryView.text = "Current: ${c}×${r} (${c * r} slots per screen)"
+            for ((opt, chipView) in chips) {
+                val selected = opt == selectedPair
+                chipView.background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette
+                )
+                chipView.setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            }
+        }
+
+        options.forEachIndexed { idx, opt ->
+            val (c, r) = opt
+            val chip = TextView(context).apply {
+                text = "${c}×${r}"
+                textSize = 13f
+                gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setOnClickListener {
+                    if (activePair == opt) return@setOnClickListener
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    onSelectGrid(c, r)
+                    syncGridChips(opt)
+                }
+            }
+            chips += opt to chip
+            segRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < options.lastIndex) marginEnd = dp(6)
+            })
+        }
+        syncGridChips(activePair)
+        card.addView(segRow)
+        contentCol.addView(card)
+    }
+
+    fun addIconShapePicker(
+        active: IconShape,
+        pos: OrbitUi.SegmentPos,
+        onSelectShape: (IconShape) -> Unit
+    ) {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+        }
+        val labelRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        labelRow.addView(iconBadge(R.drawable.ic_apps), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            marginEnd = dp(12)
+        })
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(context).apply {
+            text = "Material 3 Expressive Icon Shape"
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        val summaryView = TextView(context).apply {
+            text = "Selected: ${SettingsSystemHelper.iconShapeLabel(active)}"
+            textSize = 12.5f
+            setTextColor(palette.onSurfaceVariant)
+        }
+        col.addView(summaryView)
+        labelRow.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(labelRow)
+
+        val shapes = IconShape.values()
+        var currentActive = active
+        val tileRefs = ArrayList<Triple<IconShape, LinearLayout, Pair<ImageView, TextView>>>(shapes.size)
+
+        fun syncShapeTiles(selectedShape: IconShape) {
+            currentActive = selectedShape
+            summaryView.text = "Selected: ${SettingsSystemHelper.iconShapeLabel(selectedShape)}"
+            for ((shape, container, views) in tileRefs) {
+                val (previewView, titleView) = views
+                val selected = shape == selectedShape
+                container.background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(16).toFloat(),
+                    palette = palette,
+                    strokeColor = if (selected) palette.primary else 0,
+                    strokePx = if (selected) dp(1) else 0
+                )
+                previewView.setImageDrawable(
+                    ExpressiveIconShapes.previewDrawable(
+                        shape = shape,
+                        fillColor = if (selected) palette.primary else ((0x38 shl 24) or (palette.primary and 0x00FFFFFF)),
+                        strokeColor = if (selected) palette.onPrimaryContainer else palette.outlineVariant,
+                        strokeWidthPx = dp(1).toFloat()
+                    )
+                )
+                titleView.setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            }
+        }
+
+        // 2 rows of 3 expressive shapes
+        for (rowStart in shapes.indices step 3) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, 0)
+            }
+            for (c in 0 until 3) {
+                val idx = rowStart + c
+                if (idx >= shapes.size) break
+                val shape = shapes[idx]
+                val preview = ImageView(context)
+                val label = TextView(context).apply {
+                    text = SettingsSystemHelper.iconShapeLabel(shape)
+                    textSize = 11.5f
+                    maxLines = 1
+                    gravity = Gravity.CENTER
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                }
+                val tile = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(10), dp(8), dp(8))
+                    addView(preview, LinearLayout.LayoutParams(dp(30), dp(30)).apply { bottomMargin = dp(6) })
+                    addView(label)
+                    setOnClickListener {
+                        if (currentActive == shape) return@setOnClickListener
+                        OrbitUi.haptic(this, HapticPreset.TAP)
+                        scaleX = 0.93f
+                        scaleY = 0.93f
+                        SpringPhysics.releaseBounce(this)
+                        onSelectShape(shape)
+                        syncShapeTiles(shape)
+                    }
+                }
+                tileRefs += Triple(shape, tile, preview to label)
+                row.addView(tile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (c < 2) marginEnd = dp(8)
+                })
+            }
+            card.addView(row)
+        }
+        syncShapeTiles(active)
+        contentCol.addView(card)
+    }
+
+    fun addDockSearchActionPicker(
+        active: DockSearchAction,
+        pos: OrbitUi.SegmentPos,
+        onSelectAction: (DockSearchAction) -> Unit
+    ) {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+        }
+        val labelRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        labelRow.addView(iconBadge(R.drawable.ic_search), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            marginEnd = dp(12)
+        })
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(context).apply {
+            text = "Dock Search Shortcut Chip"
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        val summaryView = TextView(context).apply {
+            text = "Quick action inside Dock search bar: ${SettingsSystemHelper.dockActionLabel(active)}"
+            textSize = 12.5f
+            setTextColor(palette.onSurfaceVariant)
+        }
+        col.addView(summaryView)
+        labelRow.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(labelRow)
+
+        val actions = DockSearchAction.values()
+        var currentActive = active
+        val chipRefs = ArrayList<Triple<DockSearchAction, LinearLayout, Pair<ImageView, TextView>>>(actions.size)
+
+        fun syncActionChips(selectedAction: DockSearchAction) {
+            currentActive = selectedAction
+            summaryView.text = "Quick action inside Dock search bar: ${SettingsSystemHelper.dockActionLabel(selectedAction)}"
+            for ((act, container, views) in chipRefs) {
+                val (iv, tv) = views
+                val selected = act == selectedAction
+                container.background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette
+                )
+                val fg = if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant
+                iv.setColorFilter(fg)
+                tv.setTextColor(fg)
+            }
+        }
+
+        for (rowStart in actions.indices step 3) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, 0)
+            }
+            for (c in 0 until 3) {
+                val idx = rowStart + c
+                if (idx >= actions.size) break
+                val action = actions[idx]
+                val iv = ImageView(context).apply {
+                    setImageDrawable(ContextCompat.getDrawable(context, SettingsSystemHelper.dockActionIconRes(action)))
+                }
+                val tv = TextView(context).apply {
+                    text = SettingsSystemHelper.dockActionLabel(action)
+                    textSize = 11.5f
+                    maxLines = 1
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                }
+                val chip = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(9), dp(8), dp(9))
+                    addView(iv, LinearLayout.LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(5) })
+                    addView(tv)
+                    setOnClickListener {
+                        if (currentActive == action) return@setOnClickListener
+                        OrbitUi.haptic(this, HapticPreset.TAP)
+                        onSelectAction(action)
+                        syncActionChips(action)
+                    }
+                }
+                chipRefs += Triple(action, chip, iv to tv)
+                row.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (c < 2) marginEnd = dp(6)
+                })
+            }
+            card.addView(row)
+        }
+        syncActionChips(active)
+        contentCol.addView(card)
+    }
+
+    fun addSwitch(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        checked: Boolean,
+        pos: OrbitUi.SegmentPos,
+        onChange: (Boolean) -> Unit
+    ): MaterialSwitch {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+        }
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(context).apply {
+            text = title
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        col.addView(TextView(context).apply {
+            text = subtitle
+            textSize = 12.5f
+            setTextColor(palette.onSurfaceVariant)
+        })
+
+        val sw = MaterialSwitch(context).apply {
+            isChecked = checked
+            setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
+        }
+        row.setOnClickListener { sw.toggle() }
+        row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) })
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(10)
+        })
+        row.addView(sw)
+        contentCol.addView(row)
+        return sw
+    }
+
+    fun addActionRow(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        chipText: String,
+        chipAccent: Boolean = true,
+        pos: OrbitUi.SegmentPos,
+        onClick: () -> Unit
+    ) {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = pos,
+                largePx = dp(22).toFloat(),
+                smallPx = dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(pos)
+            setOnClickListener { onClick() }
+        }
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(context).apply {
+            text = title
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        col.addView(TextView(context).apply {
+            text = subtitle
+            textSize = 12.5f
+            setTextColor(palette.onSurfaceVariant)
+        })
+
+        val chip = TextView(context).apply {
+            text = chipText
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(if (chipAccent) palette.primaryContainer else palette.surfaceContainerHighest)
+            }
+            setTextColor(if (chipAccent) palette.onPrimaryContainer else palette.onSurfaceVariant)
+        }
+        row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) })
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(10)
+        })
+        row.addView(chip)
+        contentCol.addView(row)
+    }
+
+    private fun iconBadge(iconRes: Int): FrameLayout {
+        val badge = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.surfaceContainerHighest)
+            }
+        }
+        val icon = ImageView(context).apply {
+            setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+            setColorFilter(palette.primary)
+        }
+        badge.addView(icon, FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+        return badge
+    }
+
+    private fun rowLp(pos: OrbitUi.SegmentPos) = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT
+    ).apply {
+        bottomMargin = if (pos == OrbitUi.SegmentPos.BOTTOM || pos == OrbitUi.SegmentPos.SINGLE) dp(8) else dp(2)
+    }
+
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
+}

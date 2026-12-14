@@ -1,0 +1,148 @@
+package com.orbit.launcher.workspace
+
+import android.content.Context
+import android.graphics.Rect
+import android.view.View
+import android.view.ViewGroup
+import com.orbit.launcher.core.DragSlotRect
+import kotlin.math.roundToInt
+
+/**
+ * Unified fixed-cell grid canvas for Home screens.
+ * Keeps row metrics identical across all pages and aligns multi-cell widgets flush with icon edges.
+ */
+internal class HomeCellGrid(context: Context) : ViewGroup(context) {
+
+    class CellLayoutParams(
+        val row: Int,
+        val col: Int,
+        val rowSpan: Int = 1,
+        val colSpan: Int = 1,
+        val isWidget: Boolean = false
+    ) : LayoutParams(MATCH_PARENT, MATCH_PARENT)
+
+    var columns: Int = 4
+    var rows: Int = 4
+    var cellHeightPx: Int = 0
+
+    init {
+        clipChildren = false
+        clipToPadding = false
+    }
+
+    /**
+     * Matches horizontal widget edges directly with the 59dp icon edges in each column
+     * and aligns both the top edge and bottom edge with the row icons so widgets sit flush.
+     */
+    fun widgetInsets(colW: Int, cellH: Int): Rect {
+        val density = resources.displayMetrics.density
+        val iconSizePx = (59 * density).roundToInt()
+        val horiz = ((colW - iconSizePx) / 2).coerceIn((6 * density).roundToInt(), (18 * density).roundToInt())
+        val top = (7 * density).roundToInt()
+        val bottom = (cellH - top - iconSizePx).coerceAtLeast((8 * density).roundToInt())
+        return Rect(horiz, top, horiz, bottom)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val cols = columns.coerceAtLeast(1)
+        val rowCount = rows.coerceAtLeast(1)
+        val colW = (width / cols).coerceAtLeast(1)
+        val cellH = cellHeightPx.coerceAtLeast(1)
+        val wInsets = widgetInsets(colW, cellH)
+
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? CellLayoutParams ?: continue
+            val wPx = if (lp.isWidget) {
+                (lp.colSpan * colW - wInsets.left - wInsets.right).coerceAtLeast(1)
+            } else {
+                (lp.colSpan * colW).coerceAtLeast(1)
+            }
+            val hPx = if (lp.isWidget) {
+                (lp.rowSpan * cellH - wInsets.top - wInsets.bottom).coerceAtLeast(1)
+            } else {
+                (lp.rowSpan * cellH).coerceAtLeast(1)
+            }
+            child.measure(
+                MeasureSpec.makeMeasureSpec(wPx, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(hPx, MeasureSpec.EXACTLY)
+            )
+        }
+        setMeasuredDimension(width, rowCount * cellH)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val cols = columns.coerceAtLeast(1)
+        val width = (r - l).coerceAtLeast(cols)
+        val colW = (width / cols).coerceAtLeast(1)
+        val cellH = cellHeightPx.coerceAtLeast(1)
+        val wInsets = widgetInsets(colW, cellH)
+
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? CellLayoutParams ?: continue
+            val childLeft = lp.col * colW + if (lp.isWidget) wInsets.left else 0
+            val childTop = lp.row * cellH + if (lp.isWidget) wInsets.top else 0
+            val childW = if (lp.isWidget) {
+                (lp.colSpan * colW - wInsets.left - wInsets.right).coerceAtLeast(1)
+            } else {
+                (lp.colSpan * colW).coerceAtLeast(1)
+            }
+            val childH = if (lp.isWidget) {
+                (lp.rowSpan * cellH - wInsets.top - wInsets.bottom).coerceAtLeast(1)
+            } else {
+                (lp.rowSpan * cellH).coerceAtLeast(1)
+            }
+            child.layout(childLeft, childTop, childLeft + childW, childTop + childH)
+        }
+    }
+
+    fun widgetRectInAncestor(
+        row: Int,
+        col: Int,
+        rowSpan: Int,
+        colSpan: Int,
+        ancestor: View,
+        fallbackGridWidth: Float
+    ): DragSlotRect {
+        val base = spanRectInAncestor(row, col, rowSpan, colSpan, ancestor, fallbackGridWidth)
+        val gridW = width.takeIf { it > 0 }?.toFloat() ?: fallbackGridWidth
+        val colW = (gridW / columns.coerceAtLeast(1)).roundToInt().coerceAtLeast(1)
+        val cellH = cellHeightPx.coerceAtLeast(1)
+        val ins = widgetInsets(colW, cellH)
+        return DragSlotRect(
+            base.left + ins.left,
+            base.top + ins.top,
+            base.right - ins.right,
+            base.bottom - ins.bottom
+        )
+    }
+
+    fun spanRectInAncestor(
+        row: Int,
+        col: Int,
+        rowSpan: Int,
+        colSpan: Int,
+        ancestor: View,
+        fallbackGridWidth: Float
+    ): DragSlotRect {
+        var ox = 0f
+        var oy = 0f
+        var cur: View? = this
+        while (cur != null && cur !== ancestor) {
+            ox += cur.left
+            oy += cur.top
+            cur = cur.parent as? View
+        }
+        val gridW = width.takeIf { it > 0 }?.toFloat() ?: fallbackGridWidth
+        val colW = gridW / columns.coerceAtLeast(1)
+        val cellH = cellHeightPx.toFloat().coerceAtLeast(1f)
+        val left = ox + col * colW
+        val top = oy + row * cellH
+        return DragSlotRect(left, top, left + colSpan * colW, top + rowSpan * cellH)
+    }
+
+    fun cellRectInAncestor(row: Int, col: Int, ancestor: View, fallbackGridWidth: Float): DragSlotRect =
+        spanRectInAncestor(row, col, 1, 1, ancestor, fallbackGridWidth)
+}

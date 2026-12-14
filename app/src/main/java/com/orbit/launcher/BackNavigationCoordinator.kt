@@ -1,0 +1,165 @@
+package com.orbit.launcher
+
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedCallback
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import androidx.viewpager2.widget.ViewPager2
+import com.orbit.launcher.core.PlatformCapabilities
+import com.orbit.launcher.core.SpringPhysics
+import com.orbit.launcher.search.CommandPaletteOverlay
+import com.orbit.launcher.widgets.PopupWidgetOverlay
+import com.orbit.launcher.workspace.AppDrawerSheet
+import com.orbit.launcher.workspace.FolderOverlay
+import com.orbit.launcher.workspace.HomeCockpitView
+import com.orbit.launcher.workspace.MindfulPauseOverlay
+import kotlin.math.roundToInt
+
+internal enum class PredictiveBackTarget {
+    NONE,
+    MINDFUL,
+    PALETTE,
+    POPUP_WIDGET,
+    FOLDER,
+    DRAWER,
+    PAGER_RETURN
+}
+
+internal data class BackNavigationState(
+    val mindfulOpen: Boolean,
+    val paletteOpen: Boolean,
+    val popupWidgetOpen: Boolean,
+    val folderOpen: Boolean,
+    val drawerOpen: Boolean,
+    val feedPageEnabled: Boolean,
+    val currentPagerItem: Int
+)
+
+/**
+ * Pure JVM-testable priority resolver for predictive back navigation targets.
+ */
+internal object BackTargetResolver {
+    fun resolve(state: BackNavigationState): PredictiveBackTarget = when {
+        state.mindfulOpen -> PredictiveBackTarget.MINDFUL
+        state.paletteOpen -> PredictiveBackTarget.PALETTE
+        state.popupWidgetOpen -> PredictiveBackTarget.POPUP_WIDGET
+        state.folderOpen -> PredictiveBackTarget.FOLDER
+        state.drawerOpen -> PredictiveBackTarget.DRAWER
+        else -> {
+            val homeIndex = if (state.feedPageEnabled) 1 else 0
+            if (state.currentPagerItem != homeIndex) PredictiveBackTarget.PAGER_RETURN else PredictiveBackTarget.NONE
+        }
+    }
+}
+
+/**
+ * Coordinates Android 14+ predictive back gesture callbacks and dismiss precedence across
+ * overlays, widget placement mode, edit mode, and secondary pager screens.
+ */
+internal class BackNavigationCoordinator(
+    private val pager: ViewPager2,
+    private val mindfulPauseOverlay: MindfulPauseOverlay,
+    private val paletteOverlay: CommandPaletteOverlay,
+    private val popupWidgetOverlay: PopupWidgetOverlay,
+    private val folderOverlay: FolderOverlay,
+    private val drawerSheet: AppDrawerSheet,
+    private val feedPageEnabledProvider: () -> Boolean,
+    private val homePagesProvider: () -> Collection<HomeCockpitView>,
+    private val closeAllOverlays: () -> Boolean,
+    private val exitAllEditModes: () -> Boolean
+) {
+
+    fun createCallback(): OnBackPressedCallback = object : OnBackPressedCallback(true) {
+        private var activeTarget: PredictiveBackTarget = PredictiveBackTarget.NONE
+
+        override fun handleOnBackStarted(backEvent: BackEventCompat) {
+            activeTarget = resolveCurrentTarget()
+            when (activeTarget) {
+                PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackStart()
+                PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackStart()
+                PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackStart()
+                PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackStart()
+                PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackStart()
+                PredictiveBackTarget.PAGER_RETURN -> {
+                    PlatformCapabilities.requestHighRefreshRate(pager)
+                    SpringPhysics.cancel(pager, DynamicAnimation.TRANSLATION_X)
+                }
+                PredictiveBackTarget.NONE -> Unit
+            }
+        }
+
+        override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+            val p = backEvent.progress.coerceIn(0f, 1f)
+            val fromLeft = backEvent.swipeEdge == BackEventCompat.EDGE_LEFT
+            when (activeTarget) {
+                PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackProgress(p, fromLeft)
+                PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackProgress(p, fromLeft)
+                PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackProgress(p, fromLeft)
+                PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackProgress(p, fromLeft)
+                PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackProgress(p, fromLeft)
+                PredictiveBackTarget.PAGER_RETURN -> {
+                    val homeIndex = if (feedPageEnabledProvider()) 1 else 0
+                    val towardHome = if (pager.currentItem < homeIndex) -1f else 1f
+                    val shiftPx = (28 * pager.resources.displayMetrics.density).roundToInt()
+                    pager.translationX = towardHome * shiftPx * p
+                }
+                PredictiveBackTarget.NONE -> Unit
+            }
+        }
+
+        override fun handleOnBackCancelled() {
+            when (activeTarget) {
+                PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackCancel()
+                PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackCancel()
+                PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackCancel()
+                PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackCancel()
+                PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackCancel()
+                PredictiveBackTarget.PAGER_RETURN -> {
+                    SpringPhysics.animate(
+                        pager,
+                        DynamicAnimation.TRANSLATION_X,
+                        0f,
+                        stiffness = SpringForce.STIFFNESS_MEDIUM,
+                        onEnd = { PlatformCapabilities.clearRefreshRateHint(pager) }
+                    )
+                }
+                PredictiveBackTarget.NONE -> Unit
+            }
+            activeTarget = PredictiveBackTarget.NONE
+        }
+
+        override fun handleOnBackPressed() {
+            if (activeTarget == PredictiveBackTarget.PAGER_RETURN && pager.translationX != 0f) {
+                SpringPhysics.cancel(pager, DynamicAnimation.TRANSLATION_X)
+                pager.translationX = 0f
+                PlatformCapabilities.clearRefreshRateHint(pager)
+            }
+            activeTarget = PredictiveBackTarget.NONE
+            if (closeAllOverlays()) return
+            val canceledPlacement = homePagesProvider().any { page ->
+                if (page.isInWidgetPlacementMode()) {
+                    page.cancelWidgetPlacement()
+                    true
+                } else false
+            }
+            if (canceledPlacement) return
+            if (exitAllEditModes()) return
+            val homeIndex = if (feedPageEnabledProvider()) 1 else 0
+            if (pager.currentItem != homeIndex) {
+                pager.setCurrentItem(homeIndex, true)
+            }
+        }
+    }
+
+    private fun resolveCurrentTarget(): PredictiveBackTarget = BackTargetResolver.resolve(
+        BackNavigationState(
+            mindfulOpen = mindfulPauseOverlay.isOpen,
+            paletteOpen = paletteOverlay.isOpen,
+            popupWidgetOpen = popupWidgetOverlay.isOpen,
+            folderOpen = folderOverlay.isOpen,
+            drawerOpen = drawerSheet.isOpen,
+            feedPageEnabled = feedPageEnabledProvider(),
+            currentPagerItem = pager.currentItem
+        )
+    )
+}
