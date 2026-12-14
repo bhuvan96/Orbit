@@ -142,18 +142,21 @@ class IconTileView @JvmOverloads constructor(
     private var swipeDownFired = false
     private var pressed = false
     private var editMode = false
+    private var batchSelected = false
     private var onEditRemove: (() -> Unit)? = null
 
     var enableLongPressDrag: Boolean = false
+    var useAnchoredPopupOnArm: Boolean = false
     var onClick: (() -> Unit)? = null
     var onLongPress: (() -> Unit)? = null
     var onLongPressArmed: (() -> Unit)? = null
+    var onLongPressRelease: (() -> Unit)? = null
     var onSwipeUp: (() -> Unit)? = null
     var onSwipeDown: (() -> Unit)? = null
     val hasSwipeDownShortcut: Boolean get() = onSwipeDown != null
 
     private val openArmedMenuRunnable = Runnable {
-        if (longPressArmed && !editMode) {
+        if (longPressArmed && !editMode && !useAnchoredPopupOnArm) {
             longPressArmed = false
             longPressFired = true
             pressed = false
@@ -170,19 +173,21 @@ class IconTileView @JvmOverloads constructor(
                 SpringPhysics.animate(
                     this,
                     DynamicAnimation.SCALE_X,
-                    1.06f,
+                    1.08f,
                     dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
                     stiffness = SpringForce.STIFFNESS_MEDIUM
                 )
                 SpringPhysics.animate(
                     this,
                     DynamicAnimation.SCALE_Y,
-                    1.06f,
+                    1.08f,
                     dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
                     stiffness = SpringForce.STIFFNESS_MEDIUM
                 )
                 onLongPressArmed?.invoke()
-                mainHandler.postDelayed(openArmedMenuRunnable, 380L)
+                if (!useAnchoredPopupOnArm) {
+                    mainHandler.postDelayed(openArmedMenuRunnable, 380L)
+                }
             } else {
                 longPressFired = true
                 pressed = false
@@ -461,57 +466,101 @@ class IconTileView @JvmOverloads constructor(
         }
     }
 
-    fun setEditMode(enabled: Boolean, palette: OrbitPalette, onRemove: (() -> Unit)? = null) {
+    fun setEditMode(
+        enabled: Boolean,
+        palette: OrbitPalette,
+        selected: Boolean = false,
+        onRemove: (() -> Unit)? = null
+    ) {
         editMode = enabled
+        batchSelected = enabled && selected
         onEditRemove = onRemove
         if (enabled) {
-            removeBadgeDrawable.setColor(palette.primaryContainer)
-            removeBadgeDrawable.setStroke(dp(1), palette.outlineVariant)
-            removeBadge.setColorFilter(palette.onPrimaryContainer)
+            updateEditBadgeVisual(palette)
             removeBadge.visibility = VISIBLE
             badgeDot.visibility = GONE
         } else {
+            batchSelected = false
             removeBadge.visibility = GONE
             setMergeHighlight(false, palette)
+        }
+    }
+
+    fun setBatchSelected(selected: Boolean, palette: OrbitPalette) {
+        if (!editMode) return
+        batchSelected = selected
+        updateEditBadgeVisual(palette)
+        val targetScale = if (selected) 0.94f else 1f
+        SpringPhysics.animate(this, DynamicAnimation.SCALE_X, targetScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(this, DynamicAnimation.SCALE_Y, targetScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
+    }
+
+    private fun updateEditBadgeVisual(palette: OrbitPalette) {
+        if (batchSelected) {
+            removeBadge.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_check))
+            removeBadgeDrawable.setColor(palette.primary)
+            removeBadgeDrawable.setStroke(dp(1), palette.onPrimary)
+            removeBadge.setColorFilter(palette.onPrimary)
+        } else {
+            removeBadge.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
+            removeBadgeDrawable.setColor(palette.primaryContainer)
+            removeBadgeDrawable.setStroke(dp(1), palette.outlineVariant)
+            removeBadge.setColorFilter(palette.onPrimaryContainer)
         }
     }
 
     fun setMergeHighlight(active: Boolean, palette: OrbitPalette) {
         if (active) {
             mergeHighlightDrawable.apply {
-                cornerRadius = dp(20).toFloat()
-                setColor((0x28 shl 24) or (palette.primary and 0x00FFFFFF))
+                cornerRadius = dp(24).toFloat()
+                setColor((0x38 shl 24) or (palette.primaryContainer and 0x00FFFFFF))
                 setStroke(dp(2), palette.primary)
             }
             mergeHighlight.visibility = VISIBLE
             SpringPhysics.animate(
+                mergeHighlight,
+                DynamicAnimation.SCALE_X,
+                1.18f,
+                dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY,
+                stiffness = SpringForce.STIFFNESS_MEDIUM
+            )
+            SpringPhysics.animate(
+                mergeHighlight,
+                DynamicAnimation.SCALE_Y,
+                1.18f,
+                dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY,
+                stiffness = SpringForce.STIFFNESS_MEDIUM
+            )
+            SpringPhysics.animate(
                 this,
                 DynamicAnimation.SCALE_X,
-                1.10f,
+                1.12f,
                 dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
                 stiffness = SpringForce.STIFFNESS_MEDIUM
             )
             SpringPhysics.animate(
                 this,
                 DynamicAnimation.SCALE_Y,
-                1.10f,
+                1.12f,
                 dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
                 stiffness = SpringForce.STIFFNESS_MEDIUM
             )
         } else {
             mergeHighlight.visibility = GONE
+            mergeHighlight.scaleX = 1f
+            mergeHighlight.scaleY = 1f
             if (scaleX != 1f || scaleY != 1f) {
                 SpringPhysics.animate(
                     this,
                     DynamicAnimation.SCALE_X,
-                    1f,
+                    if (batchSelected) 0.94f else 1f,
                     dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
                     stiffness = SpringForce.STIFFNESS_MEDIUM
                 )
                 SpringPhysics.animate(
                     this,
                     DynamicAnimation.SCALE_Y,
-                    1f,
+                    if (batchSelected) 0.94f else 1f,
                     dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
                     stiffness = SpringForce.STIFFNESS_MEDIUM
                 )
@@ -565,7 +614,7 @@ class IconTileView @JvmOverloads constructor(
                 SpringPhysics.pressDown(this)
                 mainHandler.removeCallbacks(longPressRunnable)
                 mainHandler.removeCallbacks(openArmedMenuRunnable)
-                val timeoutMs = if (enableLongPressDrag) 320L else ViewConfiguration.getLongPressTimeout().toLong()
+                val timeoutMs = if (enableLongPressDrag) 300L else ViewConfiguration.getLongPressTimeout().toLong()
                 mainHandler.postDelayed(longPressRunnable, timeoutMs)
                 return true
             }
@@ -608,7 +657,11 @@ class IconTileView @JvmOverloads constructor(
                     longPressFired = true
                     pressed = false
                     SpringPhysics.releaseBounce(this)
-                    onLongPress?.invoke()
+                    if (useAnchoredPopupOnArm && onLongPressRelease != null) {
+                        onLongPressRelease?.invoke()
+                    } else {
+                        onLongPress?.invoke()
+                    }
                     return true
                 }
                 val wasPressed = pressed

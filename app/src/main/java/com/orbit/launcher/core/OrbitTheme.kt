@@ -25,7 +25,10 @@ data class OrbitPalette(
     val onSurfaceVariant: Int,
     val outlineVariant: Int,
     val isDarkWallpaperText: Boolean,
-    val isNightMode: Boolean
+    val isNightMode: Boolean,
+    val error: Int = if (isNightMode) 0xFFF2B8B5.toInt() else 0xFFB3261E.toInt(),
+    val errorContainer: Int = if (isNightMode) 0xFF8C1D18.toInt() else 0xFFF9DEDC.toInt(),
+    val onErrorContainer: Int = if (isNightMode) 0xFFF9DEDC.toInt() else 0xFF410E0B.toInt()
 ) {
     val paletteHash: Int
         get() = 31 * primaryContainer + onPrimaryContainer
@@ -108,6 +111,18 @@ object OrbitTheme {
         val outlineVariant = attrColor(context, com.google.android.material.R.attr.colorOutlineVariant, android.R.color.darker_gray)
 
         val night = uiMode == Configuration.UI_MODE_NIGHT_YES
+        val fallbackErrBg = if (night) 0xFF8C1D18.toInt() else 0xFFF9DEDC.toInt()
+        val fallbackErrFg = if (night) 0xFFF9DEDC.toInt() else 0xFF410E0B.toInt()
+        val errorContainer = MaterialColors.getColor(
+            context,
+            com.google.android.material.R.attr.colorErrorContainer,
+            fallbackErrBg
+        )
+        val onErrorContainer = MaterialColors.getColor(
+            context,
+            com.google.android.material.R.attr.colorOnErrorContainer,
+            fallbackErrFg
+        )
 
         val palette = OrbitPalette(
             primary = primary,
@@ -121,7 +136,9 @@ object OrbitTheme {
             onSurfaceVariant = onSurfaceVariant,
             outlineVariant = outlineVariant,
             isDarkWallpaperText = darkTextOnWallpaper,
-            isNightMode = night
+            isNightMode = night,
+            errorContainer = errorContainer,
+            onErrorContainer = onErrorContainer
         )
         cachedKey = key
         cachedPalette = palette

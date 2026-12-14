@@ -1,7 +1,12 @@
 package com.orbit.launcher.workspace
 
+import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -18,12 +23,15 @@ import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import androidx.viewpager2.widget.ViewPager2
 import com.orbit.launcher.core.AppKey
+import com.orbit.launcher.core.HomeDragMath
+import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
+import com.orbit.launcher.widgets.WidgetStackView
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -65,13 +73,17 @@ enum class DragOrigin {
     HOME_PAGE,
     DOCK,
     FOLDER,
-    DRAWER
+    DRAWER,
+    BATCH,
+    WIDGET,
+    NEW_WIDGET
 }
 
 /**
  * Activity-scoped continuous drag-and-drop coordinator supporting single-gesture dragging
- * across Home screens, the bottom Dock, open Folders, and the App Drawer, with velocity/dwell-gated
- * slot reflow and spring-physics lift & drop-settle.
+ * across Home screens, the bottom Dock, open Folders, the App Drawer, Multi-Select Batches,
+ * live existing Widgets, and drag-out New Widgets — with top Remove/Info/Uninstall drop pills,
+ * subtle velocity tilt, live app auto-parting, widget auto-stacking, and 120Hz spring physics.
  */
 class WorkspaceDragController(
     private val context: Context,
@@ -91,7 +103,18 @@ class WorkspaceDragController(
     var isDragging: Boolean = false
         private set
 
+    var onDragStateChanged: ((dragging: Boolean, allowsDockDrop: Boolean) -> Unit)? = null
+    var onDropRemove: ((origin: DragOrigin, sourcePageIdx: Int, itemId: String, batchItemIds: List<String>, widgetId: String?, folderId: String?, appKey: AppKey?) -> Unit)? = null
+    var onDropAppInfo: ((appKey: AppKey) -> Unit)? = null
+    var onDropUninstall: ((appKey: AppKey) -> Unit)? = null
+    var onCommitBatchMove: ((sourcePageIdx: Int, itemIds: List<String>, targetPageIdx: Int, targetSlotIndex: Int) -> Unit)? = null
+    var onCommitBatchGroup: ((sourcePageIdx: Int, itemIds: List<String>, targetPageIdx: Int, targetItemId: String) -> Unit)? = null
+    var onCommitWidgetMove: ((sourcePageIdx: Int, widgetId: String, targetPageIdx: Int, targetRow: Int, targetCol: Int) -> Unit)? = null
+    var onCommitWidgetStack: ((sourcePageIdx: Int, sourceWidgetId: String, targetPageIdx: Int, targetWidgetId: String) -> Unit)? = null
+    var onCommitNewWidgetDrop: ((providerInfo: AppWidgetProviderInfo, targetPageIdx: Int, targetRow: Int, targetCol: Int, colSpan: Int, rowSpan: Int, stackTargetWidgetId: String?) -> Unit)? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val topDropBar = TopDragDropZoneBar(context)
     private val leftEdgeHint = TextView(context)
     private val rightEdgeHint = TextView(context)
     private val dragGhost = ImageView(context)
@@ -101,10 +124,17 @@ class WorkspaceDragController(
     private var sourcePageIdx: Int = -1
     private var activePageIdx: Int = -1
     private var sourceItemId: String = ""
+    private var sourceBatchItemIds: List<String> = emptyList()
+    private var sourceWidgetId: String? = null
+    private var draggingWidgetColSpan: Int = 2
+    private var draggingWidgetRowSpan: Int = 2
+    private var pendingNewWidgetProvider: AppWidgetProviderInfo? = null
     private var sourceFolderId: String? = null
     private var sourceAppKey: AppKey? = null
     private var allowMergeForDrag: Boolean = true
+    private var allowsDockForDrag: Boolean = true
     private var hoveringDock: Boolean = false
+    private var hoveredTopAction: TopDropAction? = null
     private var dockDropIndex: Int = 0
     private var touchOffsetX: Float = 0f
     private var touchOffsetY: Float = 0f
@@ -131,12 +161,22 @@ class WorkspaceDragController(
     private val idleSettleRunnable = Runnable {
         if (isDragging && !isSettlingDrop && edgeDirection == 0) {
             smoothedSpeedDpPerSec = 0f
+            SpringPhysics.animate(dragGhost, DynamicAnimation.ROTATION, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
             dispatchHoverPreview(lastRootX, lastRootY, speedDpPerSec = 0f)
         }
     }
 
     init {
         rootOverlay.dragController = this
+
+        rootOverlay.addView(
+            topDropBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            )
+        )
 
         leftEdgeHint.apply {
             text = "◀\nScreen"
@@ -165,7 +205,7 @@ class WorkspaceDragController(
 
         dragGhost.apply {
             visibility = FrameLayout.GONE
-            elevation = dp(24).toFloat()
+            elevation = dp(26).toFloat()
             scaleX = 1.1f
             scaleY = 1.1f
             alpha = 0.94f
@@ -181,8 +221,13 @@ class WorkspaceDragController(
         applyPalette(palette)
     }
 
+    fun applyTopInset(topInsetPx: Int) {
+        topDropBar.applyTopInset(topInsetPx)
+    }
+
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
+        topDropBar.applyPalette(palette)
         val edgeBg = (0xCC shl 24) or (palette.primaryContainer and 0x00FFFFFF)
         listOf(leftEdgeHint, rightEdgeHint).forEach { hint ->
             hint.background = GradientDrawable().apply {
@@ -203,18 +248,62 @@ class WorkspaceDragController(
         tileOffsetX: Float,
         tileOffsetY: Float
     ): Boolean {
+        val snapshot = tile.exportDragBitmap() ?: return false
         return startInternalDrag(
             origin = DragOrigin.HOME_PAGE,
             pageIndex = sourcePageIndex,
             folderId = null,
             appKey = (item as? WorkspaceItem.App)?.key,
             itemId = item.id,
-            tile = tile,
+            batchIds = emptyList(),
+            widgetId = null,
+            widgetColSpan = 1,
+            widgetRowSpan = 1,
+            newWidgetProvider = null,
+            snapshot = snapshot,
+            ghostWidth = tile.width,
+            ghostHeight = tile.height,
             touchWindowX = touchWindowX,
             touchWindowY = touchWindowY,
             tileOffsetX = tileOffsetX,
             tileOffsetY = tileOffsetY,
-            allowMerge = item !is WorkspaceItem.Shortcut
+            allowMerge = item !is WorkspaceItem.Shortcut && !(item is WorkspaceItem.Folder && item.isLargeFolder),
+            allowsDock = !(item is WorkspaceItem.Folder && item.isLargeFolder),
+            sourceView = tile
+        )
+    }
+
+    fun beginLargeFolderDrag(
+        sourcePageIndex: Int,
+        folder: WorkspaceItem.Folder,
+        folderView: LargeFolderTileView,
+        touchWindowX: Float,
+        touchWindowY: Float,
+        offsetX: Float,
+        offsetY: Float
+    ): Boolean {
+        val snapshot = folderView.exportDragBitmap() ?: return false
+        return startInternalDrag(
+            origin = DragOrigin.HOME_PAGE,
+            pageIndex = sourcePageIndex,
+            folderId = null,
+            appKey = null,
+            itemId = folder.id,
+            batchIds = emptyList(),
+            widgetId = null,
+            widgetColSpan = 2,
+            widgetRowSpan = 2,
+            newWidgetProvider = null,
+            snapshot = snapshot,
+            ghostWidth = folderView.width,
+            ghostHeight = folderView.height,
+            touchWindowX = touchWindowX,
+            touchWindowY = touchWindowY,
+            tileOffsetX = offsetX,
+            tileOffsetY = offsetY,
+            allowMerge = false,
+            allowsDock = false,
+            sourceView = folderView
         )
     }
 
@@ -227,18 +316,28 @@ class WorkspaceDragController(
         tileOffsetX: Float,
         tileOffsetY: Float
     ): Boolean {
+        val snapshot = tile.exportDragBitmap() ?: return false
         return startInternalDrag(
             origin = DragOrigin.DOCK,
             pageIndex = currentPageIndex,
             folderId = null,
             appKey = (item as? WorkspaceItem.App)?.key,
             itemId = item.id,
-            tile = tile,
+            batchIds = emptyList(),
+            widgetId = null,
+            widgetColSpan = 1,
+            widgetRowSpan = 1,
+            newWidgetProvider = null,
+            snapshot = snapshot,
+            ghostWidth = tile.width,
+            ghostHeight = tile.height,
             touchWindowX = touchWindowX,
             touchWindowY = touchWindowY,
             tileOffsetX = tileOffsetX,
             tileOffsetY = tileOffsetY,
-            allowMerge = item !is WorkspaceItem.Shortcut
+            allowMerge = item !is WorkspaceItem.Shortcut,
+            allowsDock = true,
+            sourceView = tile
         )
     }
 
@@ -252,18 +351,28 @@ class WorkspaceDragController(
         tileOffsetX: Float,
         tileOffsetY: Float
     ): Boolean {
+        val snapshot = tile.exportDragBitmap() ?: return false
         return startInternalDrag(
             origin = DragOrigin.FOLDER,
             pageIndex = currentPageIndex,
             folderId = folderId,
             appKey = appKey,
             itemId = "folder_extract_${appKey.storageKey}",
-            tile = tile,
+            batchIds = emptyList(),
+            widgetId = null,
+            widgetColSpan = 1,
+            widgetRowSpan = 1,
+            newWidgetProvider = null,
+            snapshot = snapshot,
+            ghostWidth = tile.width,
+            ghostHeight = tile.height,
             touchWindowX = touchWindowX,
             touchWindowY = touchWindowY,
             tileOffsetX = tileOffsetX,
             tileOffsetY = tileOffsetY,
-            allowMerge = true
+            allowMerge = true,
+            allowsDock = true,
+            sourceView = tile
         )
     }
 
@@ -276,18 +385,135 @@ class WorkspaceDragController(
         tileOffsetX: Float,
         tileOffsetY: Float
     ): Boolean {
+        val snapshot = tile.exportDragBitmap() ?: return false
         return startInternalDrag(
             origin = DragOrigin.DRAWER,
             pageIndex = currentPageIndex,
             folderId = null,
             appKey = appKey,
             itemId = "drawer_drag_${appKey.storageKey}",
-            tile = tile,
+            batchIds = emptyList(),
+            widgetId = null,
+            widgetColSpan = 1,
+            widgetRowSpan = 1,
+            newWidgetProvider = null,
+            snapshot = snapshot,
+            ghostWidth = tile.width,
+            ghostHeight = tile.height,
             touchWindowX = touchWindowX,
             touchWindowY = touchWindowY,
             tileOffsetX = tileOffsetX,
             tileOffsetY = tileOffsetY,
-            allowMerge = true
+            allowMerge = true,
+            allowsDock = true,
+            sourceView = tile
+        )
+    }
+
+    fun beginBatchDrag(
+        sourcePageIndex: Int,
+        itemIds: List<String>,
+        leadTile: IconTileView,
+        touchWindowX: Float,
+        touchWindowY: Float,
+        tileOffsetX: Float,
+        tileOffsetY: Float
+    ): Boolean {
+        if (itemIds.isEmpty()) return false
+        val baseBmp = leadTile.exportDragBitmap() ?: return false
+        val stackBmp = buildBatchStackBitmap(baseBmp, itemIds.size)
+        if (stackBmp !== baseBmp) baseBmp.recycle()
+        return startInternalDrag(
+            origin = DragOrigin.BATCH,
+            pageIndex = sourcePageIndex,
+            folderId = null,
+            appKey = null,
+            itemId = itemIds.first(),
+            batchIds = itemIds,
+            widgetId = null,
+            widgetColSpan = 1,
+            widgetRowSpan = 1,
+            newWidgetProvider = null,
+            snapshot = stackBmp,
+            ghostWidth = stackBmp.width,
+            ghostHeight = stackBmp.height,
+            touchWindowX = touchWindowX,
+            touchWindowY = touchWindowY,
+            tileOffsetX = tileOffsetX + dp(10),
+            tileOffsetY = tileOffsetY + dp(10),
+            allowMerge = true,
+            allowsDock = false,
+            sourceView = leadTile
+        )
+    }
+
+    fun beginWidgetDrag(
+        sourcePageIndex: Int,
+        widget: HomeWidgetItem,
+        widgetView: WidgetStackView,
+        touchWindowX: Float,
+        touchWindowY: Float,
+        offsetX: Float,
+        offsetY: Float
+    ): Boolean {
+        val snapshot = widgetView.exportLiveSnapshot() ?: return false
+        return startInternalDrag(
+            origin = DragOrigin.WIDGET,
+            pageIndex = sourcePageIndex,
+            folderId = null,
+            appKey = null,
+            itemId = widget.id,
+            batchIds = emptyList(),
+            widgetId = widget.id,
+            widgetColSpan = widget.colSpan,
+            widgetRowSpan = widget.rowSpan,
+            newWidgetProvider = null,
+            snapshot = snapshot,
+            ghostWidth = widgetView.width,
+            ghostHeight = widgetView.height,
+            touchWindowX = touchWindowX,
+            touchWindowY = touchWindowY,
+            tileOffsetX = offsetX,
+            tileOffsetY = offsetY,
+            allowMerge = false,
+            allowsDock = false,
+            sourceView = widgetView
+        )
+    }
+
+    fun beginNewWidgetDrag(
+        providerInfo: AppWidgetProviderInfo,
+        previewBitmap: Bitmap?,
+        colSpan: Int,
+        rowSpan: Int,
+        currentPageIndex: Int,
+        touchWindowX: Float,
+        touchWindowY: Float
+    ): Boolean {
+        val ghostW = dp((colSpan.coerceIn(1, 4) * 78).coerceIn(112, 280))
+        val ghostH = dp((rowSpan.coerceIn(1, 4) * 72).coerceIn(96, 260))
+        val snapshot = buildNewWidgetGhostBitmap(previewBitmap, ghostW, ghostH, colSpan, rowSpan)
+        return startInternalDrag(
+            origin = DragOrigin.NEW_WIDGET,
+            pageIndex = currentPageIndex,
+            folderId = null,
+            appKey = null,
+            itemId = "new_widget_${SystemClock.uptimeMillis()}",
+            batchIds = emptyList(),
+            widgetId = null,
+            widgetColSpan = colSpan,
+            widgetRowSpan = rowSpan,
+            newWidgetProvider = providerInfo,
+            snapshot = snapshot,
+            ghostWidth = ghostW,
+            ghostHeight = ghostH,
+            touchWindowX = touchWindowX,
+            touchWindowY = touchWindowY,
+            tileOffsetX = ghostW * 0.5f,
+            tileOffsetY = ghostH * 0.5f,
+            allowMerge = false,
+            allowsDock = false,
+            sourceView = null
         )
     }
 
@@ -297,15 +523,26 @@ class WorkspaceDragController(
         folderId: String?,
         appKey: AppKey?,
         itemId: String,
-        tile: IconTileView,
+        batchIds: List<String>,
+        widgetId: String?,
+        widgetColSpan: Int,
+        widgetRowSpan: Int,
+        newWidgetProvider: AppWidgetProviderInfo?,
+        snapshot: Bitmap,
+        ghostWidth: Int,
+        ghostHeight: Int,
         touchWindowX: Float,
         touchWindowY: Float,
         tileOffsetX: Float,
         tileOffsetY: Float,
-        allowMerge: Boolean = true
+        allowMerge: Boolean,
+        allowsDock: Boolean,
+        sourceView: android.view.View?
     ): Boolean {
-        if (isDragging || isSettlingDrop) return false
-        val snapshot = tile.exportDragBitmap() ?: return false
+        if (isDragging || isSettlingDrop) {
+            snapshot.recycle()
+            return false
+        }
 
         isDragging = true
         isSettlingDrop = false
@@ -314,10 +551,17 @@ class WorkspaceDragController(
         sourcePageIdx = pageIndex
         activePageIdx = pageIndex
         sourceItemId = itemId
+        sourceBatchItemIds = batchIds
+        sourceWidgetId = widgetId
+        draggingWidgetColSpan = widgetColSpan
+        draggingWidgetRowSpan = widgetRowSpan
+        pendingNewWidgetProvider = newWidgetProvider
         sourceFolderId = folderId
         sourceAppKey = appKey
         allowMergeForDrag = allowMerge
+        allowsDockForDrag = allowsDock
         hoveringDock = false
+        hoveredTopAction = null
         dockDropIndex = 0
         touchOffsetX = tileOffsetX
         touchOffsetY = tileOffsetY
@@ -340,13 +584,16 @@ class WorkspaceDragController(
         SpringPhysics.cancel(dragGhost, DynamicAnimation.TRANSLATION_Y)
         SpringPhysics.cancel(dragGhost, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(dragGhost, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(dragGhost, DynamicAnimation.ROTATION)
+        dragGhost.rotation = 0f
         dragGhost.layoutParams = (dragGhost.layoutParams as FrameLayout.LayoutParams).apply {
-            width = tile.width
-            height = tile.height
+            width = ghostWidth.coerceAtLeast(dp(56))
+            height = ghostHeight.coerceAtLeast(dp(56))
         }
+        val liftScale = if (origin == DragOrigin.WIDGET || origin == DragOrigin.NEW_WIDGET) 0.94f else 1.12f
         dragGhost.scaleX = 1f
         dragGhost.scaleY = 1f
-        dragGhost.alpha = 1f
+        dragGhost.alpha = 0.96f
         dragGhost.translationX = lastRootX - touchOffsetX
         dragGhost.translationY = lastRootY - touchOffsetY
         dragGhost.visibility = FrameLayout.VISIBLE
@@ -354,21 +601,22 @@ class WorkspaceDragController(
         SpringPhysics.animate(
             dragGhost,
             DynamicAnimation.SCALE_X,
-            1.12f,
+            liftScale,
             dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
             stiffness = SpringForce.STIFFNESS_MEDIUM
         )
         SpringPhysics.animate(
             dragGhost,
             DynamicAnimation.SCALE_Y,
-            1.12f,
+            liftScale,
             dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
             stiffness = SpringForce.STIFFNESS_MEDIUM
         )
         liftAnim?.cancel()
+        val liftTargetPx = if (origin == DragOrigin.WIDGET || origin == DragOrigin.NEW_WIDGET) -dp(8).toFloat() else -dp(14).toFloat()
         liftAnim = SpringPhysics.animateFloat(
             start = 0f,
-            target = -dp(12).toFloat(),
+            target = liftTargetPx,
             dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
             stiffness = SpringForce.STIFFNESS_MEDIUM,
             onUpdate = { offset ->
@@ -380,16 +628,35 @@ class WorkspaceDragController(
         )
 
         homePager.isUserInputEnabled = false
-        tile.parent?.requestDisallowInterceptTouchEvent(false)
+        sourceView?.parent?.requestDisallowInterceptTouchEvent(false)
         rootOverlay.requestDisallowInterceptTouchEvent(false)
 
         val srcPageView = pageProvider(pageIndex)
-        srcPageView?.setEditMode(true)
-        if (origin == DragOrigin.HOME_PAGE) {
-            srcPageView?.setExternalDragSourceHidden(itemId, true)
-        } else if (origin == DragOrigin.DOCK) {
-            dockView?.setDragSourceHidden(itemId, true)
+        when (origin) {
+            DragOrigin.HOME_PAGE -> srcPageView?.setExternalDragSourceHidden(itemId, true)
+            DragOrigin.BATCH -> batchIds.forEach { srcPageView?.setExternalDragSourceHidden(it, true) }
+            DragOrigin.DOCK -> dockView?.setDragSourceHidden(itemId, true)
+            DragOrigin.WIDGET -> widgetId?.let { srcPageView?.setWidgetDragSourceHidden(it, true) }
+            else -> Unit
         }
+
+        // Show Top Drop Pills (Remove / App Info / Uninstall) contextually
+        val showRemove = origin != DragOrigin.DRAWER && origin != DragOrigin.NEW_WIDGET
+        val isAppDrag = appKey != null && origin != DragOrigin.BATCH && origin != DragOrigin.WIDGET && origin != DragOrigin.NEW_WIDGET
+        val removeLabel = when (origin) {
+            DragOrigin.BATCH -> "Remove (${batchIds.size})"
+            else -> "Remove"
+        }
+        topDropBar.show(
+            showRemove = showRemove,
+            showAppInfo = isAppDrag,
+            showUninstall = isAppDrag,
+            removeLabel = removeLabel
+        )
+        topDropBar.bringToFront()
+        dragGhost.bringToFront()
+
+        onDragStateChanged?.invoke(true, allowsDockForDrag)
         OrbitUi.haptic(rootOverlay, HapticFeedbackConstants.LONG_PRESS)
         dispatchHoverPreview(lastRootX, lastRootY, speedDpPerSec = 0f)
         return true
@@ -451,9 +718,18 @@ class WorkspaceDragController(
         val now = SystemClock.uptimeMillis()
         val dtMs = (now - prevMoveTimeMs).coerceAtLeast(1L)
         val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-        val distDp = hypot(rootX - prevMoveX, rootY - prevMoveY) / density
+        val dxPx = rootX - prevMoveX
+        val distDp = hypot(dxPx, rootY - prevMoveY) / density
         val instSpeed = (distDp * 1000f) / dtMs.toFloat()
         smoothedSpeedDpPerSec = smoothedSpeedDpPerSec * 0.65f + instSpeed * 0.35f
+
+        val vxDpPerSec = (dxPx / density) * 1000f / dtMs.toFloat()
+        val targetTilt = HomeDragMath.computeVelocityTiltDeg(
+            vxDpPerSec,
+            maxTiltDeg = if (dragOrigin == DragOrigin.WIDGET || dragOrigin == DragOrigin.NEW_WIDGET) 2.2f else 4.2f
+        )
+        dragGhost.rotation = dragGhost.rotation * 0.72f + targetTilt * 0.28f
+
         prevMoveX = rootX
         prevMoveY = rootY
         prevMoveTimeMs = now
@@ -467,8 +743,8 @@ class WorkspaceDragController(
         updateEdgeZone(rootX)
         if (edgeDirection == 0) {
             dispatchHoverPreview(rootX, rootY, speedDpPerSec = smoothedSpeedDpPerSec)
-            if (smoothedSpeedDpPerSec > 200f) {
-                mainHandler.postDelayed(idleSettleRunnable, 120L)
+            if (smoothedSpeedDpPerSec > 160f) {
+                mainHandler.postDelayed(idleSettleRunnable, 110L)
             }
         }
     }
@@ -480,13 +756,51 @@ class WorkspaceDragController(
         isFinalDrop: Boolean = false
     ) {
         rootOverlay.getLocationInWindow(rootWindowLoc)
+        val fingerWindowX = rootWindowLoc[0] + rootX
+        val fingerWindowY = rootWindowLoc[1] + rootY
+
+        // 1. Check Top Remove / App Info / Uninstall Drop Zone Bar first
+        val topAction = topDropBar.updateHover(fingerWindowX, fingerWindowY)
+        if (topAction != null) {
+            if (hoveredTopAction == null) {
+                pageProvider(activePageIdx)?.clearExternalDragPreview()
+                if (hoveringDock) {
+                    hoveringDock = false
+                    dockView?.setDropHighlight(false)
+                }
+            }
+            hoveredTopAction = topAction
+            val shrinkScale = if (dragOrigin == DragOrigin.WIDGET || dragOrigin == DragOrigin.NEW_WIDGET) 0.78f else 0.90f
+            SpringPhysics.animate(dragGhost, DynamicAnimation.SCALE_X, shrinkScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            SpringPhysics.animate(dragGhost, DynamicAnimation.SCALE_Y, shrinkScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            return
+        } else if (hoveredTopAction != null) {
+            hoveredTopAction = null
+            val baseScale = if (dragOrigin == DragOrigin.WIDGET || dragOrigin == DragOrigin.NEW_WIDGET) 0.94f else 1.12f
+            SpringPhysics.animate(dragGhost, DynamicAnimation.SCALE_X, baseScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            SpringPhysics.animate(dragGhost, DynamicAnimation.SCALE_Y, baseScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        }
+
         val ghostW = if (dragGhost.width > 0) dragGhost.width.toFloat() else dp(72).toFloat()
         val ghostH = if (dragGhost.height > 0) dragGhost.height.toFloat() else dp(84).toFloat()
         val probeWindowX = rootWindowLoc[0] + (rootX - touchOffsetX) + ghostW * 0.5f
         val probeWindowY = rootWindowLoc[1] + (rootY - touchOffsetY) + ghostH * 0.5f
 
+        // 2. Live Widget / New Widget drag mode
+        if (dragOrigin == DragOrigin.WIDGET || dragOrigin == DragOrigin.NEW_WIDGET) {
+            pageProvider(activePageIdx)?.updateExternalWidgetDrag(
+                probeWindowX = probeWindowX,
+                probeWindowY = probeWindowY,
+                colSpan = draggingWidgetColSpan,
+                rowSpan = draggingWidgetRowSpan,
+                sourceWidgetId = sourceWidgetId
+            )
+            return
+        }
+
+        // 3. Dock hover (only when single-item dock drops are allowed)
         val dv = dockView
-        if (dv != null && onCommitDropToDock != null && dv.isWindowPointInDock(probeWindowX, probeWindowY)) {
+        if (allowsDockForDrag && dv != null && onCommitDropToDock != null && dv.isWindowPointInDock(probeWindowX, probeWindowY)) {
             if (!hoveringDock) {
                 hoveringDock = true
                 pageProvider(activePageIdx)?.clearExternalDragPreview()
@@ -503,10 +817,11 @@ class WorkspaceDragController(
             dv?.setDropHighlight(false)
         }
 
+        // 4. Home Grid drop / merge / displace preview
         pageProvider(activePageIdx)?.updateExternalDrag(
             probeWindowX = probeWindowX,
             probeWindowY = probeWindowY,
-            isSamePage = (dragOrigin == DragOrigin.HOME_PAGE && activePageIdx == sourcePageIdx),
+            isSamePage = ((dragOrigin == DragOrigin.HOME_PAGE || dragOrigin == DragOrigin.BATCH) && activePageIdx == sourcePageIdx),
             sourceItemId = sourceItemId,
             pointerSpeedDpPerSec = speedDpPerSec,
             isFinalDrop = isFinalDrop,
@@ -548,7 +863,7 @@ class WorkspaceDragController(
                 else "Hold for Screen ${activePageIdx + 2}…"
             )
             val now = SystemClock.uptimeMillis()
-            val delay = (nextFlipAllowedAtMs - now).coerceAtLeast(420L)
+            val delay = (nextFlipAllowedAtMs - now).coerceAtLeast(380L)
             mainHandler.postDelayed(edgeFlipRunnable, delay)
         } else {
             pageView?.setDragStatusText(null)
@@ -569,18 +884,25 @@ class WorkspaceDragController(
         if (!onNavigateToPage(targetIdx, createTrailing)) return
 
         activePageIdx = targetIdx
-        nextFlipAllowedAtMs = SystemClock.uptimeMillis() + 720L
+        nextFlipAllowedAtMs = SystemClock.uptimeMillis() + 680L
         OrbitUi.haptic(rootOverlay, HapticFeedbackConstants.LONG_PRESS)
 
-        // Post once so ViewPager2/RecyclerView binds the target HomeCockpitView if newly created.
         mainHandler.post {
             if (!isDragging) return@post
             val nextPage = pageProvider(activePageIdx)
-            nextPage?.setEditMode(true)
-            nextPage?.setExternalDragSourceHidden(
-                itemId = sourceItemId,
-                hidden = (activePageIdx == sourcePageIdx)
-            )
+            when (dragOrigin) {
+                DragOrigin.HOME_PAGE -> nextPage?.setExternalDragSourceHidden(
+                    itemId = sourceItemId,
+                    hidden = (activePageIdx == sourcePageIdx)
+                )
+                DragOrigin.BATCH -> sourceBatchItemIds.forEach { id ->
+                    nextPage?.setExternalDragSourceHidden(id, hidden = (activePageIdx == sourcePageIdx))
+                }
+                DragOrigin.WIDGET -> sourceWidgetId?.let { wid ->
+                    nextPage?.setWidgetDragSourceHidden(wid, hidden = (activePageIdx == sourcePageIdx))
+                }
+                else -> Unit
+            }
             val currentPages = pageCountProvider()
             val canContinue = (dir < 0 && activePageIdx > 0) ||
                 (dir > 0 && (activePageIdx < currentPages - 1 || currentPages < OrbitLayout.MAX_HOME_PAGES))
@@ -588,8 +910,8 @@ class WorkspaceDragController(
                 if (dir > 0) {
                     rightEdgeHint.text = if (activePageIdx >= currentPages - 1) "+ New\nScreen" else "▶\nScreen"
                 }
-                nextPage?.setDragStatusText("Moved to Screen ${activePageIdx + 1} • Slide inward to place")
-                mainHandler.postDelayed(edgeFlipRunnable, 720L)
+                nextPage?.setDragStatusText("Screen ${activePageIdx + 1} • Slide inward to place")
+                mainHandler.postDelayed(edgeFlipRunnable, 680L)
             } else {
                 edgeDirection = 0
                 leftEdgeHint.visibility = FrameLayout.GONE
@@ -608,11 +930,76 @@ class WorkspaceDragController(
         val finalPageIdx = activePageIdx
         val srcPageIdx = sourcePageIdx
         val movedId = sourceItemId
+        val batchIds = sourceBatchItemIds
+        val wid = sourceWidgetId
+        val newProvider = pendingNewWidgetProvider
+        val wColSpan = draggingWidgetColSpan
+        val wRowSpan = draggingWidgetRowSpan
         val origin = dragOrigin
         val folderId = sourceFolderId
         val appKey = sourceAppKey
+        val topAction = hoveredTopAction
 
-        if (hoveringDock && onCommitDropToDock != null) {
+        // 1. Dropped onto Top Remove / App Info / Uninstall bar
+        if (topAction != null) {
+            OrbitUi.haptic(rootOverlay, HapticFeedbackConstants.LONG_PRESS)
+            clearVisuals()
+            when (topAction) {
+                TopDropAction.REMOVE -> {
+                    onDropRemove?.invoke(origin, srcPageIdx, movedId, batchIds, wid, folderId, appKey)
+                }
+                TopDropAction.APP_INFO -> {
+                    if (appKey != null) onDropAppInfo?.invoke(appKey)
+                }
+                TopDropAction.UNINSTALL -> {
+                    if (appKey != null) onDropUninstall?.invoke(appKey)
+                }
+            }
+            return
+        }
+
+        // 2. Dropped existing Widget or New Widget
+        if (origin == DragOrigin.WIDGET || origin == DragOrigin.NEW_WIDGET) {
+            val activePageView = pageProvider(finalPageIdx)
+            val wTarget = activePageView?.peekExternalWidgetDropTarget()
+            val destWin = if (wTarget != null) activePageView.getSpanWindowTopLeft(wTarget.row, wTarget.col) else null
+            val runWidgetCommit = {
+                if (wTarget != null) {
+                    if (origin == DragOrigin.WIDGET && wid != null) {
+                        if (wTarget.stackTargetWidgetId != null) {
+                            onCommitWidgetStack?.invoke(srcPageIdx, wid, finalPageIdx, wTarget.stackTargetWidgetId)
+                        } else {
+                            onCommitWidgetMove?.invoke(srcPageIdx, wid, finalPageIdx, wTarget.row, wTarget.col)
+                        }
+                    } else if (origin == DragOrigin.NEW_WIDGET && newProvider != null) {
+                        onCommitNewWidgetDrop?.invoke(
+                            newProvider,
+                            finalPageIdx,
+                            wTarget.row,
+                            wTarget.col,
+                            wColSpan,
+                            wRowSpan,
+                            wTarget.stackTargetWidgetId
+                        )
+                    }
+                }
+            }
+            if (wTarget != null && destWin != null) {
+                activePageView.hideDropHighlightOnly()
+                animateGhostToWindowThenCommit(
+                    destWindow = destWin,
+                    isMerge = wTarget.stackTargetWidgetId != null,
+                    onCommit = runWidgetCommit
+                )
+            } else {
+                clearVisuals()
+                runWidgetCommit()
+            }
+            return
+        }
+
+        // 3. Dropped onto Dock
+        if (hoveringDock && onCommitDropToDock != null && allowsDockForDrag) {
             val dockInsert = dockDropIndex
             val destWin = dockView?.getDockDropSlotWindowTopLeft(dockInsert)
             val commitDock = {
@@ -627,9 +1014,10 @@ class WorkspaceDragController(
             return
         }
 
+        // 4. Dropped onto Home Grid
         val activePageView = pageProvider(finalPageIdx)
         val target = activePageView?.peekExternalDropTarget()
-        val destWindow = if (target != null) activePageView?.getCellWindowTopLeft(target.slotIndex) else null
+        val destWindow = if (target != null) activePageView.getCellWindowTopLeft(target.slotIndex) else null
 
         val runCommit = {
             if (target != null) {
@@ -640,6 +1028,13 @@ class WorkspaceDragController(
                             onCommitGroup(srcPageIdx, movedId, finalPageIdx, mergeTargetId)
                         } else {
                             onCommitMove(srcPageIdx, movedId, finalPageIdx, target.slotIndex)
+                        }
+                    }
+                    DragOrigin.BATCH -> {
+                        if (mergeTargetId != null) {
+                            onCommitBatchGroup?.invoke(srcPageIdx, batchIds, finalPageIdx, mergeTargetId)
+                        } else {
+                            onCommitBatchMove?.invoke(srcPageIdx, batchIds, finalPageIdx, target.slotIndex)
                         }
                     }
                     DragOrigin.DOCK -> {
@@ -655,12 +1050,13 @@ class WorkspaceDragController(
                             onCommitDrawerToHome?.invoke(appKey, finalPageIdx, target.slotIndex, mergeTargetId)
                         }
                     }
+                    DragOrigin.WIDGET, DragOrigin.NEW_WIDGET -> Unit
                 }
             }
         }
 
         if (target != null && destWindow != null) {
-            activePageView?.hideDropHighlightOnly()
+            activePageView.hideDropHighlightOnly()
             animateGhostToWindowThenCommit(destWindow, isMerge = target.isMerge, onCommit = runCommit)
             return
         }
@@ -681,6 +1077,7 @@ class WorkspaceDragController(
         onCommit: () -> Unit
     ) {
         isSettlingDrop = true
+        topDropBar.hide()
         leftEdgeHint.visibility = FrameLayout.GONE
         rightEdgeHint.visibility = FrameLayout.GONE
         edgeDirection = 0
@@ -708,6 +1105,7 @@ class WorkspaceDragController(
         }
 
         val targetScale = if (isMerge) 0.58f else 1.0f
+        SpringPhysics.animate(dragGhost, DynamicAnimation.ROTATION, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(
             dragGhost,
             DynamicAnimation.TRANSLATION_X,
@@ -757,6 +1155,8 @@ class WorkspaceDragController(
         liftOffsetY = 0f
         isSettlingDrop = false
         hoveringDock = false
+        hoveredTopAction = null
+        topDropBar.hide()
         dockView?.setDropHighlight(false)
         dockView?.setDragSourceHidden(sourceItemId, false)
         leftEdgeHint.visibility = FrameLayout.GONE
@@ -765,6 +1165,8 @@ class WorkspaceDragController(
 
         pageProvider(sourcePageIdx)?.apply {
             setExternalDragSourceHidden(sourceItemId, false)
+            sourceBatchItemIds.forEach { setExternalDragSourceHidden(it, false) }
+            sourceWidgetId?.let { setWidgetDragSourceHidden(it, false) }
             clearExternalDragPreview()
         }
         if (activePageIdx != sourcePageIdx) {
@@ -775,20 +1177,112 @@ class WorkspaceDragController(
         SpringPhysics.cancel(dragGhost, DynamicAnimation.TRANSLATION_Y)
         SpringPhysics.cancel(dragGhost, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(dragGhost, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(dragGhost, DynamicAnimation.ROTATION)
+        dragGhost.rotation = 0f
         dragGhost.visibility = FrameLayout.GONE
         dragGhost.setImageDrawable(null)
         dragBitmap?.recycle()
         dragBitmap = null
 
         homePager.isUserInputEnabled = true
+        val wasDragging = isDragging
         isDragging = false
         dragOrigin = DragOrigin.HOME_PAGE
         sourcePageIdx = -1
         activePageIdx = -1
         sourceItemId = ""
+        sourceBatchItemIds = emptyList()
+        sourceWidgetId = null
+        pendingNewWidgetProvider = null
         sourceFolderId = null
         sourceAppKey = null
+        allowsDockForDrag = true
         smoothedSpeedDpPerSec = 0f
+        if (wasDragging) {
+            onDragStateChanged?.invoke(false, false)
+        }
+    }
+
+    private fun buildBatchStackBitmap(lead: Bitmap, count: Int): Bitmap {
+        val pad = dp(12)
+        val outW = lead.width + pad * 2
+        val outH = lead.height + pad * 2
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (0xCC shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
+        }
+        val r = dp(18).toFloat()
+        canvas.save()
+        canvas.rotate(-7f, outW * 0.5f, outH * 0.5f)
+        canvas.drawRoundRect(RectF(pad * 0.4f, pad * 0.7f, outW - pad * 1.4f, outH - pad * 0.9f), r, r, cardPaint)
+        canvas.restore()
+
+        canvas.save()
+        canvas.rotate(6f, outW * 0.5f, outH * 0.5f)
+        canvas.drawRoundRect(RectF(pad * 1.3f, pad * 0.9f, outW - pad * 0.5f, outH - pad * 0.7f), r, r, cardPaint)
+        canvas.restore()
+
+        canvas.drawBitmap(lead, pad.toFloat(), pad.toFloat(), null)
+
+        // Numeric count badge in top-right
+        val badgeR = dp(12).toFloat()
+        val cx = outW - badgeR - dp(2)
+        val cy = badgeR + dp(2)
+        val badgeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.primary }
+        canvas.drawCircle(cx, cy, badgeR, badgeBg)
+        val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.onPrimary
+            textSize = dp(12).toFloat()
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val baseline = cy - (txtPaint.descent() + txtPaint.ascent()) * 0.5f
+        canvas.drawText(count.toString(), cx, baseline, txtPaint)
+        return out
+    }
+
+    private fun buildNewWidgetGhostBitmap(
+        preview: Bitmap?,
+        w: Int,
+        h: Int,
+        colSpan: Int,
+        rowSpan: Int
+    ): Bitmap {
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val radius = dp(24).toFloat()
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (0xE8 shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            color = palette.primary
+        }
+        val rect = RectF(dp(2).toFloat(), dp(2).toFloat(), w - dp(2).toFloat(), h - dp(2).toFloat())
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+        if (preview != null && !preview.isRecycled) {
+            val inset = dp(8).toFloat()
+            val availW = (w - inset * 2).coerceAtLeast(1f)
+            val availH = (h - inset * 2).coerceAtLeast(1f)
+            val scale = minOf(availW / preview.width.coerceAtLeast(1), availH / preview.height.coerceAtLeast(1))
+            val dw = preview.width * scale
+            val dh = preview.height * scale
+            val dst = RectF((w - dw) * 0.5f, (h - dh) * 0.5f, (w + dw) * 0.5f, (h + dh) * 0.5f)
+            canvas.drawBitmap(preview, null, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        } else {
+            val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = palette.onSurface
+                textSize = dp(14).toFloat()
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                textAlign = Paint.Align.CENTER
+            }
+            val cy = h * 0.5f - (txtPaint.descent() + txtPaint.ascent()) * 0.5f
+            canvas.drawText("${colSpan}×${rowSpan} Widget", w * 0.5f, cy, txtPaint)
+        }
+        canvas.drawRoundRect(rect, radius, radius, strokePaint)
+        return out
     }
 
     fun destroy() {

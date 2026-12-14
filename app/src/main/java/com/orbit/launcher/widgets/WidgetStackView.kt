@@ -2,6 +2,8 @@ package com.orbit.launcher.widgets
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -64,6 +66,12 @@ class WidgetStackView @JvmOverloads constructor(
     var onAddWidgetRequested: (() -> Unit)? = null
     var onCycleWidget: ((Int) -> Unit)? = null
     var onOpenStackMenu: (() -> Unit)? = null
+    var onWidgetLongPressArmed: ((rawX: Float, rawY: Float) -> Unit)? = null
+    var onWidgetLongPressRelease: (() -> Unit)? = null
+    var onWidgetDragAway: ((rawX: Float, rawY: Float) -> Boolean)? = null
+
+    private val stackHighlightOverlay = View(context)
+    private var stackDropHighlighted = false
 
     init {
         val cornerPx = dp(24).toFloat()
@@ -114,6 +122,13 @@ class WidgetStackView @JvmOverloads constructor(
             gravity = Gravity.CENTER_HORIZONTAL
         })
 
+        stackHighlightOverlay.apply {
+            visibility = GONE
+            isClickable = false
+            isFocusable = false
+        }
+        addView(stackHighlightOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
         applyPalette(palette)
     }
 
@@ -137,7 +152,43 @@ class WidgetStackView @JvmOverloads constructor(
         addDrawable?.setBounds(0, 0, dp(16), dp(16))
         addDrawable?.setTint(palette.primary)
         emptyTrigger.setCompoundDrawablesRelative(addDrawable, null, null, null)
+        stackHighlightOverlay.background = GradientDrawable().apply {
+            cornerRadius = dp(24).toFloat()
+            setColor((0x26 shl 24) or (palette.primary and 0x00FFFFFF))
+            setStroke(dp(3), palette.primary)
+        }
         renderDots()
+    }
+
+    fun setStackDropHighlight(highlighted: Boolean, p: OrbitPalette = palette) {
+        if (stackDropHighlighted == highlighted) return
+        stackDropHighlighted = highlighted
+        if (highlighted) {
+            stackHighlightOverlay.background = GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor((0x28 shl 24) or (p.primary and 0x00FFFFFF))
+                setStroke(dp(3), p.primary)
+            }
+            stackHighlightOverlay.visibility = VISIBLE
+            stackHighlightOverlay.bringToFront()
+            SpringPhysics.animate(this, DynamicAnimation.SCALE_X, 1.04f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            SpringPhysics.animate(this, DynamicAnimation.SCALE_Y, 1.04f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        } else {
+            stackHighlightOverlay.visibility = GONE
+            SpringPhysics.animate(this, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+            SpringPhysics.animate(this, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        }
+    }
+
+    fun exportLiveSnapshot(): Bitmap? {
+        val w = width.takeIf { it > 0 } ?: return null
+        val h = height.takeIf { it > 0 } ?: return null
+        return runCatching {
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            draw(canvas)
+            bmp
+        }.getOrNull()
     }
 
     fun cancelAllPendingTouch() {
@@ -454,9 +505,22 @@ class WidgetStackView @JvmOverloads constructor(
         }
     }
 
+    private fun bindHostViewCallbacks(hostView: OrbitWidgetHostView) {
+        hostView.onWidgetLongPress = { onOpenStackMenu?.invoke() }
+        hostView.onWidgetLongPressArmed = { rawX, rawY ->
+            onWidgetLongPressArmed?.invoke(rawX, rawY)
+        }
+        hostView.onWidgetLongPressRelease = {
+            onWidgetLongPressRelease?.invoke()
+        }
+        hostView.onWidgetDragAway = { rawX, rawY ->
+            onWidgetDragAway?.invoke(rawX, rawY) == true
+        }
+    }
+
     private fun obtainHostView(appWidgetId: Int): OrbitWidgetHostView? {
         hostViewCache[appWidgetId]?.let { cached ->
-            cached.onWidgetLongPress = { onOpenStackMenu?.invoke() }
+            bindHostViewCallbacks(cached)
             return cached
         }
         val host = widgetHost ?: return null
@@ -466,7 +530,7 @@ class WidgetStackView @JvmOverloads constructor(
             host.createView(context.applicationContext, appWidgetId, info) as OrbitWidgetHostView
         }.getOrNull() ?: return null
 
-        hostView.onWidgetLongPress = { onOpenStackMenu?.invoke() }
+        bindHostViewCallbacks(hostView)
         hostView.visibility = GONE
         widgetStage.addView(hostView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         hostViewCache[appWidgetId] = hostView

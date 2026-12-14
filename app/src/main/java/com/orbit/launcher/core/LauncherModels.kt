@@ -50,9 +50,20 @@ sealed interface WorkspaceItem {
         val title: String,
         val apps: List<AppKey>,
         override val slot: Int = -1,
-        val isCoverFolder: Boolean = false
+        val isCoverFolder: Boolean = false,
+        val spanCols: Int = 1,
+        val spanRows: Int = 1
     ) : WorkspaceItem {
+        val isLargeFolder: Boolean get() = spanCols >= 2 && spanRows >= 2
+
         override fun withSlot(newSlot: Int): WorkspaceItem = copy(slot = newSlot)
+
+        fun occupiedSlots(cols: Int, rows: Int): Set<Int> {
+            if (!isLargeFolder) {
+                return if (slot in 0 until (cols * rows)) setOf(slot) else emptySet()
+            }
+            return SpatialReflowEngine.folderOccupiedSlots(slot, spanCols, spanRows, cols, rows)
+        }
     }
 
     @Serializable
@@ -186,8 +197,8 @@ data class HomePage(
         blockedSlots: Set<Int> = emptySet()
     ): HomePage = HomePageEngine.ungroupFolder(this, folderId, capacity, blockedSlots)
 
-    fun resolveSlots(capacity: Int, blockedSlots: Set<Int> = emptySet()): Map<Int, WorkspaceItem> =
-        HomePageEngine.resolveSlots(this, capacity, blockedSlots)
+    fun resolveSlots(capacity: Int, blockedSlots: Set<Int> = emptySet(), cols: Int = 4): Map<Int, WorkspaceItem> =
+        HomePageEngine.resolveSlots(this, capacity, blockedSlots, cols)
 
     fun placeItemAtSlot(
         itemId: String,
@@ -253,10 +264,17 @@ data class OrbitLayout(
     val pages: List<HomePage> = emptyList(),
     val popupWidgets: Map<String, PopupWidgetBinding> = emptyMap(),
     val iconSwipeDownShortcuts: Map<String, String> = emptyMap(),
-    val feedWidgetId: Int = 0
+    val feedWidgetId: Int = 0,
+    val primaryPageId: String? = null
 ) {
     fun effectivePages(): List<HomePage> =
         if (pages.isNotEmpty()) pages else listOf(HomePage("page_0", homeItems, widgetStack))
+
+    fun primaryPageIndex(): Int {
+        val list = effectivePages()
+        val id = primaryPageId ?: return 0
+        return list.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: 0
+    }
 
     fun withPages(newPages: List<HomePage>): OrbitLayout {
         val safe = if (newPages.isEmpty()) listOf(HomePage("page_0")) else newPages.take(MAX_HOME_PAGES)
@@ -439,6 +457,72 @@ data class OrbitLayout(
         maxDockSlots: Int = 4
     ): OrbitLayout = OrbitLayoutEngine.pinShortcutToDock(this, shortcut, maxDockSlots)
 
+    fun reorderHomePages(fromIndex: Int, toIndex: Int): OrbitLayout =
+        OrbitLayoutEngine.reorderHomePages(this, fromIndex, toIndex)
+
+    fun setPrimaryHomePage(pageIndex: Int): OrbitLayout =
+        OrbitLayoutEngine.setPrimaryHomePage(this, pageIndex)
+
+    fun moveWidgetBetweenPages(
+        fromPageIndex: Int,
+        widgetItemId: String,
+        toPageIndex: Int,
+        targetCol: Int,
+        targetRow: Int,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): Pair<OrbitLayout, Int> = OrbitLayoutEngine.moveWidgetBetweenPages(
+        this, fromPageIndex, widgetItemId, toPageIndex, targetCol, targetRow, gridColumns, gridRows, newPageIdProvider
+    )
+
+    fun stackWidgets(
+        sourcePageIndex: Int,
+        sourceWidgetItemId: String,
+        targetPageIndex: Int,
+        targetWidgetItemId: String,
+        gridColumns: Int,
+        gridRows: Int
+    ): OrbitLayout = OrbitLayoutEngine.stackWidgets(
+        this, sourcePageIndex, sourceWidgetItemId, targetPageIndex, targetWidgetItemId, gridColumns, gridRows
+    )
+
+    fun toggleFolderLargeMode(
+        pageIndex: Int,
+        folderId: String,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): OrbitLayout = OrbitLayoutEngine.toggleFolderLargeMode(
+        this, pageIndex, folderId, gridColumns, gridRows, newPageIdProvider
+    )
+
+    fun batchMoveItemsToPage(
+        sourcePageIndex: Int,
+        itemIds: List<String>,
+        targetPageIndex: Int,
+        startSlot: Int,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): Pair<OrbitLayout, Int> = OrbitLayoutEngine.batchMoveItemsToPage(
+        this, sourcePageIndex, itemIds, targetPageIndex, startSlot, gridColumns, gridRows, newPageIdProvider
+    )
+
+    fun batchGroupItemsIntoFolder(
+        pageIndex: Int,
+        itemIds: List<String>,
+        newFolderId: String,
+        defaultTitle: String = "Folder"
+    ): OrbitLayout = OrbitLayoutEngine.batchGroupItemsIntoFolder(
+        this, pageIndex, itemIds, newFolderId, defaultTitle
+    )
+
+    fun batchRemoveItems(
+        pageIndex: Int,
+        itemIds: Set<String>
+    ): OrbitLayout = OrbitLayoutEngine.batchRemoveItems(this, pageIndex, itemIds)
+
     companion object {
         const val MAX_HOME_PAGES = 8
     }
@@ -542,5 +626,6 @@ data class OrbitPrefs(
     val focusMode: FocusMode = FocusMode.ALL,
     val hiddenApps: Set<String> = emptySet(),
     val appAliases: Map<String, String> = emptyMap(),
-    val mindfulPackages: Set<String> = emptySet()
+    val mindfulPackages: Set<String> = emptySet(),
+    val quickPopupShortcutsCollapsed: Boolean = false
 )

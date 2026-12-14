@@ -47,19 +47,30 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
 
     private var downX = 0f
     private var downY = 0f
+    private var longPressArmed = false
     private var longPressFired = false
     private var longPressScheduled = false
     private var aligningRemoteChild = false
 
     var onWidgetLongPress: (() -> Unit)? = null
+    var onWidgetLongPressArmed: ((rawX: Float, rawY: Float) -> Unit)? = null
+    var onWidgetLongPressRelease: (() -> Unit)? = null
+    var onWidgetDragAway: ((rawX: Float, rawY: Float) -> Boolean)? = null
 
     private val longPressRunnable = Runnable {
         val scheduled = longPressScheduled
         longPressScheduled = false
-        if (scheduled && isAttachedToWindow && hasWindowFocus() && onWidgetLongPress != null) {
+        if (scheduled && isAttachedToWindow && hasWindowFocus() &&
+            (onWidgetLongPressArmed != null || onWidgetLongPress != null)
+        ) {
             longPressFired = true
             OrbitUi.haptic(this, HapticFeedbackConstants.LONG_PRESS)
-            onWidgetLongPress?.invoke()
+            if (onWidgetLongPressArmed != null) {
+                longPressArmed = true
+                onWidgetLongPressArmed?.invoke(downX, downY)
+            } else {
+                onWidgetLongPress?.invoke()
+            }
         }
     }
 
@@ -131,20 +142,32 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                longPressArmed = false
                 longPressFired = false
                 downX = ev.rawX
                 downY = ev.rawY
                 cancelPendingLongPress()
-                if (onWidgetLongPress != null) {
+                if (onWidgetLongPressArmed != null || onWidgetLongPress != null) {
                     longPressScheduled = true
-                    mainHandler.postDelayed(
-                        longPressRunnable,
-                        ViewConfiguration.getLongPressTimeout().toLong() + 80L
-                    )
+                    mainHandler.postDelayed(longPressRunnable, 340L)
                 }
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (longPressArmed) {
+                    if (abs(ev.rawX - downX) > touchSlop * 0.45f || abs(ev.rawY - downY) > touchSlop * 0.45f) {
+                        longPressArmed = false
+                        val started = onWidgetDragAway?.invoke(ev.rawX, ev.rawY) == true
+                        if (started) {
+                            val cancel = MotionEvent.obtain(ev)
+                            cancel.action = MotionEvent.ACTION_CANCEL
+                            super.dispatchTouchEvent(cancel)
+                            cancel.recycle()
+                            return true
+                        }
+                    }
+                    return true
+                }
                 if (longPressScheduled &&
                     (abs(ev.rawX - downX) > touchSlop * 0.55f || abs(ev.rawY - downY) > touchSlop * 0.55f)
                 ) {
@@ -152,7 +175,21 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
                 }
             }
 
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                cancelPendingLongPress()
+                if (longPressArmed) {
+                    longPressArmed = false
+                    onWidgetLongPressRelease?.invoke()
+                    val cancel = MotionEvent.obtain(ev)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                    return true
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                longPressArmed = false
                 cancelPendingLongPress()
             }
         }
@@ -162,10 +199,11 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         return when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> false
-            MotionEvent.ACTION_MOVE -> longPressFired
+            MotionEvent.ACTION_MOVE -> longPressFired || longPressArmed
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val intercept = longPressFired
+                val intercept = longPressFired || longPressArmed
                 longPressFired = false
+                longPressArmed = false
                 intercept
             }
             else -> false
@@ -173,11 +211,13 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
     }
 
     override fun onDetachedFromWindow() {
+        longPressArmed = false
         cancelPendingLongPress()
         super.onDetachedFromWindow()
     }
 
     fun cancelLongPressCheck() {
+        longPressArmed = false
         cancelPendingLongPress()
     }
 

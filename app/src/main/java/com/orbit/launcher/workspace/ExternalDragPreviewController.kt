@@ -11,27 +11,43 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.core.DragCellZone
 import com.orbit.launcher.core.DragSlotRect
 import com.orbit.launcher.core.HomeDragMath
+import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SpatialReflowEngine
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
+import com.orbit.launcher.widgets.WidgetStackView
 import kotlin.math.roundToInt
+
+data class WidgetDragDropTarget(
+    val row: Int,
+    val col: Int,
+    val colSpan: Int,
+    val rowSpan: Int,
+    val stackTargetWidgetId: String? = null
+)
 
 /**
  * Encapsulates external drag hover highlights, folder-merge arming dwell timer,
- * delayed neighbor displacement previews, and spring-back cleanup for HomeCockpitView.
+ * delayed neighbor displacement previews, live widget auto-parting, widget-stack halos,
+ * and spring-back cleanup for HomeCockpitView.
  */
 internal class ExternalDragPreviewController(
     private val hostView: View,
     val dropHighlightView: View,
     private val unifiedGrid: HomeCellGrid,
     private val currentColsProvider: () -> Int,
+    private val currentRowsProvider: () -> Int,
     private val currentCapacityProvider: () -> Int,
     private val currentBlockedSlotsProvider: () -> Set<Int>,
     private val renderedItemsProvider: () -> List<WorkspaceItem>,
     private val renderedSlotsProvider: () -> List<Int>,
     private val renderedTilesProvider: () -> List<IconTileView>,
     private val slotToRenderedIndexProvider: () -> Map<Int, Int>,
+    private val widgetsProvider: () -> List<HomeWidgetItem>,
+    private val widgetViewsProvider: () -> Map<String, WidgetStackView>,
+    private val itemDisplayNameProvider: (WorkspaceItem) -> String,
     private val paletteProvider: () -> OrbitPalette,
     private val isEditModeProvider: () -> Boolean,
     private val externalHiddenItemIdProvider: () -> String?,
@@ -48,6 +64,8 @@ internal class ExternalDragPreviewController(
     private var extMergeCandidateCell = -1
     private var extMergeSourceId = ""
     private var extDropTarget: ExternalDropTarget? = null
+    private var lastWidgetDropTarget: WidgetDragDropTarget? = null
+    private var hoveredStackWidgetId: String? = null
     private var pendingDisplaceSlot = -1
     private var pendingDisplaceIsSamePage = false
 
@@ -81,10 +99,178 @@ internal class ExternalDragPreviewController(
         return (winLoc[0] + rect.left) to (winLoc[1] + rect.top)
     }
 
+    fun getSpanWindowTopLeft(row: Int, col: Int): Pair<Float, Float>? {
+        val cols = currentColsProvider().coerceAtLeast(1)
+        val slot = (row * cols + col).coerceIn(0, (currentCapacityProvider() - 1).coerceAtLeast(0))
+        return getCellWindowTopLeft(slot)
+    }
+
     fun peekDropTarget(): ExternalDropTarget? = extDropTarget
+
+    fun peekWidgetDropTarget(): WidgetDragDropTarget? = lastWidgetDropTarget
 
     fun hideDropHighlightOnly() {
         dropHighlightView.visibility = View.GONE
+    }
+
+    /**
+     * Drives live app auto-parting preview around any multi-cell footprint (used both during
+     * live widget dragging and inside WidgetPlacementOverlay box move/resize).
+     */
+    fun applyPartingForSpan(
+        row: Int,
+        col: Int,
+        colSpan: Int,
+        rowSpan: Int,
+        excludeWidgetId: String? = null
+    ) {
+        val cols = currentColsProvider().coerceAtLeast(1)
+        val rows = currentRowsProvider().coerceAtLeast(1)
+        val cells = buildAllCellRects()
+        if (cells.isEmpty()) return
+        extCellRects = cells
+
+        val movingSpanSlots = HashSet<Int>(colSpan * rowSpan)
+        for (r in row until (row + rowSpan).coerceAtMost(rows)) {
+            for (c in col until (col + colSpan).coerceAtMost(cols)) {
+                movingSpanSlots += r * cols + c
+            }
+        }
+        val otherBlocked = HashSet<Int>()
+        for (w in widgetsProvider()) {
+            if (w.id == excludeWidgetId) continue
+            for (r in w.row until (w.row + w.rowSpan).coerceAtMost(rows)) {
+                for (c in w.col until (w.col + w.colSpan).coerceAtMost(cols)) {
+                    otherBlocked += r * cols + c
+                }
+            }
+        }
+        val renderedItems = renderedItemsProvider()
+        val renderedSlots = renderedSlotsProvider()
+        val occupiedBySlot = HashMap<Int, String>(renderedItems.size)
+        for (i in renderedItems.indices) {
+            occupiedBySlot[renderedSlots[i]] = renderedItems[i].id
+        }
+        val shifted = SpatialReflowEngine.computePartingPreviewShifts(
+            occupiedSlots = occupiedBySlot,
+            footprintSlots = movingSpanSlots,
+            otherBlockedSlots = otherBlocked,
+            capacity = cols * rows
+        )
+        animateTilesToTargetCells(shifted, sourceItemId = "", cells = cells)
+    }
+
+    fun updateWidgetDragPreview(
+        probeWindowX: Float,
+        probeWindowY: Float,
+        colSpan: Int,
+        rowSpan: Int,
+        sourceWidgetId: String?
+    ): WidgetDragDropTarget? {
+        hostView.getLocationInWindow(winLoc)
+        val localX = probeWindowX - winLoc[0]
+        val localY = probeWindowY - winLoc[1]
+
+        val cols = currentColsProvider().coerceAtLeast(1)
+        val rows = currentRowsProvider().coerceAtLeast(1)
+        val safeColSpan = colSpan.coerceIn(1, cols)
+        val safeRowSpan = rowSpan.coerceIn(1, rows)
+
+        val cells = buildAllCellRects()
+        extCellRects = cells
+        if (cells.isEmpty()) return null
+
+        val firstCell = cells.first()
+        val lastCell = cells.last()
+        val gridW = (lastCell.right - firstCell.left).coerceAtLeast(1f)
+        val gridH = (lastCell.bottom - firstCell.top).coerceAtLeast(1f)
+        val cellW = gridW / cols
+        val cellH = gridH / rows
+
+        val relX = localX - firstCell.left
+        val relY = localY - firstCell.top
+        val centerColFloat = relX / cellW - safeColSpan * 0.5f
+        val centerRowFloat = relY / cellH - safeRowSpan * 0.5f
+        val targetCol = centerColFloat.roundToInt().coerceIn(0, (cols - safeColSpan).coerceAtLeast(0))
+        val targetRow = centerRowFloat.roundToInt().coerceIn(0, (rows - safeRowSpan).coerceAtLeast(0))
+
+        // Check overlap with existing widgets to support iOS-style drag-to-stack auto-stacking
+        val dragLeft = localX - safeColSpan * cellW * 0.5f
+        val dragTop = localY - safeRowSpan * cellH * 0.5f
+        val dragRight = dragLeft + safeColSpan * cellW
+        val dragBottom = dragTop + safeRowSpan * cellH
+
+        var bestStackTarget: HomeWidgetItem? = null
+        var bestOverlap = 0f
+        for (existing in widgetsProvider()) {
+            if (existing.id == sourceWidgetId) continue
+            val tlSlot = (existing.row * cols + existing.col).coerceIn(0, cells.lastIndex)
+            val brRow = (existing.row + existing.rowSpan - 1).coerceIn(0, rows - 1)
+            val brCol = (existing.col + existing.colSpan - 1).coerceIn(0, cols - 1)
+            val brSlot = (brRow * cols + brCol).coerceIn(0, cells.lastIndex)
+            val rTl = cells[tlSlot]
+            val rBr = cells[brSlot]
+            val overlap = SpatialReflowEngine.computeRectOverlapFraction(
+                a = DragSlotRect(dragLeft, dragTop, dragRight, dragBottom),
+                b = DragSlotRect(rTl.left, rTl.top, rBr.right, rBr.bottom)
+            )
+            if (SpatialReflowEngine.shouldTriggerWidgetStack(overlap) && overlap > bestOverlap) {
+                bestOverlap = overlap
+                bestStackTarget = existing
+            }
+        }
+
+        val palette = paletteProvider()
+        val wViews = widgetViewsProvider()
+        if (bestStackTarget != null) {
+            if (hoveredStackWidgetId != bestStackTarget.id) {
+                hoveredStackWidgetId?.let { prev -> wViews[prev]?.setStackDropHighlight(false, palette) }
+                hoveredStackWidgetId = bestStackTarget.id
+                wViews[bestStackTarget.id]?.setStackDropHighlight(true, palette)
+                OrbitUi.haptic(hostView, HapticFeedbackConstants.LONG_PRESS)
+            }
+            dropHighlightView.visibility = View.GONE
+            resetTilePreviewPositions()
+            setDragStatusText("Release to stack widgets")
+            val target = WidgetDragDropTarget(
+                row = bestStackTarget.row,
+                col = bestStackTarget.col,
+                colSpan = bestStackTarget.colSpan,
+                rowSpan = bestStackTarget.rowSpan,
+                stackTargetWidgetId = bestStackTarget.id
+            )
+            lastWidgetDropTarget = target
+            return target
+        }
+
+        if (hoveredStackWidgetId != null) {
+            wViews[hoveredStackWidgetId]?.setStackDropHighlight(false, palette)
+            hoveredStackWidgetId = null
+        }
+
+        val tlSlot = (targetRow * cols + targetCol).coerceIn(0, cells.lastIndex)
+        val brSlot = (((targetRow + safeRowSpan - 1) * cols) + (targetCol + safeColSpan - 1)).coerceIn(0, cells.lastIndex)
+        val spanRect = DragSlotRect(
+            left = cells[tlSlot].left,
+            top = cells[tlSlot].top,
+            right = cells[brSlot].right,
+            bottom = cells[brSlot].bottom
+        )
+        if (lastWidgetDropTarget?.row != targetRow || lastWidgetDropTarget?.col != targetCol || lastWidgetDropTarget?.stackTargetWidgetId != null) {
+            OrbitUi.haptic(hostView, HapticFeedbackConstants.CLOCK_TICK)
+        }
+        showDropHighlight(spanRect)
+        applyPartingForSpan(targetRow, targetCol, safeColSpan, safeRowSpan, excludeWidgetId = sourceWidgetId)
+        setDragStatusText("Release to place ${safeColSpan}×${safeRowSpan} widget")
+        val target = WidgetDragDropTarget(
+            row = targetRow,
+            col = targetCol,
+            colSpan = safeColSpan,
+            rowSpan = safeRowSpan,
+            stackTargetWidgetId = null
+        )
+        lastWidgetDropTarget = target
+        return target
     }
 
     fun updateDrag(
@@ -206,7 +392,7 @@ internal class ExternalDragPreviewController(
                 extHoveredCell = nearestCell
                 dropHighlightView.visibility = View.GONE
                 val targetItem = occItem!!
-                setDragStatusText("Hold to group with ${itemDisplayHint(targetItem)}")
+                setDragStatusText("Group with ${itemDisplayHint(targetItem)}")
                 extDropTarget = ExternalDropTarget(
                     slotIndex = nearestCell,
                     isMerge = true,
@@ -245,7 +431,7 @@ internal class ExternalDragPreviewController(
                     mainHandler.removeCallbacks(extDisplaceDwellRunnable)
                     pendingDisplaceSlot = nearestCell
                     pendingDisplaceIsSamePage = isSamePage
-                    mainHandler.postDelayed(extDisplaceDwellRunnable, 220L)
+                    mainHandler.postDelayed(extDisplaceDwellRunnable, 130L)
                 }
             }
         }
@@ -273,10 +459,14 @@ internal class ExternalDragPreviewController(
         animateTilesToTargetCells(shiftedTargets, extMergeSourceId, cells)
     }
 
-    private fun itemDisplayHint(item: WorkspaceItem): String = when (item) {
-        is WorkspaceItem.Folder -> item.title
-        is WorkspaceItem.App -> "app"
-        is WorkspaceItem.Shortcut -> item.label
+    private fun itemDisplayHint(item: WorkspaceItem): String {
+        val resolved = itemDisplayNameProvider(item).trim()
+        if (resolved.isNotEmpty()) return resolved
+        return when (item) {
+            is WorkspaceItem.Folder -> item.title
+            is WorkspaceItem.App -> "app"
+            is WorkspaceItem.Shortcut -> item.label
+        }
     }
 
     private fun showDropHighlight(cellRect: DragSlotRect) {
@@ -325,9 +515,15 @@ internal class ExternalDragPreviewController(
         pendingDisplaceSlot = -1
         dropHighlightView.visibility = View.GONE
         onMergePreviewChanged(false)
+        val palette = paletteProvider()
+        hoveredStackWidgetId?.let { id ->
+            widgetViewsProvider()[id]?.setStackDropHighlight(false, palette)
+        }
+        hoveredStackWidgetId = null
+        lastWidgetDropTarget = null
+
         val renderedTiles = renderedTilesProvider()
         val renderedItems = renderedItemsProvider()
-        val palette = paletteProvider()
         val hiddenId = externalHiddenItemIdProvider()
         for (i in renderedTiles.indices) {
             val child = renderedTiles[i]
@@ -370,7 +566,7 @@ internal class ExternalDragPreviewController(
         targetTile.setMergeHighlight(true, paletteProvider())
         onMergePreviewChanged(true)
         OrbitUi.haptic(hostView, HapticFeedbackConstants.LONG_PRESS)
-        setDragStatusText("Release to group into folder")
+        setDragStatusText("Release to group with ${itemDisplayHint(targetItem)}")
         extDropTarget = ExternalDropTarget(
             slotIndex = candCell,
             isMerge = true,
@@ -392,6 +588,10 @@ internal class ExternalDragPreviewController(
         if (isEditModeProvider()) {
             setDragStatusText(null)
         }
+    }
+
+    fun resetPartingPreview() {
+        resetTilePreviewPositions()
     }
 
     private fun resetTilePreviewPositions() {

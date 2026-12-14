@@ -4,6 +4,7 @@ import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.os.Build
 import android.view.Gravity
@@ -69,7 +70,8 @@ internal class LauncherWidgetCoordinator(
     private val currentHomePageIndexProvider: () -> Int,
     private val launchBindIntent: (Intent) -> Unit,
     private val onNavigateToHomePage: (pageIndex: Int, afterScroll: () -> Unit) -> Unit,
-    private val obtainHomePageView: (HomePage, Int) -> HomeCockpitView
+    private val obtainHomePageView: (HomePage, Int) -> HomeCockpitView,
+    private val onBeginWidgetDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Unit)? = null
 ) {
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingWidgetProvider: AppWidgetProviderInfo? = null
@@ -77,6 +79,14 @@ internal class LauncherWidgetCoordinator(
     private var pendingWidgetPageIndex: Int = 0
     private var pendingStackTargetWidgetId: String? = null
     private var pendingPopupApp: AppEntry? = null
+    private var pendingDropPosition: PendingDropPosition? = null
+
+    private data class PendingDropPosition(
+        val row: Int,
+        val col: Int,
+        val colSpan: Int,
+        val rowSpan: Int
+    )
 
     fun beginPickWidget(
         target: WidgetTarget,
@@ -86,30 +96,93 @@ internal class LauncherWidgetCoordinator(
         popupApp: AppEntry? = null
     ) {
         pendingStackTargetWidgetId = stackTargetWidgetId
+        pendingDropPosition = null
         if (target == WidgetTarget.POPUP_APP) {
             pendingPopupApp = popupApp
         }
-        WidgetPickerSheet.show(activity, filterPackage) { info ->
-            val widgetId = graph.widgetHost.allocateAppWidgetId()
-            pendingWidgetId = widgetId
-            pendingWidgetProvider = info
-            pendingWidgetTarget = target
-            pendingWidgetPageIndex = pageIndex
+        val dragOutHandler = if (target == WidgetTarget.STACK && stackTargetWidgetId == null) {
+            onBeginWidgetDragOut
+        } else {
+            null
+        }
+        WidgetPickerSheet.show(
+            context = activity,
+            filterPackage = filterPackage,
+            onBeginDragOut = dragOutHandler
+        ) { info ->
+            allocateAndBind(
+                info = info,
+                target = target,
+                pageIndex = pageIndex,
+                stackTargetWidgetId = stackTargetWidgetId,
+                dropPosition = null
+            )
+        }
+    }
 
-            val bound = runCatching {
-                graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, info.profile, info.provider, null)
-            }.getOrDefault(false)
+    fun bindInlineAppWidget(
+        info: AppWidgetProviderInfo,
+        pageIndex: Int = currentHomePageIndexProvider()
+    ) {
+        allocateAndBind(
+            info = info,
+            target = WidgetTarget.STACK,
+            pageIndex = pageIndex,
+            stackTargetWidgetId = null,
+            dropPosition = null
+        )
+    }
 
-            if (bound) {
-                maybeConfigureOrCommitWidget(widgetId, info)
+    fun bindNewWidgetAtPosition(
+        info: AppWidgetProviderInfo,
+        targetPageIndex: Int,
+        targetRow: Int,
+        targetCol: Int,
+        colSpan: Int,
+        rowSpan: Int,
+        stackTargetWidgetId: String?
+    ) {
+        allocateAndBind(
+            info = info,
+            target = WidgetTarget.STACK,
+            pageIndex = targetPageIndex,
+            stackTargetWidgetId = stackTargetWidgetId,
+            dropPosition = if (stackTargetWidgetId == null) {
+                PendingDropPosition(targetRow, targetCol, colSpan, rowSpan)
             } else {
-                val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile)
-                }
-                launchBindIntent(intent)
+                null
             }
+        )
+    }
+
+    private fun allocateAndBind(
+        info: AppWidgetProviderInfo,
+        target: WidgetTarget,
+        pageIndex: Int,
+        stackTargetWidgetId: String?,
+        dropPosition: PendingDropPosition?
+    ) {
+        val widgetId = graph.widgetHost.allocateAppWidgetId()
+        pendingWidgetId = widgetId
+        pendingWidgetProvider = info
+        pendingWidgetTarget = target
+        pendingWidgetPageIndex = pageIndex
+        pendingStackTargetWidgetId = stackTargetWidgetId
+        pendingDropPosition = dropPosition
+
+        val bound = runCatching {
+            graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, info.profile, info.provider, null)
+        }.getOrDefault(false)
+
+        if (bound) {
+            maybeConfigureOrCommitWidget(widgetId, info)
+        } else {
+            val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile)
+            }
+            launchBindIntent(intent)
         }
     }
 
@@ -154,6 +227,7 @@ internal class LauncherWidgetCoordinator(
             WidgetTarget.STACK -> {
                 val pIdx = pendingWidgetPageIndex
                 val stackTargetId = pendingStackTargetWidgetId
+                val explicitDrop = pendingDropPosition
                 val prefs = graph.store.prefs.value
                 val curLayout = graph.store.layout.value
                 val pages = curLayout.effectivePages()
@@ -161,11 +235,30 @@ internal class LauncherWidgetCoordinator(
                 val page = pages.getOrNull(resolvedIdx)
                 if (page != null) {
                     val cols = prefs.gridColumns.coerceIn(3, 6)
-                    val rows = page.gridRows(resolvedIdx == 0, prefs.gridRows)
+                    val rows = page.gridRows(resolvedIdx == curLayout.primaryPageIndex(), prefs.gridRows)
                     if (stackTargetId != null) {
                         graph.store.updateLayout { layout ->
                             layout.withUpdatedPage(resolvedIdx) { p ->
                                 p.addWidgetToExistingItem(stackTargetId, widgetId, cols, rows)
+                            }
+                        }
+                    } else if (explicitDrop != null) {
+                        val cs = explicitDrop.colSpan.coerceIn(1, cols)
+                        val rs = explicitDrop.rowSpan.coerceIn(1, rows)
+                        val placed = HomeWidgetItem(
+                            id = "widget_${UUID.randomUUID()}",
+                            widgetIds = listOf(widgetId),
+                            activeIndex = 0,
+                            col = explicitDrop.col.coerceIn(0, (cols - cs).coerceAtLeast(0)),
+                            row = explicitDrop.row.coerceIn(0, (rows - rs).coerceAtLeast(0)),
+                            colSpan = cs,
+                            rowSpan = rs
+                        )
+                        graph.store.updateLayout { layout ->
+                            layout.withUpdatedPage(resolvedIdx) { p ->
+                                p.placeOrUpdateWidget(placed, cols, rows)
+                            }.rebalanceOverflow(prefs.gridColumns, prefs.gridRows) {
+                                "page_${UUID.randomUUID()}"
                             }
                         }
                     } else {
@@ -180,8 +273,13 @@ internal class LauncherWidgetCoordinator(
                             colSpan = colSpan,
                             rowSpan = rowSpan
                         )
+                        val previewBmp = WidgetPickerSheet.renderPreviewBitmap(activity, info)
                         onNavigateToHomePage(resolvedIdx) {
-                            obtainHomePageView(page, resolvedIdx).beginWidgetPlacement(newWidget, isNew = true)
+                            obtainHomePageView(page, resolvedIdx).beginWidgetPlacement(
+                                initialWidget = newWidget,
+                                isNew = true,
+                                previewBitmap = previewBmp
+                            )
                         }
                     }
                 }
@@ -214,6 +312,7 @@ internal class LauncherWidgetCoordinator(
         pendingWidgetProvider = null
         pendingStackTargetWidgetId = null
         pendingPopupApp = null
+        pendingDropPosition = null
     }
 
     private fun computeNaturalWidgetSpan(
@@ -241,6 +340,49 @@ internal class LauncherWidgetCoordinator(
         pendingWidgetProvider = null
         pendingStackTargetWidgetId = null
         pendingPopupApp = null
+        pendingDropPosition = null
+    }
+
+    fun removeWidgetItem(pageIndex: Int, widgetItem: HomeWidgetItem) {
+        val prefs = graph.store.prefs.value
+        var removedId: Int? = null
+        graph.store.updateLayout { cur ->
+            val isPrimary = pageIndex == cur.primaryPageIndex()
+            cur.withUpdatedPage(pageIndex) { p ->
+                val rows = p.gridRows(isPrimary, prefs.gridRows)
+                val (nextPage, popped) = p.removeWidgetFromItem(
+                    widgetItemId = widgetItem.id,
+                    removeIndex = widgetItem.activeIndex,
+                    cols = prefs.gridColumns.coerceIn(3, 6),
+                    rows = rows
+                )
+                removedId = popped
+                nextPage
+            }
+        }
+        removedId?.let { runCatching { graph.widgetHost.deleteAppWidgetId(it) } }
+    }
+
+    fun reconfigureWidget(widgetId: Int) {
+        runCatching {
+            graph.widgetHost.startAppWidgetConfigureActivityForResult(
+                activity,
+                widgetId,
+                0,
+                REQUEST_RECONFIGURE_WIDGET,
+                null
+            )
+        }
+    }
+
+    fun activeWidgetMeta(widgetItem: HomeWidgetItem): Triple<Int?, String, Boolean> {
+        val activeId = widgetItem.widgetIds.getOrNull(
+            widgetItem.activeIndex.coerceIn(0, (widgetItem.widgetIds.size - 1).coerceAtLeast(0))
+        )
+        val activeInfo = activeId?.let { runCatching { graph.widgetManager.getAppWidgetInfo(it) }.getOrNull() }
+        val title = activeInfo?.let { runCatching { it.loadLabel(activity.packageManager) }.getOrNull() } ?: "Widget"
+        val canConfigure = activeId != null && activeInfo?.configure != null
+        return Triple(activeId, title, canConfigure)
     }
 
     fun showWidgetMenu(pageIndex: Int, widgetItem: HomeWidgetItem) {

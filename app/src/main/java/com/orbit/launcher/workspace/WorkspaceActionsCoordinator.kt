@@ -349,7 +349,7 @@ internal class WorkspaceActionsCoordinator(
         }.show()
     }
 
-    private fun showRenameShortcutSheet(shortcut: WorkspaceItem.Shortcut) {
+    fun showRenameShortcutSheet(shortcut: WorkspaceItem.Shortcut) {
         val palette = OrbitTheme.resolve(context)
         fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
         OrbitUi.createBottomSheet(

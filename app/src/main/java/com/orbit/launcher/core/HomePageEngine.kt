@@ -233,33 +233,103 @@ internal object HomePageEngine {
     fun resolveSlots(
         page: HomePage,
         capacity: Int,
-        blockedSlots: Set<Int> = emptySet()
+        blockedSlots: Set<Int> = emptySet(),
+        cols: Int = 4
     ): Map<Int, WorkspaceItem> {
         val items = page.items
         if (capacity <= 0 || items.isEmpty()) return emptyMap()
+        val safeCols = cols.coerceAtLeast(1)
+        val rows = (capacity / safeCols).coerceAtLeast(1)
         val assigned = LinkedHashMap<Int, WorkspaceItem>()
+        val reservedCells = HashSet<Int>(blockedSlots)
         val deferred = ArrayList<WorkspaceItem>()
 
+        // Pass 1: place multi-cell large folders first so their 2x2 footprints reserve space cleanly.
         for (item in items) {
+            if (item is WorkspaceItem.Folder && item.isLargeFolder) {
+                val anchor = if (item.slot in 0 until capacity) {
+                    SpatialReflowEngine.clampFolderAnchorSlot(item.slot, item.spanCols, item.spanRows, safeCols, rows)
+                } else {
+                    -1
+                }
+                val footprint = if (anchor >= 0) {
+                    SpatialReflowEngine.folderOccupiedSlots(anchor, item.spanCols, item.spanRows, safeCols, rows)
+                } else emptySet()
+                if (anchor >= 0 && footprint.isNotEmpty() && footprint.none { it in reservedCells }) {
+                    assigned[anchor] = item.withSlot(anchor)
+                    reservedCells.addAll(footprint)
+                } else {
+                    deferred += item
+                }
+            }
+        }
+
+        // Pass 2: place 1x1 items at their explicit slots if unblocked and free.
+        for (item in items) {
+            if (item is WorkspaceItem.Folder && item.isLargeFolder) continue
             val s = item.slot
-            if (s in 0 until capacity && s !in blockedSlots && !assigned.containsKey(s)) {
+            if (s in 0 until capacity && s !in reservedCells && !assigned.containsKey(s)) {
                 assigned[s] = item
+                reservedCells += s
             } else {
                 deferred += item
             }
         }
+
+        // Pass 3: place deferred items (large folders first, then 1x1).
         var cursor = 0
         for (item in deferred) {
-            while (cursor < capacity && (cursor in blockedSlots || assigned.containsKey(cursor))) {
+            if (item is WorkspaceItem.Folder && item.isLargeFolder) {
+                val bestAnchor = SpatialReflowEngine.findBestLargeFolderAnchor(
+                    preferredSlot = item.slot.coerceAtLeast(0),
+                    widgetBlockedSlots = reservedCells,
+                    occupiedItemSlots = emptySet(),
+                    cols = safeCols,
+                    rows = rows,
+                    spanCols = item.spanCols,
+                    spanRows = item.spanRows
+                )
+                if (bestAnchor != null) {
+                    val footprint = SpatialReflowEngine.folderOccupiedSlots(
+                        bestAnchor, item.spanCols, item.spanRows, safeCols, rows
+                    )
+                    assigned[bestAnchor] = item.withSlot(bestAnchor)
+                    reservedCells.addAll(footprint)
+                    continue
+                }
+                // Fallback if no 2x2 fits: gracefully render at 1x1 slot rather than dropping the folder.
+            }
+            while (cursor < capacity && cursor in reservedCells) {
                 cursor++
             }
             if (cursor >= capacity) break
             assigned[cursor] = item.withSlot(cursor)
+            reservedCells += cursor
             cursor++
         }
         return assigned.entries
             .sortedBy { it.key }
             .associate { it.key to it.value }
+    }
+
+    /**
+     * Returns all grid slots occupied by 2x2 large folders on this page (optionally excluding [excludeFolderId]).
+     */
+    fun allLargeFolderBlockedSlots(
+        page: HomePage,
+        cols: Int,
+        rows: Int,
+        excludeFolderId: String? = null
+    ): Set<Int> {
+        val out = HashSet<Int>()
+        for (item in page.items) {
+            if (item is WorkspaceItem.Folder && item.isLargeFolder && item.id != excludeFolderId) {
+                if (item.slot in 0 until (cols * rows)) {
+                    out += item.occupiedSlots(cols, rows)
+                }
+            }
+        }
+        return out
     }
 
     fun placeItemAtSlot(
@@ -510,7 +580,7 @@ internal object HomePageEngine {
         current.forEach { nextBlocked += it.occupiedSlots(cols, rows) }
 
         val cap = cols * rows
-        val resolved = resolveSlots(page, cap, nextBlocked)
+        val resolved = resolveSlots(page, cap, nextBlocked, cols)
         val keptIds = resolved.values.mapTo(HashSet()) { it.id }
         val overflow = page.items.filterNot { it.id in keptIds }.map { it.withSlot(-1) }
         val updatedItems = resolved.entries

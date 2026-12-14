@@ -18,108 +18,197 @@ import com.orbit.launcher.core.OrbitUi
 import kotlin.math.roundToInt
 
 /**
- * Pure JVM-testable bounded LIFO undo stack for Home screen edit mode sessions.
+ * Pure JVM-testable bounded Undo/Redo history stack for Home screen edit mode sessions.
+ * Keeps `pop()` backwards compatible while adding full `undo(current)` / `redo(current)`.
  */
 internal class EditModeUndoStack(
     private val maxSnapshots: Int = DEFAULT_MAX_SNAPSHOTS
 ) {
-    private val deque = ArrayDeque<OrbitLayout>()
+    private val undoDeque = ArrayDeque<OrbitLayout>()
+    private val redoDeque = ArrayDeque<OrbitLayout>()
 
-    val canUndo: Boolean get() = deque.isNotEmpty()
-    val size: Int get() = deque.size
+    val canUndo: Boolean get() = undoDeque.isNotEmpty()
+    val canRedo: Boolean get() = redoDeque.isNotEmpty()
+    val size: Int get() = undoDeque.size
+    val redoSize: Int get() = redoDeque.size
 
     fun push(snapshot: OrbitLayout) {
         if (maxSnapshots <= 0) return
-        deque.addLast(snapshot)
-        while (deque.size > maxSnapshots) {
-            deque.removeFirst()
+        redoDeque.clear()
+        undoDeque.addLast(snapshot)
+        while (undoDeque.size > maxSnapshots) {
+            undoDeque.removeFirst()
         }
     }
 
-    fun pop(): OrbitLayout? = deque.removeLastOrNull()
+    fun pop(): OrbitLayout? = undoDeque.removeLastOrNull()
+
+    fun undo(current: OrbitLayout): OrbitLayout? {
+        val prev = undoDeque.removeLastOrNull() ?: return null
+        redoDeque.addLast(current)
+        while (redoDeque.size > maxSnapshots) {
+            redoDeque.removeFirst()
+        }
+        return prev
+    }
+
+    fun redo(current: OrbitLayout): OrbitLayout? {
+        val next = redoDeque.removeLastOrNull() ?: return null
+        undoDeque.addLast(current)
+        while (undoDeque.size > maxSnapshots) {
+            undoDeque.removeFirst()
+        }
+        return next
+    }
 
     fun clear() {
-        deque.clear()
+        undoDeque.clear()
+        redoDeque.clear()
     }
 
     companion object {
-        const val DEFAULT_MAX_SNAPSHOTS = 15
+        const val DEFAULT_MAX_SNAPSHOTS = 20
     }
 }
 
 /**
- * Floating bottom action bar shown in place of the Dock during Home edit mode.
+ * Floating bottom action bar shown in place of the Dock during idle Home edit mode.
+ * Morphs into a Multi-Select Batch Action bar when 1+ icons are selected, and yields cleanly
+ * to the live Dock whenever a single-item drag is underway so Home-to-Dock dropping always works.
  */
 internal class EditModeBottomBar(
     private val context: Context,
     private val onAddApps: () -> Unit,
     private val onAddWidgets: () -> Unit,
-    private val onWallpaperAndStyle: () -> Unit
+    private val onManagePages: () -> Unit,
+    private val onWallpaperAndStyle: () -> Unit,
+    private val onBatchGroupFolder: () -> Unit = {},
+    private val onBatchMove: () -> Unit = {},
+    private val onBatchRemove: () -> Unit = {},
+    private val onBatchClear: () -> Unit = {}
 ) {
-    private val actionViews = ArrayList<Triple<LinearLayout, ImageView, TextView>>(3)
+    private val normalRow = LinearLayout(context)
+    private val batchRow = LinearLayout(context)
+    private val actionViews = ArrayList<Triple<LinearLayout, ImageView, TextView>>(4)
+    private val batchViews = ArrayList<Triple<LinearLayout, ImageView, TextView>>(4)
+    private var batchGroupBtn: LinearLayout? = null
+    private var batchRemoveLabel: TextView? = null
+    private var palette: OrbitPalette = OrbitTheme.resolve(context)
+    private var batchCount: Int = 0
 
     val view: LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
+        orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(10), dp(8), dp(10), dp(8))
+        setPadding(dp(8), dp(8), dp(8), dp(8))
         visibility = View.GONE
     }
 
     init {
-        val actions = listOf(
-            Triple(R.drawable.ic_apps, "Add apps", onAddApps),
-            Triple(R.drawable.ic_widgets, "Add widgets", onAddWidgets),
-            Triple(R.drawable.ic_wallpaper, "Wallpaper & Style", onWallpaperAndStyle)
-        )
-
-        actions.forEach { (iconRes, title, onClick) ->
-            val btn = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                isClickable = true
-                isFocusable = true
-                setPadding(dp(6), dp(9), dp(6), dp(9))
-                setOnClickListener {
-                    OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
-                    onClick()
-                }
-            }
-            val icon = ImageView(context).apply {
-                setImageResource(iconRes)
-            }
-            val label = TextView(context).apply {
-                text = title
-                textSize = 11.5f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            }
-            btn.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)))
-            btn.addView(
-                label,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(5)
-                }
-            )
-            view.addView(
-                btn,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(3)
-                    marginEnd = dp(3)
-                }
-            )
-            actionViews += Triple(btn, icon, label)
+        normalRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        batchRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
         }
 
-        applyPalette(OrbitTheme.resolve(context))
+        val normalActions = listOf(
+            Triple(R.drawable.ic_apps, "Apps", onAddApps),
+            Triple(R.drawable.ic_widgets, "Widgets", onAddWidgets),
+            Triple(R.drawable.ic_reorder, "Pages", onManagePages),
+            Triple(R.drawable.ic_wallpaper, "Style", onWallpaperAndStyle)
+        )
+        normalActions.forEach { (iconRes, title, onClick) ->
+            val triple = createBarItem(iconRes, title, onClick)
+            normalRow.addView(triple.first, itemLp())
+            actionViews += triple
+        }
+
+        val batchSpecs = listOf(
+            Triple(R.drawable.ic_folder, "Folder", onBatchGroupFolder),
+            Triple(R.drawable.ic_apps, "Move", onBatchMove),
+            Triple(R.drawable.ic_delete, "Remove", onBatchRemove),
+            Triple(R.drawable.ic_close, "Clear", onBatchClear)
+        )
+        batchSpecs.forEachIndexed { idx, (iconRes, title, onClick) ->
+            val triple = createBarItem(iconRes, title, onClick)
+            if (idx == 0) batchGroupBtn = triple.first
+            if (idx == 2) batchRemoveLabel = triple.third
+            batchRow.addView(triple.first, itemLp())
+            batchViews += triple
+        }
+
+        view.addView(normalRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        view.addView(batchRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        applyPalette(palette)
+    }
+
+    private fun createBarItem(
+        iconRes: Int,
+        title: String,
+        onClick: () -> Unit
+    ): Triple<LinearLayout, ImageView, TextView> {
+        val btn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            minimumHeight = dp(52)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
+                onClick()
+            }
+        }
+        val icon = ImageView(context).apply {
+            setImageResource(iconRes)
+        }
+        val label = TextView(context).apply {
+            text = title
+            textSize = 11.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        btn.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)))
+        btn.addView(
+            label,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+            }
+        )
+        return Triple(btn, icon, label)
+    }
+
+    private fun itemLp(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(3)
+            marginEnd = dp(3)
+        }
+
+    fun setBatchSelectionCount(count: Int) {
+        batchCount = count.coerceAtLeast(0)
+        if (batchCount > 0) {
+            normalRow.visibility = View.GONE
+            batchRow.visibility = View.VISIBLE
+            batchRemoveLabel?.text = "Remove ($batchCount)"
+            batchGroupBtn?.isEnabled = batchCount >= 2
+            batchGroupBtn?.alpha = if (batchCount >= 2) 1f else 0.42f
+        } else {
+            batchRow.visibility = View.GONE
+            normalRow.visibility = View.VISIBLE
+        }
     }
 
     fun applyPalette(palette: OrbitPalette) {
-        val dockAlpha = if (palette.isNightMode) 0xB8 else 0xD2
+        this.palette = palette
+        val dockAlpha = if (palette.isNightMode) 0xCC else 0xE2
         view.background = GradientDrawable().apply {
             cornerRadius = dp(26).toFloat()
             setColor((dockAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF))
@@ -132,19 +221,40 @@ internal class EditModeBottomBar(
             icon.setColorFilter(tint)
             label.setTextColor(palette.onSurface)
         }
+        batchViews.forEachIndexed { idx, (btn, icon, label) ->
+            val tint = when (idx) {
+                0, 1 -> palette.primary
+                2 -> palette.onErrorContainer
+                else -> palette.onSurface
+            }
+            val cardColor = when (idx) {
+                2 -> palette.errorContainer
+                else -> (0x1A shl 24) or (tint and 0x00FFFFFF)
+            }
+            btn.background = OrbitUi.rippleCard(cardColor, dp(18).toFloat(), palette)
+            icon.setColorFilter(tint)
+            label.setTextColor(if (idx == 2) palette.onErrorContainer else palette.onSurface)
+        }
     }
 
     fun syncChromeVisibility(
         placingWidget: Boolean,
         inEditMode: Boolean,
         dockView: View,
-        pageIndicatorView: View
+        pageIndicatorView: View,
+        activeDragAllowsDock: Boolean = false,
+        tapToMoveActive: Boolean = false
     ) {
         when {
-            placingWidget -> {
+            placingWidget || tapToMoveActive -> {
                 dockView.visibility = View.GONE
                 view.visibility = View.GONE
                 pageIndicatorView.visibility = View.GONE
+            }
+            activeDragAllowsDock -> {
+                dockView.visibility = View.VISIBLE
+                view.visibility = View.GONE
+                pageIndicatorView.visibility = View.VISIBLE
             }
             inEditMode -> {
                 dockView.visibility = View.GONE

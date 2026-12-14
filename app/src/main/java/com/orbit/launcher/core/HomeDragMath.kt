@@ -51,6 +51,14 @@ object HomeDragMath {
     }
 
     /**
+     * Maps signed horizontal drag velocity (dp/sec) to a subtle tactile card tilt in degrees.
+     */
+    fun computeVelocityTiltDeg(vxDpPerSec: Float, maxTiltDeg: Float = 4.2f): Float {
+        if (abs(vxDpPerSec) < 30f) return 0f
+        return (vxDpPerSec / 420f).coerceIn(-1f, 1f) * maxTiltDeg
+    }
+
+    /**
      * Finds the nearest grid cell index by squared Euclidean distance to cell centers,
      * provided (x, y) is within [maxSnapPaddingPx] of the overall grid bounding box.
      */

@@ -1,6 +1,7 @@
 package com.orbit.launcher.workspace
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -8,19 +9,24 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.widgets.WidgetStackView
 import kotlin.math.roundToInt
 
 internal enum class ResizeEdge { LEFT, RIGHT, TOP, BOTTOM }
 
 /**
- * Pure JVM-testable geometry math for widget edge resizing and grid box relocation.
+ * Pure JVM-testable geometry math for widget 4-edge resizing, 2D corner resizing,
+ * and grid box relocation.
  */
 internal object WidgetResizeMath {
 
@@ -77,6 +83,30 @@ internal object WidgetResizeMath {
         return current.copy(col = newCol, row = newRow, colSpan = newColSpan, rowSpan = newRowSpan)
     }
 
+    fun applyCornerResize(
+        current: HomeWidgetItem,
+        startCol: Int,
+        startRow: Int,
+        startColSpan: Int,
+        startRowSpan: Int,
+        dCols: Int,
+        dRows: Int,
+        cols: Int,
+        rows: Int,
+        otherBlockedSlots: Set<Int>
+    ): HomeWidgetItem? {
+        val safeCols = cols.coerceAtLeast(1)
+        val safeRows = rows.coerceAtLeast(1)
+        val newColSpan = (startColSpan + dCols).coerceIn(1, (safeCols - startCol).coerceAtLeast(1))
+        val newRowSpan = (startRowSpan + dRows).coerceIn(1, (safeRows - startRow).coerceAtLeast(1))
+        if (newColSpan == current.colSpan && newRowSpan == current.rowSpan) return null
+
+        val occ = HomeWidgetItem("_chk", col = startCol, row = startRow, colSpan = newColSpan, rowSpan = newRowSpan)
+            .occupiedSlots(safeCols, safeRows)
+        if (occ.any { it in otherBlockedSlots }) return null
+        return current.copy(colSpan = newColSpan, rowSpan = newRowSpan)
+    }
+
     fun applyBoxMove(
         current: HomeWidgetItem,
         startCol: Int,
@@ -101,7 +131,9 @@ internal object WidgetResizeMath {
 }
 
 /**
- * Interactive live Widget Placement & 4-edge Resize overlay hosted inside HomeCockpitView.
+ * Interactive live Widget Placement & 4-Edge + Corner Resize Studio overlay hosted inside HomeCockpitView.
+ * Features 48dp accessible pill handles, live widget preview rendering for new widgets,
+ * spring-animated bounds, and real-time app auto-parting beneath the widget.
  */
 internal class WidgetPlacementOverlay(
     context: Context,
@@ -113,17 +145,21 @@ internal class WidgetPlacementOverlay(
     private val paletteProvider: () -> OrbitPalette,
     private val onPrepareBegin: () -> Unit,
     private val onPlacementVisibilityChanged: (active: Boolean, returnToEditMode: Boolean, forceRelayoutGrid: Boolean) -> Unit,
+    private val onPartingPreview: (row: Int, col: Int, colSpan: Int, rowSpan: Int, excludeWidgetId: String?) -> Unit,
+    private val onClearPartingPreview: () -> Unit,
     private val onCommit: (HomeWidgetItem, Boolean) -> Unit,
     private val onCancel: (HomeWidgetItem, Boolean) -> Unit
 ) : FrameLayout(context) {
 
     private val gridCellsContainer = FrameLayout(context)
     private val placementFrame = FrameLayout(context)
+    private val newWidgetPreviewImage = ImageView(context)
     private val newWidgetHint = TextView(context)
     private val handleLeft = FrameLayout(context)
     private val handleRight = FrameLayout(context)
     private val handleTop = FrameLayout(context)
     private val handleBottom = FrameLayout(context)
+    private val handleBottomRight = FrameLayout(context)
     private val placementBar = LinearLayout(context)
     private val sizeBadge = TextView(context)
     private val cancelBtn = TextView(context)
@@ -139,6 +175,7 @@ internal class WidgetPlacementOverlay(
     private var startRow = 0
     private var startColSpan = 1
     private var startRowSpan = 1
+    private var hasPositionedOnce = false
     private val winLoc = IntArray(2)
 
     var isDraggingBox: Boolean = false
@@ -161,12 +198,18 @@ internal class WidgetPlacementOverlay(
             clipToPadding = false
             elevation = dp(10).toFloat()
         }
+        newWidgetPreviewImage.apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            visibility = GONE
+        }
         newWidgetHint.apply {
             gravity = Gravity.CENTER
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             visibility = GONE
         }
+        placementFrame.addView(newWidgetPreviewImage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         placementFrame.addView(newWidgetHint, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(placementFrame, LayoutParams(0, 0))
 
@@ -174,10 +217,14 @@ internal class WidgetPlacementOverlay(
         configureEdgeHandle(handleRight, ResizeEdge.RIGHT)
         configureEdgeHandle(handleTop, ResizeEdge.TOP)
         configureEdgeHandle(handleBottom, ResizeEdge.BOTTOM)
-        addView(handleLeft, LayoutParams(dp(36), dp(36)))
-        addView(handleRight, LayoutParams(dp(36), dp(36)))
-        addView(handleTop, LayoutParams(dp(36), dp(36)))
-        addView(handleBottom, LayoutParams(dp(36), dp(36)))
+        configureCornerHandle(handleBottomRight)
+
+        val hSize = dp(48)
+        addView(handleLeft, LayoutParams(hSize, hSize))
+        addView(handleRight, LayoutParams(hSize, hSize))
+        addView(handleTop, LayoutParams(hSize, hSize))
+        addView(handleBottom, LayoutParams(hSize, hSize))
+        addView(handleBottomRight, LayoutParams(hSize, hSize))
 
         placementBar.apply {
             orientation = LinearLayout.HORIZONTAL
@@ -188,20 +235,24 @@ internal class WidgetPlacementOverlay(
         sizeBadge.apply {
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
         }
         cancelBtn.apply {
             text = "Cancel"
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(14), dp(7), dp(14), dp(7))
+            minimumHeight = dp(40)
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { cancel() }
         }
         confirmBtn.apply {
             text = "Done"
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(18), dp(7), dp(18), dp(7))
+            minimumHeight = dp(40)
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(8), dp(18), dp(8))
             setOnClickListener { commit() }
         }
         placementBar.addView(sizeBadge, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
@@ -230,14 +281,29 @@ internal class WidgetPlacementOverlay(
             ResizeEdge.TOP -> "Resize top"
             ResizeEdge.BOTTOM -> "Resize bottom"
         }
+        val isHorizontalPill = edge == ResizeEdge.TOP || edge == ResizeEdge.BOTTOM
+        val pillW = if (isHorizontalPill) dp(24) else dp(7)
+        val pillH = if (isHorizontalPill) dp(7) else dp(24)
         handle.apply {
-            elevation = dp(14).toFloat()
+            elevation = dp(16).toFloat()
             isClickable = true
             isFocusable = true
             contentDescription = desc
             removeAllViews()
-            addView(View(context), LayoutParams(dp(14), dp(14), Gravity.CENTER))
+            addView(View(context), LayoutParams(pillW, pillH, Gravity.CENTER))
             setOnTouchListener { _, event -> handleEdgeResizeTouch(edge, event) }
+        }
+    }
+
+    private fun configureCornerHandle(handle: FrameLayout) {
+        handle.apply {
+            elevation = dp(18).toFloat()
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Resize width and height"
+            removeAllViews()
+            addView(View(context), LayoutParams(dp(16), dp(16), Gravity.CENTER))
+            setOnTouchListener { _, event -> handleCornerResizeTouch(event) }
         }
     }
 
@@ -266,16 +332,22 @@ internal class WidgetPlacementOverlay(
         confirmBtn.setTextColor(palette.onPrimary)
         placementFrame.background = GradientDrawable().apply {
             cornerRadius = dp(24).toFloat()
-            setColor((0x10 shl 24) or (palette.primary and 0x00FFFFFF))
+            setColor((0x18 shl 24) or (palette.primary and 0x00FFFFFF))
             setStroke(dp(3), palette.primary)
         }
         newWidgetHint.setTextColor(palette.onSurface)
+
         listOf(handleLeft, handleRight, handleTop, handleBottom).forEach { h ->
             (h.getChildAt(0) as? View)?.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
+                cornerRadius = dp(6).toFloat()
                 setColor(palette.primary)
                 setStroke(dp(2), 0xFFFFFFFF.toInt())
             }
+        }
+        (handleBottomRight.getChildAt(0) as? View)?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(palette.primary)
+            setStroke(dp(2), 0xFFFFFFFF.toInt())
         }
     }
 
@@ -296,9 +368,11 @@ internal class WidgetPlacementOverlay(
         isNew: Boolean,
         returnToEditMode: Boolean,
         startDragRawX: Float?,
-        startDragRawY: Float?
+        startDragRawY: Float?,
+        previewBitmap: Bitmap? = null
     ) {
         onPrepareBegin()
+        hasPositionedOnce = false
 
         val cols = currentColsProvider()
         val rows = currentRowsProvider()
@@ -331,8 +405,18 @@ internal class WidgetPlacementOverlay(
         } else {
             isDraggingBox = false
         }
-        newWidgetHint.visibility = if (isNew) VISIBLE else GONE
-        newWidgetHint.text = "Drag to place • ${cs}×${rs}"
+
+        if (isNew && previewBitmap != null && !previewBitmap.isRecycled) {
+            newWidgetPreviewImage.setImageBitmap(previewBitmap)
+            newWidgetPreviewImage.visibility = VISIBLE
+            newWidgetHint.visibility = GONE
+        } else {
+            newWidgetPreviewImage.setImageDrawable(null)
+            newWidgetPreviewImage.visibility = GONE
+            newWidgetHint.visibility = if (isNew) VISIBLE else GONE
+            newWidgetHint.text = "Drag to place • ${cs}×${rs}"
+        }
+
         visibility = VISIBLE
         bringToFront()
         hostView.parent?.requestDisallowInterceptTouchEvent(true)
@@ -358,11 +442,15 @@ internal class WidgetPlacementOverlay(
     }
 
     private fun clearState(returnToEdit: Boolean, forceRelayoutGrid: Boolean) {
+        onClearPartingPreview()
         placementWidget = null
         placementIsNew = false
         placementReturnToEditMode = false
         placementOtherBlocked = emptySet()
         isDraggingBox = false
+        hasPositionedOnce = false
+        newWidgetPreviewImage.setImageDrawable(null)
+        newWidgetPreviewImage.visibility = GONE
         visibility = GONE
         gridCellsContainer.removeAllViews()
         hostView.parent?.requestDisallowInterceptTouchEvent(false)
@@ -372,7 +460,7 @@ internal class WidgetPlacementOverlay(
     fun refreshLayout() {
         if (!isActive) return
         renderCells()
-        updateBoxLayout()
+        updateBoxLayout(animate = false)
     }
 
     private fun renderCells() {
@@ -408,7 +496,7 @@ internal class WidgetPlacementOverlay(
         }
     }
 
-    private fun updateBoxLayout() {
+    private fun updateBoxLayout(animate: Boolean = true) {
         val w = placementWidget ?: return
         val cols = currentColsProvider()
         if (!placementIsNew) {
@@ -447,23 +535,36 @@ internal class WidgetPlacementOverlay(
             width = boxW
             height = boxH
         }
-        placementFrame.translationX = boxLeft
-        placementFrame.translationY = boxTop
 
-        val hHalf = dp(18).toFloat()
-        handleLeft.translationX = boxLeft - hHalf
-        handleLeft.translationY = boxTop + boxH * 0.5f - hHalf
+        val shouldAnimate = animate && hasPositionedOnce
+        hasPositionedOnce = true
+        if (shouldAnimate) {
+            SpringPhysics.animate(placementFrame, DynamicAnimation.TRANSLATION_X, boxLeft, stiffness = 780f)
+            SpringPhysics.animate(placementFrame, DynamicAnimation.TRANSLATION_Y, boxTop, stiffness = 780f)
+        } else {
+            placementFrame.translationX = boxLeft
+            placementFrame.translationY = boxTop
+        }
 
-        handleRight.translationX = boxLeft + boxW - hHalf
-        handleRight.translationY = boxTop + boxH * 0.5f - hHalf
-
-        handleTop.translationX = boxLeft + boxW * 0.5f - hHalf
-        handleTop.translationY = boxTop - hHalf
-
-        handleBottom.translationX = boxLeft + boxW * 0.5f - hHalf
-        handleBottom.translationY = boxTop + boxH - hHalf
+        val hHalf = dp(24).toFloat()
+        positionHandle(handleLeft, boxLeft - hHalf, boxTop + boxH * 0.5f - hHalf, shouldAnimate)
+        positionHandle(handleRight, boxLeft + boxW - hHalf, boxTop + boxH * 0.5f - hHalf, shouldAnimate)
+        positionHandle(handleTop, boxLeft + boxW * 0.5f - hHalf, boxTop - hHalf, shouldAnimate)
+        positionHandle(handleBottom, boxLeft + boxW * 0.5f - hHalf, boxTop + boxH - hHalf, shouldAnimate)
+        positionHandle(handleBottomRight, boxLeft + boxW - hHalf, boxTop + boxH - hHalf, shouldAnimate)
 
         sizeBadge.text = "${w.colSpan} × ${w.rowSpan}"
+        onPartingPreview(w.row, w.col, w.colSpan, w.rowSpan, if (placementIsNew) null else w.id)
+    }
+
+    private fun positionHandle(handle: View, tx: Float, ty: Float, animate: Boolean) {
+        if (animate) {
+            SpringPhysics.animate(handle, DynamicAnimation.TRANSLATION_X, tx, stiffness = 780f)
+            SpringPhysics.animate(handle, DynamicAnimation.TRANSLATION_Y, ty, stiffness = 780f)
+        } else {
+            handle.translationX = tx
+            handle.translationY = ty
+        }
     }
 
     private fun handleEdgeResizeTouch(edge: ResizeEdge, event: MotionEvent): Boolean {
@@ -503,7 +604,52 @@ internal class WidgetPlacementOverlay(
                 if (resized != null) {
                     placementWidget = resized
                     OrbitUi.haptic(hostView, HapticFeedbackConstants.CLOCK_TICK)
-                    updateBoxLayout()
+                    updateBoxLayout(animate = true)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
+        }
+        return true
+    }
+
+    private fun handleCornerResizeTouch(event: MotionEvent): Boolean {
+        val w = placementWidget ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragStartRawX = event.rawX
+                dragStartRawY = event.rawY
+                startCol = w.col
+                startRow = w.row
+                startColSpan = w.colSpan
+                startRowSpan = w.rowSpan
+                hostView.parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val cols = currentColsProvider()
+                val rows = currentRowsProvider()
+                val colW = (unifiedGrid.width.takeIf { it > 0 } ?: (hostView.width - dp(32))).toFloat() / cols
+                val cellH = unifiedGrid.cellHeightPx.takeIf { it > 0 }?.toFloat() ?: dp(92).toFloat()
+                val dCols = ((event.rawX - dragStartRawX) / colW).roundToInt()
+                val dRows = ((event.rawY - dragStartRawY) / cellH).roundToInt()
+
+                val resized = WidgetResizeMath.applyCornerResize(
+                    current = w,
+                    startCol = startCol,
+                    startRow = startRow,
+                    startColSpan = startColSpan,
+                    startRowSpan = startRowSpan,
+                    dCols = dCols,
+                    dRows = dRows,
+                    cols = cols,
+                    rows = rows,
+                    otherBlockedSlots = placementOtherBlocked
+                )
+                if (resized != null) {
+                    placementWidget = resized
+                    OrbitUi.haptic(hostView, HapticFeedbackConstants.CLOCK_TICK)
+                    updateBoxLayout(animate = true)
                 }
                 return true
             }
@@ -546,7 +692,7 @@ internal class WidgetPlacementOverlay(
                 if (moved != null) {
                     placementWidget = moved
                     OrbitUi.haptic(hostView, HapticFeedbackConstants.CLOCK_TICK)
-                    updateBoxLayout()
+                    updateBoxLayout(animate = true)
                 }
                 return true
             }

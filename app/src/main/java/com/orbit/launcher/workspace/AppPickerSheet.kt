@@ -1,11 +1,13 @@
 package com.orbit.launcher.workspace
 
 import android.content.Context
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -14,20 +16,21 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.core.AppKey
-import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import kotlin.math.roundToInt
 
 /**
- * Searchable visual Material 3 Expressive BottomSheet app picker with real icons,
- * optional folder title input, and multi-selection counter CTA.
+ * Searchable visual Material 3 Expressive BottomSheet app picker.
+ * Renders a 4-column visual icon grid for multi-select pickers (with check badges and
+ * subtle page-status pills) and a clean list layout for single-select pickers.
  */
 object AppPickerSheet {
 
@@ -45,6 +48,7 @@ object AppPickerSheet {
         allowEmptyConfirm: Boolean = false,
         minSelection: Int = 1,
         singleSelect: Boolean = false,
+        useVisualGrid: Boolean = !singleSelect,
         confirmLabelProvider: ((selected: Set<AppKey>) -> String)? = null,
         onConfirm: (selectedTitle: String, picked: List<AppKey>) -> Unit
     ) {
@@ -120,7 +124,7 @@ object AppPickerSheet {
             val confirmBtn = TextView(context).apply {
                 gravity = Gravity.CENTER
                 textSize = 15f
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setPadding(dp(16), dp(13), dp(16), dp(13))
             }
 
@@ -150,7 +154,11 @@ object AppPickerSheet {
 
             var filtered: List<AppEntry> = eligibleApps
             val recycler = RecyclerView(context).apply {
-                layoutManager = LinearLayoutManager(context)
+                layoutManager = if (useVisualGrid) {
+                    GridLayoutManager(context, 4)
+                } else {
+                    LinearLayoutManager(context)
+                }
                 overScrollMode = View.OVER_SCROLL_NEVER
             }
 
@@ -158,6 +166,59 @@ object AppPickerSheet {
                 override fun getItemCount(): Int = filtered.size
 
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                    if (useVisualGrid) {
+                        val cell = LinearLayout(parent.context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = Gravity.CENTER_HORIZONTAL
+                            setPadding(dp(6), dp(10), dp(6), dp(10))
+                            layoutParams = RecyclerView.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply {
+                                setMargins(dp(4), dp(4), dp(4), dp(4))
+                            }
+                        }
+                        val iconBox = FrameLayout(parent.context)
+                        val icon = ImageView(parent.context).apply {
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                        }
+                        val checkCircle = FrameLayout(parent.context)
+                        val checkIcon = ImageView(parent.context).apply {
+                            setImageDrawable(ContextCompat.getDrawable(parent.context, R.drawable.ic_check))
+                        }
+                        checkCircle.addView(checkIcon, FrameLayout.LayoutParams(dp(13), dp(13), Gravity.CENTER))
+
+                        iconBox.addView(icon, FrameLayout.LayoutParams(dp(50), dp(50), Gravity.CENTER))
+                        iconBox.addView(
+                            checkCircle,
+                            FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.END)
+                        )
+
+                        val label = TextView(parent.context).apply {
+                            textSize = 11.5f
+                            gravity = Gravity.CENTER
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        }
+                        val statusPill = TextView(parent.context).apply {
+                            textSize = 9.5f
+                            gravity = Gravity.CENTER
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            visibility = View.GONE
+                            setPadding(dp(6), dp(1), dp(6), dp(1))
+                        }
+                        cell.addView(iconBox, LinearLayout.LayoutParams(dp(58), dp(54)))
+                        cell.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = dp(4)
+                        })
+                        cell.addView(statusPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = dp(2)
+                        })
+                        return object : RecyclerView.ViewHolder(cell) {}
+                    }
+
                     val row = LinearLayout(parent.context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -175,7 +236,7 @@ object AppPickerSheet {
                         textSize = 15f
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
-                        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     }
                     val subLabel = TextView(parent.context).apply {
                         textSize = 11.5f
@@ -199,6 +260,62 @@ object AppPickerSheet {
 
                 override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
                     val app = filtered[position]
+                    val isPicked = app.key in selected
+                    val status = statusLabels[app.key]
+
+                    if (useVisualGrid) {
+                        val cell = holder.itemView as LinearLayout
+                        val iconBox = cell.getChildAt(0) as FrameLayout
+                        val icon = iconBox.getChildAt(0) as ImageView
+                        val checkCircle = iconBox.getChildAt(1) as FrameLayout
+                        val checkIcon = checkCircle.getChildAt(0) as ImageView
+                        val label = cell.getChildAt(1) as TextView
+                        val statusPill = cell.getChildAt(2) as TextView
+
+                        cell.background = OrbitUi.rippleCard(
+                            fillColor = if (isPicked) (0x2A shl 24) or (palette.primary and 0x00FFFFFF) else 0x00000000,
+                            radiusPx = dp(18).toFloat(),
+                            palette = palette,
+                            strokeColor = if (isPicked) palette.primary else 0x00000000,
+                            strokePx = if (isPicked) dp(1) else 0
+                        )
+                        iconPipeline.bind(icon, app, dp(50))
+                        label.text = app.label
+                        label.setTextColor(palette.onSurface)
+
+                        if (!status.isNullOrBlank()) {
+                            statusPill.visibility = View.VISIBLE
+                            statusPill.text = status
+                            statusPill.setTextColor(palette.primary)
+                            statusPill.background = GradientDrawable().apply {
+                                cornerRadius = dp(8).toFloat()
+                                setColor((0x22 shl 24) or (palette.primary and 0x00FFFFFF))
+                            }
+                        } else {
+                            statusPill.visibility = View.GONE
+                        }
+
+                        checkCircle.visibility = if (isPicked) View.VISIBLE else View.GONE
+                        checkCircle.background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(palette.primary)
+                        }
+                        checkIcon.setColorFilter(palette.onPrimary)
+
+                        cell.setOnClickListener {
+                            OrbitUi.haptic(cell, HapticFeedbackConstants.CLOCK_TICK)
+                            if (singleSelect) {
+                                dialog.dismiss()
+                                onConfirm("", listOf(app.key))
+                                return@setOnClickListener
+                            }
+                            if (app.key in selected) selected.remove(app.key) else selected.add(app.key)
+                            notifyItemChanged(holder.bindingAdapterPosition)
+                            refreshConfirmButton()
+                        }
+                        return
+                    }
+
                     val row = holder.itemView as LinearLayout
                     val icon = row.getChildAt(0) as ImageView
                     val textCol = row.getChildAt(1) as LinearLayout
@@ -207,7 +324,6 @@ object AppPickerSheet {
                     val checkCircle = row.getChildAt(2) as FrameLayout
                     val checkIcon = checkCircle.getChildAt(0) as ImageView
 
-                    val isPicked = app.key in selected
                     val pos = OrbitUi.SegmentPos.forIndex(position, filtered.size)
                     row.background = OrbitUi.segmentedCard(
                         fillColor = if (isPicked) (0x24 shl 24) or (palette.primary and 0x00FFFFFF) else palette.surfaceContainerHighest,
@@ -221,7 +337,6 @@ object AppPickerSheet {
                     label.text = app.label
                     label.setTextColor(palette.onSurface)
 
-                    val status = statusLabels[app.key]
                     if (!status.isNullOrBlank()) {
                         subLabel.visibility = View.VISIBLE
                         subLabel.text = status

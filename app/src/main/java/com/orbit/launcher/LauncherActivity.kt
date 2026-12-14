@@ -33,6 +33,7 @@ import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.HomeGestureResolver
 import com.orbit.launcher.core.HomeGestureSlot
 import com.orbit.launcher.core.HomePage
+import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
@@ -49,8 +50,11 @@ import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.widgets.LauncherWidgetCoordinator
 import com.orbit.launcher.widgets.PopupWidgetOverlay
+import com.orbit.launcher.widgets.WidgetStackView
 import com.orbit.launcher.widgets.WidgetTarget
+import com.orbit.launcher.workspace.AnchoredQuickPopup
 import com.orbit.launcher.workspace.AppDrawerSheet
+import com.orbit.launcher.workspace.DockResolver
 import com.orbit.launcher.workspace.DockView
 import com.orbit.launcher.workspace.DragOrigin
 import com.orbit.launcher.workspace.DragRootFrameLayout
@@ -59,6 +63,8 @@ import com.orbit.launcher.workspace.FolderOverlay
 import com.orbit.launcher.workspace.HomeCockpitView
 import com.orbit.launcher.workspace.MindfulPauseOverlay
 import com.orbit.launcher.workspace.PageIndicatorView
+import com.orbit.launcher.workspace.PageManagerOverlay
+import com.orbit.launcher.workspace.TapToMoveOverlay
 import com.orbit.launcher.workspace.WorkspaceActionsCoordinator
 import com.orbit.launcher.workspace.WorkspaceDragController
 import kotlinx.coroutines.flow.combine
@@ -83,6 +89,9 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var folderOverlay: FolderOverlay
     private lateinit var popupWidgetOverlay: PopupWidgetOverlay
     private lateinit var mindfulPauseOverlay: MindfulPauseOverlay
+    private lateinit var anchoredQuickPopup: AnchoredQuickPopup
+    private lateinit var tapToMoveOverlay: TapToMoveOverlay
+    private lateinit var pageManagerOverlay: PageManagerOverlay
     private lateinit var blurEngine: BlurEngine
     private lateinit var wallpaperDepthEngine: WallpaperDepthEngine
     private lateinit var dragController: WorkspaceDragController
@@ -107,6 +116,8 @@ class LauncherActivity : AppCompatActivity() {
     private var lastBottomInset: Int = 0
     private var bottomChromeHeight: Int = 0
     private var iconsPrewarmed: Boolean = false
+    private var activeDragAllowsDock: Boolean = false
+    private var pendingTapToMove: PendingTapToMove? = null
 
     private val bindWidgetLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -150,10 +161,15 @@ class LauncherActivity : AppCompatActivity() {
             onAddWidgets = {
                 widgetCoordinator.beginPickWidget(WidgetTarget.STACK, pageIndex = currentHomePageIndex())
             },
+            onManagePages = { openPageManager() },
             onWallpaperAndStyle = {
                 exitAllEditModes()
                 runCatching { startActivity(Intent(Intent.ACTION_SET_WALLPAPER)) }
-            }
+            },
+            onBatchGroupFolder = { commitBatchGroupSelected() },
+            onBatchMove = { startBatchTapToMove() },
+            onBatchRemove = { commitBatchRemoveSelected() },
+            onBatchClear = { clearAllBatchSelections() }
         )
         bottomChrome = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -186,6 +202,9 @@ class LauncherActivity : AppCompatActivity() {
         folderOverlay = FolderOverlay(this)
         popupWidgetOverlay = PopupWidgetOverlay(this)
         mindfulPauseOverlay = MindfulPauseOverlay(this)
+        anchoredQuickPopup = AnchoredQuickPopup(this)
+        tapToMoveOverlay = TapToMoveOverlay(this)
+        pageManagerOverlay = PageManagerOverlay(this)
 
         rootFrame.addView(pager, FrameLayout.LayoutParams(MATCH, MATCH))
         rootFrame.addView(
@@ -197,6 +216,9 @@ class LauncherActivity : AppCompatActivity() {
         rootFrame.addView(popupWidgetOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
         rootFrame.addView(paletteOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
         rootFrame.addView(mindfulPauseOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
+        rootFrame.addView(tapToMoveOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
+        rootFrame.addView(pageManagerOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
+        rootFrame.addView(anchoredQuickPopup, FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(rootFrame)
 
         widgetCoordinator = LauncherWidgetCoordinator(
@@ -211,7 +233,19 @@ class LauncherActivity : AppCompatActivity() {
                 }
                 pager.post { afterScroll() }
             },
-            obtainHomePageView = { page, idx -> obtainHomePageView(page, idx) }
+            obtainHomePageView = { page, idx -> obtainHomePageView(page, idx) },
+            onBeginWidgetDragOut = { info, previewBmp, colSpan, rowSpan, rawX, rawY ->
+                anchoredQuickPopup.dismissImmediate()
+                dragController.beginNewWidgetDrag(
+                    providerInfo = info,
+                    previewBitmap = previewBmp,
+                    colSpan = colSpan,
+                    rowSpan = rowSpan,
+                    currentPageIndex = currentHomePageIndex(),
+                    touchWindowX = rawX,
+                    touchWindowY = rawY
+                )
+            }
         )
 
         workspaceActions = WorkspaceActionsCoordinator(
@@ -381,6 +415,7 @@ class LauncherActivity : AppCompatActivity() {
                             )
                         } else cur
                     }
+                    DragOrigin.BATCH, DragOrigin.WIDGET, DragOrigin.NEW_WIDGET -> cur
                 }
             }
         },
@@ -482,7 +517,208 @@ class LauncherActivity : AppCompatActivity() {
                 }
             }
         }
-    )
+    ).apply {
+        onDragStateChanged = { dragging, allowsDock ->
+            activeDragAllowsDock = dragging && allowsDock
+            if (dragging) {
+                anchoredQuickPopup.dismissImmediate()
+            }
+            updateBottomChromeForEditMode()
+            updateHomeGestureExclusion()
+        }
+        onDropRemove = { origin, srcPageIdx, itemId, batchIds, widgetId, folderId, appKey ->
+            when (origin) {
+                DragOrigin.HOME_PAGE -> {
+                    updateLayoutWithEditUndo { cur ->
+                        cur.withUpdatedPage(srcPageIdx) { p ->
+                            p.copy(items = p.items.filterNot { it.id == itemId })
+                        }
+                    }
+                }
+                DragOrigin.DOCK -> {
+                    updateLayoutWithEditUndo { cur ->
+                        cur.copy(dock = cur.dock.filterNot { it.id == itemId })
+                    }
+                }
+                DragOrigin.FOLDER -> {
+                    if (folderId != null && appKey != null) {
+                        updateLayoutWithEditUndo { cur ->
+                            val updatedPages = cur.effectivePages().map { p ->
+                                p.removeAppFromFolder(folderId, appKey, moveToHome = false)
+                            }
+                            val updatedDock = cur.dock.mapNotNull { item ->
+                                if (item is WorkspaceItem.Folder && item.id == folderId) {
+                                    val remaining = item.apps.filterNot { it == appKey }
+                                    when {
+                                        remaining.size >= 2 -> item.copy(apps = remaining)
+                                        remaining.size == 1 -> WorkspaceItem.App("${item.id}_app", remaining.first())
+                                        else -> null
+                                    }
+                                } else item
+                            }
+                            cur.withPages(updatedPages).copy(dock = updatedDock)
+                        }
+                    }
+                }
+                DragOrigin.BATCH -> {
+                    if (batchIds.isNotEmpty()) {
+                        updateLayoutWithEditUndo { cur ->
+                            cur.batchRemoveItems(srcPageIdx, batchIds.toSet())
+                        }
+                        clearAllBatchSelections()
+                    }
+                }
+                DragOrigin.WIDGET -> {
+                    if (widgetId != null) {
+                        val page = graph.store.layout.value.effectivePages().getOrNull(srcPageIdx)
+                        val prefs = graph.store.prefs.value
+                        val rows = page?.gridRows(
+                            srcPageIdx == graph.store.layout.value.primaryPageIndex(),
+                            prefs.gridRows
+                        ) ?: prefs.gridRows
+                        val widgetItem = page?.effectiveWidgets(prefs.gridColumns.coerceIn(3, 6), rows)
+                            ?.firstOrNull { it.id == widgetId }
+                        if (widgetItem != null) {
+                            widgetCoordinator.removeWidgetItem(srcPageIdx, widgetItem)
+                        }
+                    }
+                }
+                DragOrigin.DRAWER, DragOrigin.NEW_WIDGET -> Unit
+            }
+        }
+        onDropAppInfo = { appKey ->
+            graph.catalog.find(appKey)?.let { graph.appLauncher.openAppInfo(it) }
+        }
+        onDropUninstall = { appKey ->
+            graph.catalog.find(appKey)?.let { graph.appLauncher.uninstall(it) }
+        }
+        onCommitBatchMove = { srcPageIdx, itemIds, dstPageIdx, dstSlotIdx ->
+            val prefs = graph.store.prefs.value
+            var resolvedPage = dstPageIdx
+            updateLayoutWithEditUndo { cur ->
+                val (next, actualDest) = cur.batchMoveItemsToPage(
+                    sourcePageIndex = srcPageIdx,
+                    itemIds = itemIds,
+                    targetPageIndex = dstPageIdx,
+                    startSlot = dstSlotIdx,
+                    gridColumns = prefs.gridColumns,
+                    gridRows = prefs.gridRows,
+                    newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                )
+                resolvedPage = actualDest
+                next
+            }
+            clearAllBatchSelections()
+            if (resolvedPage != dstPageIdx) {
+                pager.post {
+                    val homeStart = if (feedPageEnabled) 1 else 0
+                    val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+                    pager.setCurrentItem(homeStart + safe, true)
+                }
+            }
+        }
+        onCommitBatchGroup = { srcPageIdx, itemIds, dstPageIdx, targetItemId ->
+            updateLayoutWithEditUndo { cur ->
+                val pages = cur.effectivePages()
+                val srcPage = pages.getOrNull(srcPageIdx) ?: return@updateLayoutWithEditUndo cur
+                val dstPage = pages.getOrNull(dstPageIdx) ?: return@updateLayoutWithEditUndo cur
+                val movedKeys = itemIds.mapNotNull { id -> srcPage.items.firstOrNull { it.id == id } }
+                    .flatMap {
+                        when (it) {
+                            is WorkspaceItem.App -> listOf(it.key)
+                            is WorkspaceItem.Folder -> it.apps
+                            is WorkspaceItem.Shortcut -> emptyList()
+                        }
+                    }.distinct()
+                if (movedKeys.isEmpty()) return@updateLayoutWithEditUndo cur
+                val dstIdx = dstPage.items.indexOfFirst { it.id == targetItemId }
+                if (dstIdx < 0) return@updateLayoutWithEditUndo cur
+                val target = dstPage.items[dstIdx]
+                val mergedFolder: WorkspaceItem.Folder = when (target) {
+                    is WorkspaceItem.App -> WorkspaceItem.Folder(
+                        id = "folder_${UUID.randomUUID()}",
+                        title = "Folder",
+                        apps = (listOf(target.key) + movedKeys).distinct(),
+                        slot = target.slot
+                    )
+                    is WorkspaceItem.Folder -> target.copy(apps = (target.apps + movedKeys).distinct())
+                    is WorkspaceItem.Shortcut -> return@updateLayoutWithEditUndo cur
+                }
+                val idSet = itemIds.toSet()
+                val updatedPages = pages.mapIndexed { idx, p ->
+                    when (idx) {
+                        srcPageIdx -> {
+                            val stripped = p.items.filterNot { it.id in idSet && it !is WorkspaceItem.Shortcut }
+                            if (srcPageIdx == dstPageIdx) {
+                                stripped.map { if (it.id == targetItemId) mergedFolder else it }
+                                    .let { p.copy(items = it) }
+                            } else {
+                                p.copy(items = stripped)
+                            }
+                        }
+                        dstPageIdx -> p.copy(items = p.items.map { if (it.id == targetItemId) mergedFolder else it })
+                        else -> p
+                    }
+                }
+                cur.withPages(updatedPages)
+            }
+            clearAllBatchSelections()
+        }
+        onCommitWidgetMove = { srcPageIdx, widgetId, dstPageIdx, dstRow, dstCol ->
+            val prefs = graph.store.prefs.value
+            var resolvedPage = dstPageIdx
+            updateLayoutWithEditUndo { cur ->
+                val (next, actualDest) = cur.moveWidgetBetweenPages(
+                    fromPageIndex = srcPageIdx,
+                    widgetItemId = widgetId,
+                    toPageIndex = dstPageIdx,
+                    targetCol = dstCol,
+                    targetRow = dstRow,
+                    gridColumns = prefs.gridColumns,
+                    gridRows = prefs.gridRows,
+                    newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                )
+                resolvedPage = actualDest
+                next
+            }
+            if (resolvedPage != dstPageIdx) {
+                pager.post {
+                    val homeStart = if (feedPageEnabled) 1 else 0
+                    val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+                    pager.setCurrentItem(homeStart + safe, true)
+                }
+            }
+        }
+        onCommitWidgetStack = { srcPageIdx, srcWidgetId, dstPageIdx, dstWidgetId ->
+            val prefs = graph.store.prefs.value
+            updateLayoutWithEditUndo { cur ->
+                cur.stackWidgets(
+                    sourcePageIndex = srcPageIdx,
+                    sourceWidgetItemId = srcWidgetId,
+                    targetPageIndex = dstPageIdx,
+                    targetWidgetItemId = dstWidgetId,
+                    gridColumns = prefs.gridColumns,
+                    gridRows = prefs.gridRows
+                )
+            }
+            Toast.makeText(
+                this@LauncherActivity,
+                "Stacked widgets • swipe up or down to flip",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        onCommitNewWidgetDrop = { info, targetPageIdx, targetRow, targetCol, colSpan, rowSpan, stackTargetId ->
+            widgetCoordinator.bindNewWidgetAtPosition(
+                info = info,
+                targetPageIndex = targetPageIdx,
+                targetRow = targetRow,
+                targetCol = targetCol,
+                colSpan = colSpan,
+                rowSpan = rowSpan,
+                stackTargetWidgetId = stackTargetId
+            )
+        }
+    }
 
     private fun setupInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, insets ->
@@ -494,6 +730,9 @@ class LauncherActivity : AppCompatActivity() {
             bottomChrome.setPadding(dp(16), 0, dp(16), bars.bottom + dp(12))
             feedPane.applySystemInsets(bars.top, bars.bottom)
             drawerSheet.applySystemInsets(bars.top, bars.bottom)
+            tapToMoveOverlay.applyInsets(bars.top, bars.bottom)
+            pageManagerOverlay.applyInsets(bars.top, bars.bottom)
+            if (::dragController.isInitialized) dragController.applyTopInset(bars.top)
             applyHomeInsetsToAll()
             insets
         }
@@ -535,6 +774,11 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onStop() {
         if (::dragController.isInitialized) dragController.cancelDrag()
+        if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.dismissImmediate()
+        if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {
+            tapToMoveOverlay.dismiss()
+            pendingTapToMove = null
+        }
         exitAllEditModes()
         feedPane.onFeedHidden()
         graph.smartspace.onInactive()
@@ -556,10 +800,11 @@ class LauncherActivity : AppCompatActivity() {
         if (Intent.ACTION_MAIN == intent.action) {
             exitAllEditModes()
             closeAllOverlays()
-            val primaryPage = currentPagerPageIds.firstOrNull()?.let { homePageViews[it] }
+            val primaryIdx = graph.store.layout.value.primaryPageIndex()
+            val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
                 ?: homePageViews.values.firstOrNull()
             primaryPage?.smartspaceView?.resetToTopPriority()
-            val homeIndex = if (feedPageEnabled) 1 else 0
+            val homeIndex = (if (feedPageEnabled) 1 else 0) + primaryIdx
             if (pager.currentItem != homeIndex) {
                 pager.setCurrentItem(homeIndex, true)
             }
@@ -628,6 +873,43 @@ class LauncherActivity : AppCompatActivity() {
         popupWidgetOverlay.onClosed = updateBlur
         mindfulPauseOverlay.onBlurProgress = onProgress
         mindfulPauseOverlay.onClosed = updateBlur
+        pageManagerOverlay.onDismissed = updateBlur
+        pageManagerOverlay.onSelectPage = { idx ->
+            val homeStart = if (feedPageEnabled) 1 else 0
+            val safe = idx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+            pager.setCurrentItem(homeStart + safe, true)
+        }
+        pageManagerOverlay.onReorderPage = { from, to ->
+            updateLayoutWithEditUndo { it.reorderHomePages(from, to) }
+        }
+        pageManagerOverlay.onSetPrimaryPage = { pageId ->
+            val idx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == pageId }
+            if (idx >= 0) {
+                updateLayoutWithEditUndo { it.setPrimaryHomePage(idx) }
+            }
+        }
+        pageManagerOverlay.onAddPage = {
+            updateLayoutWithEditUndo { it.addHomePage("page_${UUID.randomUUID()}") }
+        }
+        pageManagerOverlay.onDeletePage = { pageIdx ->
+            deleteHomePageSafely(pageIdx)
+        }
+
+        tapToMoveOverlay.onSelectSlot = { targetPageIdx, targetSlot ->
+            commitTapToMoveToSlot(targetPageIdx, targetSlot)
+        }
+        tapToMoveOverlay.onSelectDock = {
+            commitTapToMoveToDock()
+        }
+        tapToMoveOverlay.onSwitchPage = { targetIdx, createNew ->
+            switchTapToMovePage(targetIdx, createNew)
+        }
+        tapToMoveOverlay.onCancel = {
+            pendingTapToMove = null
+            updateBottomChromeForEditMode()
+            updateHomeGestureExclusion()
+        }
+
         mindfulPauseOverlay.onProceedLaunch = { entry, anchor, graceMinutes ->
             if (graceMinutes > 0) {
                 mindfulGraceUntilMs[entry.key.packageName] =
@@ -700,7 +982,14 @@ class LauncherActivity : AppCompatActivity() {
         dockView.onAppSwipeUp = swipeUpPopup
         dockView.onAppSwipeDown = { entry, v -> workspaceActions.executeSwipeDownShortcut(entry, v) }
         dockView.onAppLongPress = openAppMenu
+        dockView.onItemLongPressArmed = { item, entry, anchor ->
+            showAnchoredItemPopup(item, entry, anchor, isDock = true, pageIndex = currentHomePageIndex())
+        }
+        dockView.onItemLongPressRelease = {
+            anchoredQuickPopup.promoteToInteractive()
+        }
         dockView.onBeginDockDrag = { item, tile, rawX, rawY, ox, oy ->
+            anchoredQuickPopup.dismissImmediate()
             dragController.beginDockDrag(currentHomePageIndex(), item, tile, rawX, rawY, ox, oy)
         }
         dockView.isExternalDragActive = { ::dragController.isInitialized && dragController.isDragging }
@@ -893,18 +1182,21 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun obtainHomePageView(page: HomePage, index: Int): HomeCockpitView {
-        val isPrimary = index == 0
+        val isPrimary = index == graph.store.layout.value.primaryPageIndex()
         val existing = homePageViews[page.id]
-        if (existing != null) return existing
+        if (existing != null) {
+            existing.setPrimaryPage(isPrimary)
+            return existing
+        }
 
         val view = HomeCockpitView(this, isPrimaryPage = isPrimary)
         view.attachWidgetHost(graph.widgetHost, graph.widgetManager)
         view.applyPalette(OrbitTheme.resolve(this))
+        view.smartspaceView.onMediaToggle = { graph.smartspace.mediaSource.playPause() }
+        view.smartspaceView.onMediaNext = { graph.smartspace.mediaSource.next() }
+        view.smartspaceView.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
         if (isPrimary) {
             view.submitSmartspace(latestSmartspaceCards)
-            view.smartspaceView.onMediaToggle = { graph.smartspace.mediaSource.playPause() }
-            view.smartspaceView.onMediaNext = { graph.smartspace.mediaSource.next() }
-            view.smartspaceView.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
         }
 
         view.onOpenWidgetMenu = { widgetItem ->
@@ -917,8 +1209,9 @@ class LauncherActivity : AppCompatActivity() {
             val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
                 .takeIf { it >= 0 } ?: currentHomePageIndex()
             graph.store.updateLayout { cur ->
+                val isPrim = pIdx == cur.primaryPageIndex()
                 cur.withUpdatedPage(pIdx) { p ->
-                    val rows = p.gridRows(pIdx == 0, prefs.gridRows)
+                    val rows = p.gridRows(isPrim, prefs.gridRows)
                     p.cycleWidgetInItem(widgetItemId, nextIndex, prefs.gridColumns.coerceIn(3, 6), rows)
                 }
             }
@@ -932,10 +1225,11 @@ class LauncherActivity : AppCompatActivity() {
             val prefs = graph.store.prefs.value
             val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
                 .takeIf { it >= 0 } ?: currentHomePageIndex()
-            graph.store.updateLayout { cur ->
+            updateLayoutWithEditUndo { cur ->
+                val isPrim = pIdx == cur.primaryPageIndex()
                 cur.withUpdatedPage(pIdx) { p ->
                     val cols = prefs.gridColumns.coerceIn(3, 6)
-                    val rows = p.gridRows(pIdx == 0, prefs.gridRows)
+                    val rows = p.gridRows(isPrim, prefs.gridRows)
                     p.placeOrUpdateWidget(placedWidget, cols, rows)
                 }.rebalanceOverflow(prefs.gridColumns, prefs.gridRows) {
                     "page_${UUID.randomUUID()}"
@@ -978,7 +1272,24 @@ class LauncherActivity : AppCompatActivity() {
         view.onFolderLongPress = { folder, _ -> workspaceActions.showFolderMenu(folder) }
         view.onShortcutClick = { shortcut, source -> graph.appLauncher.launchPinnedShortcut(shortcut, source) }
         view.onShortcutLongPress = { shortcut, _ -> workspaceActions.showShortcutMenu(shortcut) }
+        view.onItemLongPressArmed = { item, entry, anchor ->
+            val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
+                .takeIf { it >= 0 } ?: currentHomePageIndex()
+            showAnchoredItemPopup(item, entry, anchor, isDock = false, pageIndex = pIdx)
+        }
+        view.onItemLongPressRelease = {
+            anchoredQuickPopup.promoteToInteractive()
+        }
+        view.onWidgetLongPressArmed = { widgetItem, wv ->
+            val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
+                .takeIf { it >= 0 } ?: currentHomePageIndex()
+            showAnchoredWidgetPopup(widgetItem, wv, pIdx)
+        }
+        view.onWidgetLongPressRelease = {
+            anchoredQuickPopup.promoteToInteractive()
+        }
         view.onBeginExternalDrag = { item, tile, rawX, rawY, offsetX, offsetY ->
+            anchoredQuickPopup.dismissImmediate()
             val srcIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
             if (srcIdx >= 0) {
                 dragController.beginDrag(srcIdx, item, tile, rawX, rawY, offsetX, offsetY)
@@ -986,11 +1297,43 @@ class LauncherActivity : AppCompatActivity() {
                 false
             }
         }
+        view.onBeginLargeFolderDrag = { folder, folderView, rawX, rawY, offsetX, offsetY ->
+            anchoredQuickPopup.dismissImmediate()
+            val srcIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
+            if (srcIdx >= 0) {
+                dragController.beginLargeFolderDrag(srcIdx, folder, folderView, rawX, rawY, offsetX, offsetY)
+            } else {
+                false
+            }
+        }
+        view.onBeginBatchDrag = { itemIds, leadTile, rawX, rawY, offsetX, offsetY ->
+            anchoredQuickPopup.dismissImmediate()
+            val srcIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
+            if (srcIdx >= 0) {
+                dragController.beginBatchDrag(srcIdx, itemIds, leadTile, rawX, rawY, offsetX, offsetY)
+            } else {
+                false
+            }
+        }
+        view.onBeginWidgetDrag = { widgetItem, wv, rawX, rawY, offsetX, offsetY ->
+            anchoredQuickPopup.dismissImmediate()
+            val srcIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
+            if (srcIdx >= 0) {
+                dragController.beginWidgetDrag(srcIdx, widgetItem, wv, rawX, rawY, offsetX, offsetY)
+            } else {
+                false
+            }
+        }
+        view.onBatchSelectionChanged = { selected ->
+            editBottomBar.setBatchSelectionCount(selected.size)
+        }
         view.isExternalDragActive = { ::dragController.isInitialized && dragController.isDragging }
         view.onMergePreviewChanged = { active ->
             if (::dragController.isInitialized) dragController.setMergeVisualPreview(active)
         }
         view.onUndoClick = { undoLastEdit() }
+        view.onRedoClick = { redoLastEdit() }
+        view.onManagePagesClick = { openPageManager() }
         view.onExitEditMode = { exitAllEditModes() }
         view.onEditModeChanged = { enabled ->
             if (enabled) {
@@ -1014,7 +1357,7 @@ class LauncherActivity : AppCompatActivity() {
 
         val reservedBottom = maxOf(bottomChromeHeight, lastBottomInset + dp(164)) + dp(22)
         view.applySystemInsets(lastTopInset, reservedBottom)
-        view.setCanUndo(editModeUndoStack.canUndo)
+        view.setUndoRedoState(editModeUndoStack.canUndo, editModeUndoStack.canRedo)
         if (hasActiveEditMode()) {
             view.setEditMode(true)
         }
@@ -1052,8 +1395,9 @@ class LauncherActivity : AppCompatActivity() {
         pagerAdapter.submitPages(nextSlots)
 
         val homeStart = if (showFeed) 1 else 0
+        val primaryIdx = graph.store.layout.value.primaryPageIndex().coerceIn(0, pages.lastIndex.coerceAtLeast(0))
         val targetPos = if (jumpToHome) {
-            homeStart
+            homeStart + primaryIdx
         } else {
             val prevHomeIdx = (prevItem - if (wasFeedEnabled) 1 else 0).coerceIn(0, pages.lastIndex)
             homeStart + prevHomeIdx
@@ -1116,9 +1460,15 @@ class LauncherActivity : AppCompatActivity() {
                         setupPager(payload.prefs.showFeedPage, pages, jumpToHome = false)
 
                         val filteredBadges = filteredBadgesFor(payload)
+                        val primaryIdx = payload.layout.primaryPageIndex()
                         renderDock(payload, filteredBadges)
                         pages.forEachIndexed { idx, page ->
-                            obtainHomePageView(page, idx).renderPage(
+                            val pageView = obtainHomePageView(page, idx)
+                            pageView.setPrimaryPage(idx == primaryIdx)
+                            if (idx == primaryIdx) {
+                                pageView.submitSmartspace(latestSmartspaceCards)
+                            }
+                            pageView.renderPage(
                                 page = page,
                                 layout = payload.layout,
                                 catalog = graph.catalog,
@@ -1128,6 +1478,7 @@ class LauncherActivity : AppCompatActivity() {
                             )
                         }
                         pageIndicatorView.setState(pages.size, currentHomePageIndex())
+                        pageManagerOverlay.refresh(payload.layout, currentHomePageIndex())
                         bottomChrome.post { applyHomeInsetsToAll() }
                         updateHomeGestureExclusion()
 
@@ -1153,7 +1504,8 @@ class LauncherActivity : AppCompatActivity() {
                 launch {
                     graph.smartspace.cards.collect { cards ->
                         latestSmartspaceCards = cards
-                        val primaryPage = currentPagerPageIds.firstOrNull()?.let { homePageViews[it] }
+                        val primaryIdx = graph.store.layout.value.primaryPageIndex()
+                        val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
                             ?: homePageViews.values.firstOrNull()
                         primaryPage?.submitSmartspace(cards)
                     }
@@ -1212,6 +1564,9 @@ class LauncherActivity : AppCompatActivity() {
         folderOverlay.applyPalette(palette)
         popupWidgetOverlay.applyPalette(palette)
         mindfulPauseOverlay.applyPalette(palette)
+        if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.applyPalette(palette)
+        if (::tapToMoveOverlay.isInitialized) tapToMoveOverlay.applyPalette(palette)
+        if (::pageManagerOverlay.isInitialized) pageManagerOverlay.applyPalette(palette)
         if (::dragController.isInitialized) {
             dragController.applyPalette(palette)
         }
@@ -1291,7 +1646,9 @@ class LauncherActivity : AppCompatActivity() {
             placingWidget = placingWidget,
             inEditMode = hasActiveEditMode(),
             dockView = dockView,
-            pageIndicatorView = pageIndicatorView
+            pageIndicatorView = pageIndicatorView,
+            activeDragAllowsDock = activeDragAllowsDock,
+            tapToMoveActive = ::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive
         )
     }
 
@@ -1299,7 +1656,9 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun hasAnyOverlayOpen(): Boolean =
         drawerSheet.isOpen || paletteOverlay.isOpen || folderOverlay.isOpen ||
-            popupWidgetOverlay.isOpen || mindfulPauseOverlay.isOpen
+            popupWidgetOverlay.isOpen || mindfulPauseOverlay.isOpen ||
+            (::pageManagerOverlay.isInitialized && pageManagerOverlay.isOpen) ||
+            (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive)
 
     private fun updateHomeGestureExclusion() {
         val w = rootFrame.width
@@ -1425,18 +1784,397 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun undoLastEdit() {
-        val prev = editModeUndoStack.pop() ?: return
+        val current = graph.store.layout.value
+        val prev = editModeUndoStack.undo(current) ?: return
         graph.store.updateLayout { prev }
+        refreshUndoButtons()
+    }
+
+    private fun redoLastEdit() {
+        val current = graph.store.layout.value
+        val next = editModeUndoStack.redo(current) ?: return
+        graph.store.updateLayout { next }
         refreshUndoButtons()
     }
 
     private fun refreshUndoButtons() {
         val canUndo = editModeUndoStack.canUndo
-        homePageViews.values.forEach { it.setCanUndo(canUndo) }
+        val canRedo = editModeUndoStack.canRedo
+        homePageViews.values.forEach { it.setUndoRedoState(canUndo, canRedo) }
+    }
+
+    private fun openPageManager() {
+        anchoredQuickPopup.dismissImmediate()
+        pageManagerOverlay.show(graph.store.layout.value, currentHomePageIndex())
+        updateHomeGestureExclusion()
+    }
+
+    private fun deleteHomePageSafely(pageIdx: Int) {
+        val pages = graph.store.layout.value.effectivePages()
+        if (pages.size <= 1 || pageIdx !in pages.indices) return
+        if (pageIdx == graph.store.layout.value.primaryPageIndex()) {
+            Toast.makeText(this, "Set another screen as Main before deleting this one", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val deletedPage = pages[pageIdx]
+        val prefs = graph.store.prefs.value
+        val widgetIdsToDelete = deletedPage.effectiveWidgets(
+            prefs.gridColumns.coerceIn(3, 6),
+            deletedPage.gridRows(false, prefs.gridRows)
+        ).flatMap { it.widgetIds }
+        widgetIdsToDelete.forEach { wid -> runCatching { graph.widgetHost.deleteAppWidgetId(wid) } }
+        updateLayoutWithEditUndo { cur ->
+            val remaining = cur.effectivePages().filterIndexed { i, _ -> i != pageIdx }
+            cur.withPages(remaining)
+        }
+    }
+
+    private fun showAnchoredItemPopup(
+        item: WorkspaceItem,
+        entry: AppEntry?,
+        anchor: View,
+        isDock: Boolean,
+        pageIndex: Int
+    ) {
+        val rect = Rect()
+        if (!anchor.getGlobalVisibleRect(rect)) return
+        when (item) {
+            is WorkspaceItem.App -> {
+                val app = entry ?: graph.catalog.find(item.key) ?: return
+                anchoredQuickPopup.showAppPopup(
+                    anchorRect = rect,
+                    entry = app,
+                    isOnHome = true,
+                    shortcutsCollapsed = graph.store.prefs.value.quickPopupShortcutsCollapsed,
+                    onToggleShortcutsCollapsed = { collapsed ->
+                        graph.store.updatePrefs { it.copy(quickPopupShortcutsCollapsed = collapsed) }
+                    },
+                    onMoveClick = {
+                        startTapToMove(
+                            PendingTapToMove.SingleItem(
+                                label = app.label,
+                                itemId = item.id,
+                                fromDock = isDock,
+                                sourcePageIndex = pageIndex,
+                                allowDock = !isDock
+                            )
+                        )
+                    },
+                    onCustomizeClick = { workspaceActions.showAppActionMenu(app) },
+                    onInfoClick = { graph.appLauncher.openAppInfo(app) },
+                    onToggleHomeClick = {
+                        updateLayoutWithEditUndo { cur ->
+                            if (isDock) {
+                                cur.copy(dock = cur.dock.filterNot { it.id == item.id })
+                            } else {
+                                cur.withUpdatedPage(pageIndex) { p ->
+                                    p.copy(items = p.items.filterNot { it.id == item.id })
+                                }
+                            }
+                        }
+                    },
+                    onUninstallClick = { graph.appLauncher.uninstall(app) },
+                    onLaunchShortcut = { sc -> graph.appLauncher.launchShortcut(sc, anchor) },
+                    onPinShortcut = { sc -> workspaceActions.pinShortcutToHome(sc) },
+                    onAddInlineWidget = { info ->
+                        widgetCoordinator.bindInlineAppWidget(info, pageIndex)
+                    }
+                )
+            }
+            is WorkspaceItem.Folder -> {
+                anchoredQuickPopup.showFolderPopup(
+                    anchorRect = rect,
+                    folder = item,
+                    onMoveClick = {
+                        startTapToMove(
+                            PendingTapToMove.SingleItem(
+                                label = item.title,
+                                itemId = item.id,
+                                fromDock = isDock,
+                                sourcePageIndex = pageIndex,
+                                allowDock = !isDock && !item.isLargeFolder
+                            )
+                        )
+                    },
+                    onToggleLargeFolder = {
+                        if (isDock) {
+                            Toast.makeText(this, "Move folder to Home to expand to 2×2", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val prefs = graph.store.prefs.value
+                            updateLayoutWithEditUndo { cur ->
+                                cur.toggleFolderLargeMode(
+                                    pageIndex = pageIndex,
+                                    folderId = item.id,
+                                    gridColumns = prefs.gridColumns,
+                                    gridRows = prefs.gridRows,
+                                    newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                                )
+                            }
+                        }
+                    },
+                    onToggleCoverMode = {
+                        updateLayoutWithEditUndo { cur -> cur.toggleFolderCoverMode(item.id) }
+                    },
+                    onAddAppsClick = { workspaceActions.showAddAppsToFolderSheet(item) },
+                    onUngroupClick = { workspaceActions.ungroupFolderById(item.id) },
+                    onRemoveClick = {
+                        updateLayoutWithEditUndo { cur ->
+                            if (isDock) {
+                                cur.copy(dock = cur.dock.filterNot { it.id == item.id })
+                            } else {
+                                cur.withUpdatedPage(pageIndex) { p ->
+                                    p.copy(items = p.items.filterNot { it.id == item.id })
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+            is WorkspaceItem.Shortcut -> {
+                val prefs = graph.store.prefs.value
+                val visibleCap = DockResolver.visiblePinnedCapacity(prefs.showRecentDockApp, prefs.gridColumns.coerceIn(4, 5))
+                anchoredQuickPopup.showShortcutPopup(
+                    anchorRect = rect,
+                    shortcut = item,
+                    isInDock = isDock,
+                    onMoveClick = {
+                        startTapToMove(
+                            PendingTapToMove.SingleItem(
+                                label = item.label,
+                                itemId = item.id,
+                                fromDock = isDock,
+                                sourcePageIndex = pageIndex,
+                                allowDock = !isDock
+                            )
+                        )
+                    },
+                    onRenameClick = { workspaceActions.showRenameShortcutSheet(item) },
+                    onToggleDockClick = {
+                        updateLayoutWithEditUndo { cur ->
+                            if (isDock) {
+                                cur.copy(dock = cur.dock.filterNot { it.id == item.id })
+                            } else {
+                                cur.pinShortcutToDock(
+                                    shortcut = item.copy(id = "dock_sc_${UUID.randomUUID()}", slot = -1),
+                                    maxDockSlots = visibleCap
+                                )
+                            }
+                        }
+                    },
+                    onRemoveClick = {
+                        updateLayoutWithEditUndo { cur ->
+                            val cleanedPages = cur.effectivePages().map { p ->
+                                p.copy(items = p.items.filterNot { it.id == item.id })
+                            }
+                            cur.withPages(cleanedPages).copy(dock = cur.dock.filterNot { it.id == item.id })
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private fun showAnchoredWidgetPopup(
+        widgetItem: HomeWidgetItem,
+        widgetView: WidgetStackView,
+        pageIndex: Int
+    ) {
+        val rect = Rect()
+        if (!widgetView.getGlobalVisibleRect(rect)) return
+        val (activeId, title, canConfigure) = widgetCoordinator.activeWidgetMeta(widgetItem)
+        anchoredQuickPopup.showWidgetPopup(
+            anchorRect = rect,
+            title = title,
+            widgetItem = widgetItem,
+            canConfigure = canConfigure,
+            onResizeClick = {
+                val page = graph.store.layout.value.effectivePages().getOrNull(pageIndex) ?: return@showWidgetPopup
+                obtainHomePageView(page, pageIndex).beginWidgetPlacement(widgetItem, isNew = false)
+            },
+            onStackAddClick = {
+                widgetCoordinator.beginPickWidget(
+                    target = WidgetTarget.STACK,
+                    pageIndex = pageIndex,
+                    stackTargetWidgetId = widgetItem.id
+                )
+            },
+            onConfigureClick = {
+                if (activeId != null) widgetCoordinator.reconfigureWidget(activeId)
+            },
+            onRemoveClick = {
+                widgetCoordinator.removeWidgetItem(pageIndex, widgetItem)
+            }
+        )
+    }
+
+    private fun clearAllBatchSelections() {
+        homePageViews.values.forEach { it.clearBatchSelection() }
+        editBottomBar.setBatchSelectionCount(0)
+    }
+
+    private fun currentSelectedBatchPair(): Pair<Int, List<String>>? {
+        val pages = graph.store.layout.value.effectivePages()
+        val curIdx = currentHomePageIndex()
+        val curPage = pages.getOrNull(curIdx)
+        val curView = curPage?.id?.let { homePageViews[it] }
+        val curSel = curView?.getSelectedBatchIds().orEmpty()
+        if (curSel.isNotEmpty()) return curIdx to curSel.toList()
+        pages.forEachIndexed { idx, p ->
+            val sel = homePageViews[p.id]?.getSelectedBatchIds().orEmpty()
+            if (sel.isNotEmpty()) return idx to sel.toList()
+        }
+        return null
+    }
+
+    private fun commitBatchGroupSelected() {
+        val (pageIdx, ids) = currentSelectedBatchPair() ?: return
+        if (ids.size < 2) return
+        updateLayoutWithEditUndo { cur ->
+            cur.batchGroupItemsIntoFolder(
+                pageIndex = pageIdx,
+                itemIds = ids,
+                newFolderId = "folder_${UUID.randomUUID()}"
+            )
+        }
+        clearAllBatchSelections()
+    }
+
+    private fun commitBatchRemoveSelected() {
+        val (pageIdx, ids) = currentSelectedBatchPair() ?: return
+        updateLayoutWithEditUndo { cur -> cur.batchRemoveItems(pageIdx, ids.toSet()) }
+        clearAllBatchSelections()
+    }
+
+    private fun startBatchTapToMove() {
+        val (pageIdx, ids) = currentSelectedBatchPair() ?: return
+        startTapToMove(
+            PendingTapToMove.BatchItems(
+                label = "${ids.size} items",
+                itemIds = ids,
+                sourcePageIndex = pageIdx
+            )
+        )
+    }
+
+    private fun startTapToMove(request: PendingTapToMove) {
+        anchoredQuickPopup.dismissImmediate()
+        pendingTapToMove = request
+        val activeIdx = currentHomePageIndex()
+        val pages = graph.store.layout.value.effectivePages()
+        val pageView = pages.getOrNull(activeIdx)?.id?.let { homePageViews[it] } ?: return
+        val (openSlots, allSlots) = pageView.getTapToMoveCellRects()
+        val allowDock = request is PendingTapToMove.SingleItem && request.allowDock
+        tapToMoveOverlay.show(
+            label = request.label,
+            currentPageIndex = activeIdx,
+            totalPages = pages.size,
+            allowDock = allowDock,
+            openSlots = openSlots,
+            allCellSlots = allSlots
+        )
+        updateBottomChromeForEditMode()
+        updateHomeGestureExclusion()
+    }
+
+    private fun switchTapToMovePage(targetIdx: Int, createNew: Boolean) {
+        if (createNew) {
+            updateLayoutWithEditUndo { it.addHomePage("page_${UUID.randomUUID()}") }
+            setupPager(
+                showFeed = graph.store.prefs.value.showFeedPage,
+                pages = graph.store.layout.value.effectivePages(),
+                jumpToHome = false
+            )
+        }
+        val pages = graph.store.layout.value.effectivePages()
+        val safeIdx = targetIdx.coerceIn(0, pages.lastIndex.coerceAtLeast(0))
+        val homeStart = if (feedPageEnabled) 1 else 0
+        pager.setCurrentItem(homeStart + safeIdx, false)
+        pager.post {
+            val view = pages.getOrNull(safeIdx)?.id?.let { homePageViews[it] } ?: return@post
+            val (openSlots, allSlots) = view.getTapToMoveCellRects()
+            tapToMoveOverlay.updateGridSlots(safeIdx, pages.size, openSlots, allSlots)
+        }
+    }
+
+    private fun commitTapToMoveToSlot(targetPageIdx: Int, targetSlot: Int) {
+        val req = pendingTapToMove ?: return
+        pendingTapToMove = null
+        val prefs = graph.store.prefs.value
+        when (req) {
+            is PendingTapToMove.SingleItem -> {
+                updateLayoutWithEditUndo { cur ->
+                    if (req.fromDock) {
+                        cur.moveDockItemToHomeSlot(
+                            dockItemId = req.itemId,
+                            toPageIndex = targetPageIdx,
+                            targetSlot = targetSlot,
+                            gridColumns = prefs.gridColumns,
+                            gridRows = prefs.gridRows,
+                            newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                        ).first
+                    } else {
+                        cur.moveItemToPageSlot(
+                            fromPageIndex = req.sourcePageIndex,
+                            itemId = req.itemId,
+                            toPageIndex = targetPageIdx,
+                            targetSlot = targetSlot,
+                            gridColumns = prefs.gridColumns,
+                            gridRows = prefs.gridRows,
+                            newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                        ).first
+                    }
+                }
+            }
+            is PendingTapToMove.BatchItems -> {
+                updateLayoutWithEditUndo { cur ->
+                    cur.batchMoveItemsToPage(
+                        sourcePageIndex = req.sourcePageIndex,
+                        itemIds = req.itemIds,
+                        targetPageIndex = targetPageIdx,
+                        startSlot = targetSlot,
+                        gridColumns = prefs.gridColumns,
+                        gridRows = prefs.gridRows,
+                        newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                    ).first
+                }
+                clearAllBatchSelections()
+            }
+        }
+        updateBottomChromeForEditMode()
+        updateHomeGestureExclusion()
+    }
+
+    private fun commitTapToMoveToDock() {
+        val req = pendingTapToMove as? PendingTapToMove.SingleItem ?: return
+        pendingTapToMove = null
+        if (!req.fromDock) {
+            val prefs = graph.store.prefs.value
+            val dockCap = prefs.gridColumns.coerceIn(4, 5)
+            val maxPinned = (dockCap - if (prefs.showRecentDockApp) 1 else 0).coerceAtLeast(3)
+            updateLayoutWithEditUndo { cur ->
+                cur.moveHomeItemToDock(req.sourcePageIndex, req.itemId, cur.dock.size, maxPinned)
+            }
+        }
+        updateBottomChromeForEditMode()
+        updateHomeGestureExclusion()
     }
 
     private fun closeAllOverlays(): Boolean {
         var closed = false
+        if (::anchoredQuickPopup.isInitialized && anchoredQuickPopup.isOpen) {
+            anchoredQuickPopup.dismissImmediate()
+            closed = true
+        }
+        if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {
+            tapToMoveOverlay.dismiss()
+            pendingTapToMove = null
+            updateBottomChromeForEditMode()
+            closed = true
+        }
+        if (::pageManagerOverlay.isInitialized && pageManagerOverlay.isOpen) {
+            pageManagerOverlay.dismiss()
+            closed = true
+        }
         if (mindfulPauseOverlay.isOpen) { mindfulPauseOverlay.close(); closed = true }
         if (paletteOverlay.isOpen) { paletteOverlay.close(); closed = true }
         if (popupWidgetOverlay.isOpen) { popupWidgetOverlay.close(); closed = true }
@@ -1464,6 +2202,24 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+    private sealed class PendingTapToMove {
+        abstract val label: String
+
+        data class SingleItem(
+            override val label: String,
+            val itemId: String,
+            val fromDock: Boolean,
+            val sourcePageIndex: Int,
+            val allowDock: Boolean
+        ) : PendingTapToMove()
+
+        data class BatchItems(
+            override val label: String,
+            val itemIds: List<String>,
+            val sourcePageIndex: Int
+        ) : PendingTapToMove()
+    }
 
     private data class RenderPayload(
         val prefs: OrbitPrefs,

@@ -156,6 +156,8 @@ class DockView @JvmOverloads constructor(
     var onFolderLongPress: ((WorkspaceItem.Folder, View) -> Unit)? = null
     var onShortcutClick: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
     var onShortcutLongPress: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
+    var onItemLongPressArmed: ((WorkspaceItem, AppEntry?, View) -> Unit)? = null
+    var onItemLongPressRelease: (() -> Unit)? = null
     var onBeginDockDrag: ((WorkspaceItem, IconTileView, Float, Float, Float, Float) -> Boolean)? = null
     var isExternalDragActive: (() -> Boolean)? = null
     var onOpenPalette: ((String) -> Unit)? = null
@@ -542,12 +544,15 @@ class DockView @JvmOverloads constructor(
                         val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
                         val hasSwipeDown = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey)
                         tile.enableLongPressDrag = true
+                        tile.useAnchoredPopupOnArm = (onItemLongPressArmed != null)
                         tile.onLongPressArmed = {
                             if (idx in dockTiles.indices) {
                                 armedDockIdx = idx
                                 parent?.requestDisallowInterceptTouchEvent(true)
+                                onItemLongPressArmed?.invoke(item, entry, tile)
                             }
                         }
+                        tile.onLongPressRelease = { onItemLongPressRelease?.invoke() }
                         tile.bindApp(
                             entry = entry,
                             iconPipeline = iconPipeline,
@@ -569,12 +574,15 @@ class DockView @JvmOverloads constructor(
                     is WorkspaceItem.Folder -> {
                         val folderBadges = item.apps.sumOf { badges[it.packageName] ?: 0 }
                         tile.enableLongPressDrag = true
+                        tile.useAnchoredPopupOnArm = (onItemLongPressArmed != null)
                         tile.onLongPressArmed = {
                             if (idx in dockTiles.indices) {
                                 armedDockIdx = idx
                                 parent?.requestDisallowInterceptTouchEvent(true)
+                                onItemLongPressArmed?.invoke(item, null, tile)
                             }
                         }
+                        tile.onLongPressRelease = { onItemLongPressRelease?.invoke() }
                         tile.bindFolder(
                             folder = item,
                             catalog = catalog,
@@ -603,12 +611,15 @@ class DockView @JvmOverloads constructor(
                     is WorkspaceItem.Shortcut -> {
                         val count = badges[item.packageName] ?: 0
                         tile.enableLongPressDrag = true
+                        tile.useAnchoredPopupOnArm = (onItemLongPressArmed != null)
                         tile.onLongPressArmed = {
                             if (idx in dockTiles.indices) {
                                 armedDockIdx = idx
                                 parent?.requestDisallowInterceptTouchEvent(true)
+                                onItemLongPressArmed?.invoke(item, resolvedApp, tile)
                             }
                         }
+                        tile.onLongPressRelease = { onItemLongPressRelease?.invoke() }
                         tile.bindShortcut(
                             shortcut = item,
                             parentEntry = resolvedApp,

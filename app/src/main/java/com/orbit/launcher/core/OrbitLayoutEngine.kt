@@ -18,11 +18,11 @@ internal object OrbitLayoutEngine {
         while (idx < pagesList.size) {
             val page = pagesList[idx]
             val cols = gridColumns.coerceIn(3, 6)
-            val rows = page.gridRows(idx == 0, gridRows)
+            val rows = page.gridRows(idx == layout.primaryPageIndex(), gridRows)
             val totalCells = cols * rows
             val blocked = page.allBlockedWidgetSlots(cols, rows)
-            val usableCap = (totalCells - blocked.size).coerceAtLeast(0)
-            if (page.items.size > usableCap) {
+            val keptMap = HomePageEngine.resolveSlots(page, totalCells, blocked, cols)
+            if (keptMap.size < page.items.size) {
                 if (idx + 1 >= pagesList.size) {
                     if (pagesList.size < OrbitLayout.MAX_HOME_PAGES) {
                         pagesList += HomePage(id = newPageIdProvider())
@@ -31,7 +31,6 @@ internal object OrbitLayoutEngine {
                         break
                     }
                 }
-                val keptMap = page.resolveSlots(totalCells, blocked)
                 val keptIds = keptMap.values.mapTo(HashSet()) { it.id }
                 val kept = keptMap.entries.sortedBy { it.key }.map { (s, it) -> it.withSlot(s) }
                 val overflow = page.items.filterNot { it.id in keptIds }.map { it.withSlot(-1) }
@@ -551,5 +550,298 @@ internal object OrbitLayoutEngine {
         }
         nextDock.add(shortcut.withSlot(-1))
         return layout.withPages(pagesList).copy(dock = nextDock)
+    }
+
+    fun reorderHomePages(layout: OrbitLayout, fromIndex: Int, toIndex: Int): OrbitLayout {
+        val pagesList = layout.effectivePages().toMutableList()
+        if (fromIndex == toIndex || fromIndex !in pagesList.indices || toIndex !in pagesList.indices) {
+            return layout
+        }
+        val moved = pagesList.removeAt(fromIndex)
+        pagesList.add(toIndex, moved)
+        return layout.withPages(pagesList)
+    }
+
+    fun setPrimaryHomePage(layout: OrbitLayout, pageIndex: Int): OrbitLayout {
+        val pagesList = layout.effectivePages()
+        val target = pagesList.getOrNull(pageIndex) ?: return layout
+        return layout.withPages(pagesList).copy(primaryPageId = target.id)
+    }
+
+    fun moveWidgetBetweenPages(
+        layout: OrbitLayout,
+        fromPageIndex: Int,
+        widgetItemId: String,
+        toPageIndex: Int,
+        targetCol: Int,
+        targetRow: Int,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): Pair<OrbitLayout, Int> {
+        val pagesList = layout.effectivePages().toMutableList()
+        if (fromPageIndex !in pagesList.indices || toPageIndex < 0) {
+            return layout to fromPageIndex.coerceIn(0, pagesList.lastIndex)
+        }
+        val cols = gridColumns.coerceIn(3, 6)
+        val primaryIdx = layout.primaryPageIndex()
+        val srcPage = pagesList[fromPageIndex]
+        val srcRows = srcPage.gridRows(fromPageIndex == primaryIdx, gridRows)
+        val srcWidgets = srcPage.effectiveWidgets(cols, srcRows)
+        val moving = srcWidgets.firstOrNull { it.id == widgetItemId }
+            ?: return layout to fromPageIndex
+
+        while (toPageIndex >= pagesList.size) {
+            if (pagesList.size >= OrbitLayout.MAX_HOME_PAGES) {
+                return layout to fromPageIndex
+            }
+            pagesList += HomePage(id = newPageIdProvider())
+        }
+
+        if (fromPageIndex == toPageIndex) {
+            val updated = srcPage.placeOrUpdateWidget(
+                moving.copy(col = targetCol, row = targetRow),
+                cols,
+                srcRows
+            )
+            pagesList[fromPageIndex] = updated
+            val rebalanced = layout.withPages(pagesList).rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
+            return rebalanced to fromPageIndex
+        }
+
+        val remainingSrcWidgets = srcWidgets.filterNot { it.id == widgetItemId }
+        pagesList[fromPageIndex] = srcPage.copy(
+            widgets = remainingSrcWidgets,
+            widgetStack = srcPage.widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+        )
+
+        val dstPage = pagesList[toPageIndex]
+        val dstRows = dstPage.gridRows(toPageIndex == primaryIdx, gridRows)
+        val cs = moving.colSpan.coerceIn(1, cols)
+        val rs = moving.rowSpan.coerceIn(1, dstRows)
+        val dstOtherBlocked = dstPage.allBlockedWidgetSlots(cols, dstRows)
+        val desired = moving.copy(
+            col = targetCol.coerceIn(0, (cols - cs).coerceAtLeast(0)),
+            row = targetRow.coerceIn(0, (dstRows - rs).coerceAtLeast(0)),
+            colSpan = cs,
+            rowSpan = rs
+        )
+        val placed = if (desired.occupiedSlots(cols, dstRows).none { it in dstOtherBlocked }) {
+            desired
+        } else {
+            val (bc, br) = dstPage.findBestWidgetPlacement(cs, rs, cols, dstRows)
+            desired.copy(col = bc, row = br)
+        }
+        pagesList[toPageIndex] = dstPage.placeOrUpdateWidget(placed, cols, dstRows)
+
+        val rebalanced = layout.withPages(pagesList).rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
+        return rebalanced to toPageIndex.coerceIn(0, rebalanced.effectivePages().lastIndex)
+    }
+
+    fun stackWidgets(
+        layout: OrbitLayout,
+        sourcePageIndex: Int,
+        sourceWidgetItemId: String,
+        targetPageIndex: Int,
+        targetWidgetItemId: String,
+        gridColumns: Int,
+        gridRows: Int
+    ): OrbitLayout {
+        if (sourcePageIndex == targetPageIndex && sourceWidgetItemId == targetWidgetItemId) return layout
+        val pagesList = layout.effectivePages().toMutableList()
+        if (sourcePageIndex !in pagesList.indices || targetPageIndex !in pagesList.indices) return layout
+        val cols = gridColumns.coerceIn(3, 6)
+        val primaryIdx = layout.primaryPageIndex()
+
+        val srcPage = pagesList[sourcePageIndex]
+        val srcRows = srcPage.gridRows(sourcePageIndex == primaryIdx, gridRows)
+        val srcWidgets = srcPage.effectiveWidgets(cols, srcRows)
+        val srcWidget = srcWidgets.firstOrNull { it.id == sourceWidgetItemId } ?: return layout
+        if (srcWidget.widgetIds.isEmpty()) return layout
+
+        val dstPage = pagesList[targetPageIndex]
+        val dstRows = dstPage.gridRows(targetPageIndex == primaryIdx, gridRows)
+        val dstWidgets = dstPage.effectiveWidgets(cols, dstRows)
+        val dstWidget = dstWidgets.firstOrNull { it.id == targetWidgetItemId } ?: return layout
+
+        val mergedIds = (dstWidget.widgetIds + srcWidget.widgetIds).distinct()
+        val mergedWidget = dstWidget.copy(
+            widgetIds = mergedIds,
+            activeIndex = mergedIds.lastIndex.coerceAtLeast(0)
+        )
+
+        if (sourcePageIndex == targetPageIndex) {
+            val nextWidgets = dstWidgets
+                .filterNot { it.id == sourceWidgetItemId }
+                .map { if (it.id == targetWidgetItemId) mergedWidget else it }
+            pagesList[targetPageIndex] = dstPage.copy(
+                widgets = nextWidgets,
+                widgetStack = dstPage.widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+            )
+        } else {
+            pagesList[sourcePageIndex] = srcPage.copy(
+                widgets = srcWidgets.filterNot { it.id == sourceWidgetItemId },
+                widgetStack = srcPage.widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+            )
+            pagesList[targetPageIndex] = dstPage.copy(
+                widgets = dstWidgets.map { if (it.id == targetWidgetItemId) mergedWidget else it },
+                widgetStack = dstPage.widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+            )
+        }
+        return layout.withPages(pagesList)
+    }
+
+    fun toggleFolderLargeMode(
+        layout: OrbitLayout,
+        pageIndex: Int,
+        folderId: String,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): OrbitLayout {
+        val pagesList = layout.effectivePages().toMutableList()
+        if (pageIndex !in pagesList.indices) return layout
+        val page = pagesList[pageIndex]
+        val folderIdx = page.items.indexOfFirst { it is WorkspaceItem.Folder && it.id == folderId }
+        if (folderIdx < 0) return layout
+        val folder = page.items[folderIdx] as WorkspaceItem.Folder
+
+        val cols = gridColumns.coerceIn(3, 6)
+        val rows = page.gridRows(pageIndex == layout.primaryPageIndex(), gridRows)
+
+        if (folder.isLargeFolder) {
+            // Shrink 2x2 back to 1x1 in place
+            val shrunk = folder.copy(spanCols = 1, spanRows = 1)
+            val nextItems = page.items.toMutableList().apply { this[folderIdx] = shrunk }
+            pagesList[pageIndex] = page.copy(items = nextItems)
+            return layout.withPages(pagesList)
+        }
+
+        // Expand 1x1 -> 2x2: find best non-widget-colliding 2x2 anchor and auto-part nearby items
+        val widgetBlocked = page.allBlockedWidgetSlots(cols, rows)
+        val otherLargeBlocked = HomePageEngine.allLargeFolderBlockedSlots(page, cols, rows, excludeFolderId = folderId)
+        val hardBlocked = widgetBlocked + otherLargeBlocked
+        val currentResolved = HomePageEngine.resolveSlots(page, cols * rows, widgetBlocked, cols)
+        val curSlot = currentResolved.entries.firstOrNull { it.value.id == folderId }?.key ?: folder.slot.coerceAtLeast(0)
+        val occupiedByOthers = currentResolved.filterValues { it.id != folderId }.keys
+
+        val anchor = SpatialReflowEngine.findBestLargeFolderAnchor(
+            preferredSlot = curSlot,
+            widgetBlockedSlots = hardBlocked,
+            occupiedItemSlots = occupiedByOthers,
+            cols = cols,
+            rows = rows,
+            spanCols = 2,
+            spanRows = 2
+        ) ?: return layout
+
+        val expanded = folder.copy(
+            slot = anchor,
+            spanCols = 2,
+            spanRows = 2,
+            isCoverFolder = false
+        )
+        val nextItems = page.items.toMutableList().apply { this[folderIdx] = expanded }
+        val updatedPage = page.copy(items = nextItems)
+        val resolved = HomePageEngine.resolveSlots(updatedPage, cols * rows, widgetBlocked, cols)
+        val keptIds = resolved.values.mapTo(HashSet()) { it.id }
+        val overflow = updatedPage.items.filterNot { it.id in keptIds }.map { it.withSlot(-1) }
+        val packed = resolved.entries.sortedBy { it.key }.map { (s, item) -> item.withSlot(s) } + overflow
+        pagesList[pageIndex] = updatedPage.copy(items = packed)
+        return layout.withPages(pagesList).rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
+    }
+
+    fun batchMoveItemsToPage(
+        layout: OrbitLayout,
+        sourcePageIndex: Int,
+        itemIds: List<String>,
+        targetPageIndex: Int,
+        startSlot: Int,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): Pair<OrbitLayout, Int> {
+        if (itemIds.isEmpty()) return layout to sourcePageIndex.coerceAtLeast(0)
+        val pagesList = layout.effectivePages().toMutableList()
+        if (sourcePageIndex !in pagesList.indices || targetPageIndex < 0) {
+            return layout to sourcePageIndex.coerceIn(0, pagesList.lastIndex)
+        }
+        val idSet = itemIds.toSet()
+        val srcPage = pagesList[sourcePageIndex]
+        val movedItems = itemIds.mapNotNull { id -> srcPage.items.firstOrNull { it.id == id } }
+        if (movedItems.isEmpty()) return layout to sourcePageIndex
+
+        while (targetPageIndex >= pagesList.size) {
+            if (pagesList.size >= OrbitLayout.MAX_HOME_PAGES) {
+                return layout to sourcePageIndex
+            }
+            pagesList += HomePage(id = newPageIdProvider())
+        }
+
+        pagesList[sourcePageIndex] = srcPage.copy(items = srcPage.items.filterNot { it.id in idSet })
+        val cols = gridColumns.coerceIn(3, 6)
+        val primaryIdx = layout.primaryPageIndex()
+        var dstPage = pagesList[targetPageIndex]
+        val dstRows = dstPage.gridRows(targetPageIndex == primaryIdx, gridRows)
+        val dstCap = cols * dstRows
+        val dstBlocked = dstPage.allBlockedWidgetSlots(cols, dstRows)
+        var cursorSlot = startSlot.coerceIn(0, (dstCap - 1).coerceAtLeast(0))
+
+        for (item in movedItems) {
+            dstPage = dstPage.insertItemAtSlot(item.withSlot(-1), cursorSlot, dstCap, dstBlocked)
+            cursorSlot = (cursorSlot + 1).coerceAtMost((dstCap - 1).coerceAtLeast(0))
+        }
+        pagesList[targetPageIndex] = dstPage
+        val rebalanced = layout.withPages(pagesList).rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
+        return rebalanced to targetPageIndex.coerceIn(0, rebalanced.effectivePages().lastIndex)
+    }
+
+    fun batchGroupItemsIntoFolder(
+        layout: OrbitLayout,
+        pageIndex: Int,
+        itemIds: List<String>,
+        newFolderId: String,
+        defaultTitle: String = "Folder"
+    ): OrbitLayout {
+        val pagesList = layout.effectivePages().toMutableList()
+        if (pageIndex !in pagesList.indices || itemIds.size < 2) return layout
+        val page = pagesList[pageIndex]
+        val idSet = itemIds.toSet()
+        val selected = itemIds.mapNotNull { id -> page.items.firstOrNull { it.id == id } }
+        val collectedApps = ArrayList<AppKey>()
+        var anchorSlot = -1
+        for (item in selected) {
+            if (anchorSlot < 0 && item.slot >= 0) anchorSlot = item.slot
+            when (item) {
+                is WorkspaceItem.App -> collectedApps += item.key
+                is WorkspaceItem.Folder -> collectedApps += item.apps
+                is WorkspaceItem.Shortcut -> Unit
+            }
+        }
+        val distinctApps = collectedApps.distinct()
+        if (distinctApps.size < 2) return layout
+        val removedIds = selected.filterNot { it is WorkspaceItem.Shortcut }.mapTo(HashSet()) { it.id }
+        val kept = page.items.filterNot { it.id in removedIds }
+        val newFolder = WorkspaceItem.Folder(
+            id = newFolderId,
+            title = defaultTitle,
+            apps = distinctApps,
+            slot = anchorSlot
+        )
+        pagesList[pageIndex] = page.copy(items = kept + newFolder)
+        return layout.withPages(pagesList)
+    }
+
+    fun batchRemoveItems(
+        layout: OrbitLayout,
+        pageIndex: Int,
+        itemIds: Set<String>
+    ): OrbitLayout {
+        if (itemIds.isEmpty()) return layout
+        val pagesList = layout.effectivePages().toMutableList()
+        if (pageIndex !in pagesList.indices) return layout
+        val page = pagesList[pageIndex]
+        pagesList[pageIndex] = page.copy(items = page.items.filterNot { it.id in itemIds })
+        return layout.withPages(pagesList)
     }
 }
