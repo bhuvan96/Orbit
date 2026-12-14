@@ -154,6 +154,8 @@ class DockView @JvmOverloads constructor(
     var onAppSwipeDown: ((AppEntry, View) -> Unit)? = null
     var onFolderClick: ((WorkspaceItem.Folder, View) -> Unit)? = null
     var onFolderLongPress: ((WorkspaceItem.Folder, View) -> Unit)? = null
+    var onShortcutClick: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
+    var onShortcutLongPress: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
     var onBeginDockDrag: ((WorkspaceItem, IconTileView, Float, Float, Float, Float) -> Boolean)? = null
     var isExternalDragActive: (() -> Boolean)? = null
     var onOpenPalette: ((String) -> Unit)? = null
@@ -429,6 +431,12 @@ class DockView @JvmOverloads constructor(
                         resolvedPairs += slot to entry
                     }
                     is WorkspaceItem.Folder -> resolvedPairs += slot to null
+                    is WorkspaceItem.Shortcut -> {
+                        val parent = catalog.snapshot.value.apps.firstOrNull {
+                            it.key.packageName == item.packageName && it.key.userSerial == item.userSerial
+                        } ?: catalog.snapshot.value.apps.firstOrNull { it.key.packageName == item.packageName }
+                        resolvedPairs += slot to parent
+                    }
                 }
                 is ResolvedDockSlot.RecentSuggestion -> resolvedPairs += slot to slot.entry
             }
@@ -468,6 +476,11 @@ class DockView @JvmOverloads constructor(
                             item.apps.forEach { append(it.storageKey).append(',') }
                             append(';')
                         }
+                        is WorkspaceItem.Shortcut -> {
+                            append("S:").append(item.id).append(':').append(item.packageName)
+                                .append('/').append(item.shortcutId).append('@').append(item.userSerial)
+                                .append(':').append(item.label).append(';')
+                        }
                     }
                     is ResolvedDockSlot.RecentSuggestion -> {
                         val key = slot.entry.key.storageKey
@@ -490,6 +503,7 @@ class DockView @JvmOverloads constructor(
                     is ResolvedDockSlot.Pinned -> when (val item = slot.item) {
                         is WorkspaceItem.App -> badges[entry!!.key.packageName] ?: 0
                         is WorkspaceItem.Folder -> item.apps.sumOf { badges[it.packageName] ?: 0 }
+                        is WorkspaceItem.Shortcut -> badges[item.packageName] ?: 0
                     }
                     is ResolvedDockSlot.RecentSuggestion -> badges[slot.entry.key.packageName] ?: 0
                 }
@@ -583,6 +597,32 @@ class DockView @JvmOverloads constructor(
                         }
                         tile.onSwipeDown = null
                         tile.onLongPress = { onFolderLongPress?.invoke(item, tile) }
+                        dockTileItems += item
+                    }
+
+                    is WorkspaceItem.Shortcut -> {
+                        val count = badges[item.packageName] ?: 0
+                        tile.enableLongPressDrag = true
+                        tile.onLongPressArmed = {
+                            if (idx in dockTiles.indices) {
+                                armedDockIdx = idx
+                                parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                        }
+                        tile.bindShortcut(
+                            shortcut = item,
+                            parentEntry = resolvedApp,
+                            iconPipeline = iconPipeline,
+                            palette = palette,
+                            prefs = prefs,
+                            badgeCount = count,
+                            showLabel = false,
+                            iconSizeDp = 59
+                        )
+                        tile.onClick = { onShortcutClick?.invoke(item, tile) }
+                        tile.onLongPress = { onShortcutLongPress?.invoke(item, tile) }
+                        tile.onSwipeUp = null
+                        tile.onSwipeDown = null
                         dockTileItems += item
                     }
                 }

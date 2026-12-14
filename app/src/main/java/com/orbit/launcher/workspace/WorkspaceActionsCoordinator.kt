@@ -3,9 +3,17 @@ package com.orbit.launcher.workspace
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import kotlin.math.roundToInt
 import com.orbit.launcher.AppGraph
 import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
@@ -174,8 +182,235 @@ internal class WorkspaceActionsCoordinator(
                         cur.copy(iconSwipeDownShortcuts = nextMap)
                     }
                 }
+            },
+            onPinShortcut = { shortcutInfo ->
+                pinShortcutToHome(shortcutInfo)
             }
         )
+    }
+
+    fun pinShortcutToHome(shortcutInfo: ShortcutInfo) {
+        val prefs = graph.store.prefs.value
+        val pageIdx = currentHomePageIndexProvider()
+        val label = (shortcutInfo.shortLabel ?: shortcutInfo.longLabel)?.toString()?.trim()
+            .orEmpty().ifEmpty { "Shortcut" }
+        val userSerial = graph.appLauncher.userSerialFor(shortcutInfo.userHandle)
+        graph.appLauncher.pinDynamicShortcut(shortcutInfo)
+        val item = WorkspaceItem.Shortcut(
+            id = "sc_${UUID.randomUUID()}",
+            packageName = shortcutInfo.`package`,
+            shortcutId = shortcutInfo.id,
+            label = label,
+            userSerial = userSerial
+        )
+        var resolvedPage = pageIdx
+        updateLayoutWithEditUndo { cur ->
+            val (next, actualDest) = cur.pinShortcutToHome(
+                shortcut = item,
+                pageIndex = pageIdx,
+                gridColumns = prefs.gridColumns,
+                gridRows = prefs.gridRows,
+                newPageIdProvider = { "page_${UUID.randomUUID()}" }
+            )
+            resolvedPage = actualDest
+            next
+        }
+        Toast.makeText(
+            context,
+            if (resolvedPage == pageIdx) "Pinned \"$label\" to Home" else "Pinned \"$label\" to Screen ${resolvedPage + 1}",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun showShortcutMenu(shortcut: WorkspaceItem.Shortcut) {
+        val prefs = graph.store.prefs.value
+        val layout = graph.store.layout.value
+        val pages = layout.effectivePages()
+        val pageIdx = currentHomePageIndexProvider()
+        val palette = OrbitTheme.resolve(context)
+        val visibleCap = DockResolver.visiblePinnedCapacity(prefs.showRecentDockApp, prefs.gridColumns.coerceIn(4, 5))
+        val isInDock = layout.dock.take(visibleCap).any { it.id == shortcut.id }
+        val parentAppLabel = graph.catalog.snapshot.value.apps.firstOrNull {
+            it.key.packageName == shortcut.packageName && it.key.userSerial == shortcut.userSerial
+        }?.label ?: shortcut.packageName
+
+        OrbitUi.createBottomSheet(
+            context = context,
+            palette = palette,
+            title = shortcut.label,
+            subtitle = "$parentAppLabel • Pinned shortcut"
+        ) { sheet, col ->
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_apps,
+                    title = "Open Shortcut",
+                    pos = OrbitUi.SegmentPos.TOP,
+                    tintPrimary = true
+                ) {
+                    sheet.dismiss()
+                    graph.appLauncher.launchPinnedShortcut(shortcut, rootAnchorProvider())
+                }
+            )
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_tune,
+                    title = "Rename Shortcut",
+                    pos = OrbitUi.SegmentPos.MIDDLE
+                ) {
+                    sheet.dismiss()
+                    showRenameShortcutSheet(shortcut)
+                }
+            )
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = if (isInDock) R.drawable.ic_delete else R.drawable.ic_add,
+                    title = if (isInDock) "Remove from Dock" else "Pin to Dock",
+                    pos = OrbitUi.SegmentPos.MIDDLE
+                ) {
+                    sheet.dismiss()
+                    updateLayoutWithEditUndo { cur ->
+                        if (isInDock) {
+                            cur.copy(dock = cur.dock.filterNot { it.id == shortcut.id })
+                        } else {
+                            cur.pinShortcutToDock(
+                                shortcut = shortcut.copy(id = "dock_sc_${UUID.randomUUID()}", slot = -1),
+                                maxDockSlots = visibleCap
+                            )
+                        }
+                    }
+                }
+            )
+            if (pages.size > 1 && !isInDock) {
+                val nextDest = (pageIdx + 1) % pages.size
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = context,
+                        palette = palette,
+                        iconRes = R.drawable.ic_chevron_right,
+                        title = "Move to Screen ${nextDest + 1}",
+                        pos = OrbitUi.SegmentPos.MIDDLE
+                    ) {
+                        sheet.dismiss()
+                        updateLayoutWithEditUndo { cur ->
+                            val removed = cur.withUpdatedPage(pageIdx) { p ->
+                                p.copy(items = p.items.filterNot { it.id == shortcut.id })
+                            }
+                            removed.pinShortcutToHome(
+                                shortcut = shortcut.copy(slot = -1),
+                                pageIndex = nextDest,
+                                gridColumns = prefs.gridColumns,
+                                gridRows = prefs.gridRows,
+                                newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                            ).first
+                        }
+                        onNavigateToHomePage(nextDest)
+                    }
+                )
+            }
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_reorder,
+                    title = "Rearrange Home",
+                    pos = OrbitUi.SegmentPos.MIDDLE
+                ) {
+                    sheet.dismiss()
+                    val pageId = pages.getOrNull(pageIdx)?.id
+                    if (pageId != null) onSetHomeEditMode(pageId, true)
+                }
+            )
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_delete,
+                    title = "Remove Shortcut",
+                    pos = OrbitUi.SegmentPos.BOTTOM,
+                    bottomMarginDp = 0
+                ) {
+                    sheet.dismiss()
+                    updateLayoutWithEditUndo { cur ->
+                        val cleanedPages = cur.effectivePages().map { p ->
+                            p.copy(items = p.items.filterNot { it.id == shortcut.id })
+                        }
+                        cur.withPages(cleanedPages).copy(
+                            dock = cur.dock.filterNot { it.id == shortcut.id }
+                        )
+                    }
+                }
+            )
+        }.show()
+    }
+
+    private fun showRenameShortcutSheet(shortcut: WorkspaceItem.Shortcut) {
+        val palette = OrbitTheme.resolve(context)
+        fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
+        OrbitUi.createBottomSheet(
+            context = context,
+            palette = palette,
+            title = "Rename Shortcut",
+            subtitle = "Customize how this shortcut appears on Home or Dock",
+            scrollable = false
+        ) { dialog, col ->
+            val edit = EditText(context).apply {
+                setText(shortcut.label)
+                setSelection(shortcut.label.length)
+                hint = "Shortcut name"
+                textSize = 15f
+                isSingleLine = true
+                setTextColor(palette.onSurface)
+                setHintTextColor(palette.onSurfaceVariant)
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(palette.surfaceContainerHighest)
+                }
+            }
+            col.addView(
+                edit,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(12)
+                }
+            )
+            val saveBtn = TextView(context).apply {
+                text = "Save Name"
+                gravity = Gravity.CENTER
+                textSize = 15f
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setTextColor(palette.onPrimaryContainer)
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                background = OrbitUi.rippleCard(palette.primaryContainer, dp(20).toFloat(), palette)
+                setOnClickListener {
+                    val renamed = edit.text?.toString()?.trim().orEmpty()
+                    if (renamed.isNotEmpty()) {
+                        updateLayoutWithEditUndo { cur ->
+                            val updatedPages = cur.effectivePages().map { p ->
+                                p.copy(items = p.items.map {
+                                    if (it is WorkspaceItem.Shortcut && it.id == shortcut.id) it.copy(label = renamed) else it
+                                })
+                            }
+                            cur.withPages(updatedPages).copy(
+                                dock = cur.dock.map {
+                                    if (it is WorkspaceItem.Shortcut && it.id == shortcut.id) it.copy(label = renamed) else it
+                                }
+                            )
+                        }
+                    }
+                    dialog.dismiss()
+                }
+            }
+            col.addView(
+                saveBtn,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+        }.show()
     }
 
     fun showFolderMenu(folder: WorkspaceItem.Folder) {
@@ -283,6 +518,7 @@ internal class WorkspaceActionsCoordinator(
                             statusLabels.putIfAbsent(k, tag)
                         }
                     }
+                    is WorkspaceItem.Shortcut -> Unit
                 }
             }
         }

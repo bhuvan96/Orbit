@@ -93,7 +93,8 @@ internal class ExternalDragPreviewController(
         isSamePage: Boolean,
         sourceItemId: String,
         pointerSpeedDpPerSec: Float = 0f,
-        isFinalDrop: Boolean = false
+        isFinalDrop: Boolean = false,
+        allowMerge: Boolean = true
     ) {
         hostView.getLocationInWindow(winLoc)
         val localX = probeWindowX - winLoc[0]
@@ -136,13 +137,19 @@ internal class ExternalDragPreviewController(
         val occRenderedIdx = slotToRenderedIndex[nearestCell]
         val occItem = if (occRenderedIdx != null) renderedItems.getOrNull(occRenderedIdx) else null
         val isOccupiedByOther = occItem != null && occItem.id != sourceItemId
-        val zone = HomeDragMath.classifyCellZone(
+        val canMergeWithOcc = allowMerge && isOccupiedByOther && occItem !is WorkspaceItem.Shortcut
+        val rawZone = HomeDragMath.classifyCellZone(
             x = localX,
             y = localY,
             slot = cellRect,
             isOccupiedByOther = isOccupiedByOther,
             currentlyMergingSameCell = (extHoveredMerge && extHoveredCell == nearestCell)
         )
+        val zone = if (rawZone == DragCellZone.MERGE_CORE && !canMergeWithOcc) {
+            DragCellZone.DISPLACE_EDGE
+        } else {
+            rawZone
+        }
 
         if (!isFinalDrop &&
             HomeDragMath.shouldDeferReflowForSpeed(pointerSpeedDpPerSec) &&
@@ -157,7 +164,7 @@ internal class ExternalDragPreviewController(
             }
             extHoveredCell = nearestCell
             showDropHighlight(cellRect)
-            extDropTarget = if (zone == DragCellZone.MERGE_CORE && isOccupiedByOther) {
+            extDropTarget = if (zone == DragCellZone.MERGE_CORE && canMergeWithOcc) {
                 ExternalDropTarget(slotIndex = nearestCell, isMerge = true, targetItemId = occItem!!.id)
             } else {
                 ExternalDropTarget(slotIndex = nearestCell, isMerge = false, targetItemId = null)
@@ -269,6 +276,7 @@ internal class ExternalDragPreviewController(
     private fun itemDisplayHint(item: WorkspaceItem): String = when (item) {
         is WorkspaceItem.Folder -> item.title
         is WorkspaceItem.App -> "app"
+        is WorkspaceItem.Shortcut -> item.label
     }
 
     private fun showDropHighlight(cellRect: DragSlotRect) {

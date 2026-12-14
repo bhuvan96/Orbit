@@ -79,11 +79,16 @@ class AppDrawerSheet @JvmOverloads constructor(
     private var dragDownRawX = 0f
     private var dragDownRawY = 0f
     private var pullingToClose = false
+    private var armedEntry: AppEntry? = null
+    private var armedTile: IconTileView? = null
+    private var armedDownX = 0f
+    private var armedDownY = 0f
 
     var onBlurProgress: ((Float) -> Unit)? = null
     var onAppClick: ((AppEntry, View) -> Unit)? = null
     var onAppLongPress: ((AppEntry, View) -> Unit)? = null
     var onAppSwipeUp: ((AppEntry, View) -> Unit)? = null
+    var onBeginDrawerDrag: ((AppEntry, IconTileView, Float, Float, Float, Float) -> Boolean)? = null
     var onOpenPalette: (() -> Unit)? = null
     var onOpenSettings: (() -> Unit)? = null
     var onTogglePrivateSpace: ((Boolean) -> Unit)? = null
@@ -359,6 +364,31 @@ class AppDrawerSheet @JvmOverloads constructor(
         )
     }
 
+    /**
+     * Rapidly dismisses the App Drawer when handing an armed tile off into a live
+     * Drawer-to-Home/Dock drag without interrupting the parent DragRootFrameLayout touch stream.
+     */
+    fun closeForDrag() {
+        armedEntry = null
+        armedTile = null
+        pullingToClose = false
+        if (visibility != VISIBLE) return
+        SpringPhysics.cancel(bgView, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(contentCol, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(contentCol, DynamicAnimation.TRANSLATION_Y)
+        onBlurProgress?.invoke(0f)
+        visibility = GONE
+        translationY = 0f
+        alpha = 1f
+        bgView.alpha = 1f
+        contentCol.translationX = 0f
+        contentCol.translationY = 0f
+        contentCol.scaleX = 1f
+        contentCol.scaleY = 1f
+        contentCol.alpha = 1f
+        onClosed?.invoke()
+    }
+
     fun onPredictiveBackStart() {
         if (!isOpen) return
         PlatformCapabilities.requestHighRefreshRate(this)
@@ -422,10 +452,37 @@ class AppDrawerSheet @JvmOverloads constructor(
                 dragDownY = ev.y
                 dragDownRawX = ev.rawX
                 dragDownRawY = ev.rawY
+                armedEntry = null
+                armedTile = null
+                armedDownX = ev.x
+                armedDownY = ev.y
                 dragDownInHeader = ev.y < contentCol.top + bodyFrame.top
                 pullingToClose = false
             }
             MotionEvent.ACTION_MOVE -> {
+                val entry = armedEntry
+                val tile = armedTile
+                if (entry != null && tile != null) {
+                    val dx = ev.x - armedDownX
+                    val dy = ev.y - armedDownY
+                    if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
+                        armedEntry = null
+                        armedTile = null
+                        tile.cancelPendingLongPress()
+                        val selfWin = IntArray(2)
+                        val tileWin = IntArray(2)
+                        getLocationInWindow(selfWin)
+                        tile.getLocationInWindow(tileWin)
+                        val downWinX = selfWin[0] + armedDownX
+                        val downWinY = selfWin[1] + armedDownY
+                        val offsetX = (downWinX - tileWin[0]).coerceIn(0f, tile.width.toFloat())
+                        val offsetY = (downWinY - tileWin[1]).coerceIn(0f, tile.height.toFloat())
+                        if (onBeginDrawerDrag?.invoke(entry, tile, ev.rawX, ev.rawY, offsetX, offsetY) == true) {
+                            return false
+                        }
+                    }
+                    return false
+                }
                 val dx = ev.rawX - dragDownRawX
                 val dy = ev.rawY - dragDownRawY
                 val canPull = dragDownInHeader || !recycler.canScrollVertically(-1)
@@ -437,6 +494,8 @@ class AppDrawerSheet @JvmOverloads constructor(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 pullingToClose = false
                 dragDownInHeader = false
+                armedEntry = null
+                armedTile = null
             }
         }
         return false
@@ -648,6 +707,14 @@ class AppDrawerSheet @JvmOverloads constructor(
                 iconSizeDp = 56,
                 onSurfaceLabel = true
             )
+            tile.enableLongPressDrag = onBeginDrawerDrag != null
+            tile.onLongPressArmed = {
+                if (isOpen && onBeginDrawerDrag != null) {
+                    armedEntry = entry
+                    armedTile = tile
+                    recycler.requestDisallowInterceptTouchEvent(true)
+                }
+            }
             tile.onClick = { onAppClick?.invoke(entry, tile) }
             tile.onLongPress = { onAppLongPress?.invoke(entry, tile) }
             tile.onSwipeUp = { onAppSwipeUp?.invoke(entry, tile) }

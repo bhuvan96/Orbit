@@ -54,6 +54,19 @@ sealed interface WorkspaceItem {
     ) : WorkspaceItem {
         override fun withSlot(newSlot: Int): WorkspaceItem = copy(slot = newSlot)
     }
+
+    @Serializable
+    @SerialName("shortcut")
+    data class Shortcut(
+        override val id: String,
+        val packageName: String,
+        val shortcutId: String,
+        val label: String,
+        val userSerial: Long = 0L,
+        override val slot: Int = -1
+    ) : WorkspaceItem {
+        override fun withSlot(newSlot: Int): WorkspaceItem = copy(slot = newSlot)
+    }
 }
 
 @Serializable
@@ -380,6 +393,52 @@ data class OrbitLayout(
     fun toggleFolderCoverMode(folderId: String): OrbitLayout =
         OrbitLayoutEngine.toggleFolderCoverMode(this, folderId)
 
+    fun insertNewAppAtHomeSlot(
+        appKey: AppKey,
+        toPageIndex: Int,
+        targetSlot: Int,
+        newItemId: String,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): Pair<OrbitLayout, Int> = OrbitLayoutEngine.insertNewAppAtHomeSlot(
+        this, appKey, toPageIndex, targetSlot, newItemId, gridColumns, gridRows, newPageIdProvider
+    )
+
+    fun groupNewAppWithHomeItem(
+        appKey: AppKey,
+        toPageIndex: Int,
+        targetItemId: String,
+        newFolderId: String,
+        defaultTitle: String = "Folder"
+    ): Pair<OrbitLayout, Int> = OrbitLayoutEngine.groupNewAppWithHomeItem(
+        this, appKey, toPageIndex, targetItemId, newFolderId, defaultTitle
+    )
+
+    fun insertNewAppToDock(
+        appKey: AppKey,
+        dockInsertIndex: Int,
+        newItemId: String,
+        maxDockSlots: Int = 4
+    ): OrbitLayout = OrbitLayoutEngine.insertNewAppToDock(
+        this, appKey, dockInsertIndex, newItemId, maxDockSlots
+    )
+
+    fun pinShortcutToHome(
+        shortcut: WorkspaceItem.Shortcut,
+        pageIndex: Int,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): Pair<OrbitLayout, Int> = OrbitLayoutEngine.pinShortcutToHome(
+        this, shortcut, pageIndex, gridColumns, gridRows, newPageIdProvider
+    )
+
+    fun pinShortcutToDock(
+        shortcut: WorkspaceItem.Shortcut,
+        maxDockSlots: Int = 4
+    ): OrbitLayout = OrbitLayoutEngine.pinShortcutToDock(this, shortcut, maxDockSlots)
+
     companion object {
         const val MAX_HOME_PAGES = 8
     }
@@ -420,6 +479,36 @@ enum class DockSearchAction(val displayName: String) {
 }
 
 @Serializable
+enum class HomeGestureSlot(val prefKey: String, val displayName: String) {
+    SWIPE_UP("swipe_up", "Swipe Up"),
+    SWIPE_DOWN("swipe_down", "Swipe Down"),
+    DOUBLE_TAP("double_tap", "Double-Tap Empty Space"),
+    TWO_FINGER_DOWN("two_finger_down", "Two-Finger Swipe Down"),
+    TWO_FINGER_UP("two_finger_up", "Two-Finger Swipe Up"),
+    PINCH_IN("pinch_in", "Pinch In")
+}
+
+@Serializable
+enum class HomeGestureAction(val displayName: String, val subtitle: String) {
+    NONE("Do Nothing", "Disable this gesture"),
+    COMMAND_PALETTE("Open Command Palette", "Instant apps, math, slash commands & search"),
+    APP_DRAWER("Open App Drawer", "Browse all apps with alphabet scrubber"),
+    NOTIFICATION_SHADE("Expand Notifications", "Pull down system notification shade"),
+    QUICK_SETTINGS("Expand Quick Settings", "Pull down system Quick Settings tiles"),
+    LOCK_SCREEN("Lock Screen", "Biometric-safe lock via Accessibility"),
+    TOGGLE_FLASHLIGHT("Toggle Flashlight", "Instant rear LED torch on/off"),
+    AUDIO_OUTPUT("Audio Output Switcher", "Switch between Phone, earbuds & speakers"),
+    VOICE_SEARCH("Voice Search", "Launch Google Voice Search"),
+    GOOGLE_LENS("Google Lens", "Visual search & live translation"),
+    EDIT_MODE("Toggle Edit Mode", "Rearrange Home icons, widgets & pages"),
+    CYCLE_FOCUS_MODE("Cycle Focus Mode", "Rotate All › Work › Personal › Evening"),
+    RECENT_APPS("Recent Apps", "Open Android Recents overview"),
+    TAKE_SCREENSHOT("Take Screenshot", "Capture screen via Accessibility"),
+    ORBIT_SETTINGS("Orbit Settings", "Open Orbit Settings Hub"),
+    OPEN_APP("Launch Specific App…", "Open any installed app directly")
+}
+
+@Serializable
 data class OrbitPrefs(
     val gridColumns: Int = 4,
     val gridRows: Int = 4,
@@ -433,6 +522,13 @@ data class OrbitPrefs(
     val hapticsEnabled: Boolean = true,
     val swipeDownAction: SwipeDownAction = SwipeDownAction.COMMAND_PALETTE,
     val doubleTapLock: Boolean = true,
+    val gestureSwipeUp: HomeGestureAction? = null,
+    val gestureSwipeDown: HomeGestureAction? = null,
+    val gestureDoubleTap: HomeGestureAction? = null,
+    val gestureTwoFingerDown: HomeGestureAction? = null,
+    val gestureTwoFingerUp: HomeGestureAction? = null,
+    val gesturePinchIn: HomeGestureAction? = null,
+    val gestureAppTargets: Map<String, String> = emptyMap(),
     val showFeedPage: Boolean = true,
     val showSecondaryPage: Boolean = false,
     val showDockSearchPill: Boolean = true,

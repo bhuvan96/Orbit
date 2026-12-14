@@ -61,7 +61,8 @@ class AppGraph(app: Application) {
         hiddenAppsProvider = { store.prefs.value.hiddenApps },
         aliasesProvider = { store.prefs.value.appAliases },
         notesProvider = { store.notes.value },
-        notificationSnapshotProvider = { OrbitNotificationListener.snapshot.value }
+        notificationSnapshotProvider = { OrbitNotificationListener.snapshot.value },
+        homePageCountProvider = { store.layout.value.effectivePages().size }
     )
 
     val widgetManager: AppWidgetManager = AppWidgetManager.getInstance(app)

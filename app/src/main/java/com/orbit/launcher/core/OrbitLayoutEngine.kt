@@ -412,4 +412,141 @@ internal object OrbitLayoutEngine {
         }
         return layout.withPages(updatedPages).copy(dock = updatedDock)
     }
+
+    fun insertNewAppAtHomeSlot(
+        layout: OrbitLayout,
+        appKey: AppKey,
+        toPageIndex: Int,
+        targetSlot: Int,
+        newItemId: String,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): Pair<OrbitLayout, Int> {
+        val pagesList = layout.effectivePages().toMutableList()
+        if (toPageIndex < 0) return layout to 0
+        while (toPageIndex >= pagesList.size) {
+            if (pagesList.size >= OrbitLayout.MAX_HOME_PAGES) return layout to pagesList.lastIndex
+            pagesList += HomePage(id = newPageIdProvider())
+        }
+        val destPage = pagesList[toPageIndex]
+        val existing = destPage.items.firstOrNull { it is WorkspaceItem.App && it.key == appKey }
+        val itemToPlace = existing ?: WorkspaceItem.App(id = newItemId, key = appKey)
+        val dCols = gridColumns.coerceIn(3, 6)
+        val dRows = destPage.gridRows(toPageIndex == 0, gridRows)
+        val dBlocked = destPage.allBlockedWidgetSlots(dCols, dRows)
+        pagesList[toPageIndex] = destPage.insertItemAtSlot(itemToPlace, targetSlot, dCols * dRows, dBlocked)
+
+        val rebalanced = layout.withPages(pagesList)
+            .rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
+        val resolvedIdx = rebalanced.effectivePages().indexOfFirst { p ->
+            p.items.any { it.id == itemToPlace.id }
+        }.takeIf { it >= 0 } ?: toPageIndex.coerceIn(0, rebalanced.effectivePages().lastIndex)
+        return rebalanced to resolvedIdx
+    }
+
+    fun groupNewAppWithHomeItem(
+        layout: OrbitLayout,
+        appKey: AppKey,
+        toPageIndex: Int,
+        targetItemId: String,
+        newFolderId: String,
+        defaultTitle: String = "Folder"
+    ): Pair<OrbitLayout, Int> {
+        val pagesList = layout.effectivePages().toMutableList()
+        if (toPageIndex !in pagesList.indices) {
+            return layout to toPageIndex.coerceIn(0, pagesList.lastIndex)
+        }
+        val dstPage = pagesList[toPageIndex]
+        val dstIdx = dstPage.items.indexOfFirst { it.id == targetItemId }
+        if (dstIdx < 0) return layout to toPageIndex
+        val target = dstPage.items[dstIdx]
+        val merged: WorkspaceItem.Folder = when (target) {
+            is WorkspaceItem.App -> {
+                if (target.key == appKey) return layout to toPageIndex
+                WorkspaceItem.Folder(
+                    id = newFolderId,
+                    title = defaultTitle,
+                    apps = listOf(target.key, appKey),
+                    slot = target.slot
+                )
+            }
+            is WorkspaceItem.Folder -> {
+                target.copy(apps = (target.apps + appKey).distinct())
+            }
+            is WorkspaceItem.Shortcut -> return layout to toPageIndex
+        }
+        val nextItems = dstPage.items.toMutableList()
+        nextItems[dstIdx] = merged
+        pagesList[toPageIndex] = dstPage.copy(items = nextItems)
+        return layout.withPages(pagesList) to toPageIndex
+    }
+
+    fun insertNewAppToDock(
+        layout: OrbitLayout,
+        appKey: AppKey,
+        dockInsertIndex: Int,
+        newItemId: String,
+        maxDockSlots: Int = 4
+    ): OrbitLayout {
+        val nextDock = layout.dock
+            .filterNot { it is WorkspaceItem.App && it.key == appKey }
+            .toMutableList()
+        val pagesList = layout.effectivePages().toMutableList()
+        if (nextDock.size >= maxDockSlots && maxDockSlots > 0) {
+            val evicted = nextDock.removeAt(nextDock.lastIndex).withSlot(-1)
+            val home0 = pagesList[0]
+            pagesList[0] = home0.copy(items = home0.items + evicted)
+        }
+        val insertAt = dockInsertIndex.coerceIn(0, nextDock.size)
+        nextDock.add(insertAt, WorkspaceItem.App(id = newItemId, key = appKey))
+        return layout.withPages(pagesList).copy(dock = nextDock)
+    }
+
+    fun pinShortcutToHome(
+        layout: OrbitLayout,
+        shortcut: WorkspaceItem.Shortcut,
+        pageIndex: Int,
+        gridColumns: Int,
+        gridRows: Int,
+        newPageIdProvider: () -> String
+    ): Pair<OrbitLayout, Int> {
+        val pagesList = layout.effectivePages().toMutableList()
+        val targetIdx = pageIndex.coerceIn(0, pagesList.lastIndex)
+        // Avoid pinning duplicate shortcut on the same page
+        val existingOnPage = pagesList[targetIdx].items.any {
+            it is WorkspaceItem.Shortcut &&
+                it.packageName == shortcut.packageName &&
+                it.shortcutId == shortcut.shortcutId &&
+                it.userSerial == shortcut.userSerial
+        }
+        if (existingOnPage) return layout to targetIdx
+        pagesList[targetIdx] = pagesList[targetIdx].copy(
+            items = pagesList[targetIdx].items + shortcut.withSlot(-1)
+        )
+        val rebalanced = layout.withPages(pagesList)
+            .rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
+        val resolvedIdx = rebalanced.effectivePages().indexOfFirst { p ->
+            p.items.any { it.id == shortcut.id }
+        }.takeIf { it >= 0 } ?: targetIdx.coerceIn(0, rebalanced.effectivePages().lastIndex)
+        return rebalanced to resolvedIdx
+    }
+
+    fun pinShortcutToDock(
+        layout: OrbitLayout,
+        shortcut: WorkspaceItem.Shortcut,
+        maxDockSlots: Int = 4
+    ): OrbitLayout {
+        val nextDock = layout.dock.filterNot {
+            it is WorkspaceItem.Shortcut &&
+                it.packageName == shortcut.packageName &&
+                it.shortcutId == shortcut.shortcutId &&
+                it.userSerial == shortcut.userSerial
+        }.toMutableList()
+        while (nextDock.size >= maxDockSlots && maxDockSlots > 0) {
+            nextDock.removeAt(nextDock.lastIndex)
+        }
+        nextDock.add(shortcut.withSlot(-1))
+        return layout.copy(dock = nextDock)
+    }
 }

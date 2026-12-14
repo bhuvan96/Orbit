@@ -44,6 +44,7 @@ object AppPickerSheet {
         statusLabels: Map<AppKey, String> = emptyMap(),
         allowEmptyConfirm: Boolean = false,
         minSelection: Int = 1,
+        singleSelect: Boolean = false,
         confirmLabelProvider: ((selected: Set<AppKey>) -> String)? = null,
         onConfirm: (selectedTitle: String, picked: List<AppKey>) -> Unit
     ) {
@@ -64,6 +65,7 @@ object AppPickerSheet {
             title = title,
             subtitle = when {
                 eligibleApps.isEmpty() -> "No apps available"
+                singleSelect -> "Tap an app to assign"
                 effectiveMin > 1 -> "Select at least $effectiveMin apps"
                 else -> "Tap apps to select"
             },
@@ -241,6 +243,11 @@ object AppPickerSheet {
                     checkIcon.setColorFilter(palette.onPrimaryContainer)
 
                     row.setOnClickListener {
+                        if (singleSelect) {
+                            dialog.dismiss()
+                            onConfirm("", listOf(app.key))
+                            return@setOnClickListener
+                        }
                         if (app.key in selected) {
                             selected.remove(app.key)
                         } else {
@@ -273,20 +280,22 @@ object AppPickerSheet {
                 }
             )
 
-            confirmBtn.setOnClickListener {
-                if (selected.size < effectiveMin) return@setOnClickListener
-                val finalTitle = folderTitleInput?.text?.toString()?.trim()?.ifEmpty { "Folder" } ?: "Folder"
-                val pickedList = selected.toList()
-                dialog.dismiss()
-                onConfirm(finalTitle, pickedList)
-            }
-            contentCol.addView(
-                confirmBtn,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
+            if (!singleSelect) {
+                confirmBtn.setOnClickListener {
+                    if (selected.size < effectiveMin) return@setOnClickListener
+                    val finalTitle = folderTitleInput?.text?.toString()?.trim()?.ifEmpty { "Folder" } ?: "Folder"
+                    val pickedList = selected.toList()
+                    dialog.dismiss()
+                    onConfirm(finalTitle, pickedList)
+                }
+                contentCol.addView(
+                    confirmBtn,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
                 )
-            )
+            }
         }
         sheet.show()
     }

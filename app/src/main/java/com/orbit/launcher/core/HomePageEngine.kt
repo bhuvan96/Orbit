@@ -94,6 +94,9 @@ internal object HomePageEngine {
                         updated += item
                     }
                 }
+                is WorkspaceItem.Shortcut -> {
+                    updated += item
+                }
             }
         }
         return if (changed) page.copy(items = updated) else page

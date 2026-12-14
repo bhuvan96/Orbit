@@ -3,8 +3,8 @@
     <string name="app_name">Orbit</string>
     <string name="settings_title">Orbit Settings</string>
     <string name="accessibility_service_label">Orbit Screen Lock</string>
-    <string name="accessibility_service_desc">Used strictly to lock the screen on double-tap without disabling biometric unlock. Reads zero screen content.</string>
-    <string name="search_hint">Search apps, Google, math, notes…</string>
+    <string name="accessibility_service_desc">Used strictly for optional Home gestures and commands (screen lock, notification shade, quick settings, recents, screenshot). Reads zero screen content.</string>
+    <string name="search_hint">Apps, /commands, math, dates, notes…</string>
     <string name="dock_search_hint">Search Orbit &amp; Google</string>
     <string name="add_widget_cta">+ Add Widget</string>
     <string name="empty_notes_hint">Use "n " or "t " in search to quick-capture notes &amp; tasks</string>

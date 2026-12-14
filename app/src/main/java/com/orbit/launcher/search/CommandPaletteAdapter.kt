@@ -30,7 +30,8 @@ internal class CommandPaletteAdapter(
     private val isGroupExpanded: (String) -> Boolean,
     private val onResultClick: (SearchResult, View) -> Unit,
     private val onToggleNotificationGroup: (String, Int) -> Unit,
-    private val onExpandedNotificationClick: (NotificationEntry, List<String>) -> Unit
+    private val onExpandedNotificationClick: (NotificationEntry, List<String>) -> Unit,
+    private val onPinShortcutResult: (SearchResult.ShortcutResult) -> Unit = {}
 ) : ListAdapter<SearchResult, CommandPaletteAdapter.PaletteVH>(SearchResultDiffCallback) {
 
     fun submit(newItems: List<SearchResult>) {
@@ -167,11 +168,13 @@ internal class CommandPaletteAdapter(
                     pill.visibility = View.VISIBLE
                 }
                 is SearchResult.SystemCommand -> {
-                    setGlyph(if (item.commandId == "flashlight") R.drawable.ic_flashlight else R.drawable.ic_tune, palette)
+                    setGlyph(commandGlyphRes(item.commandId), palette)
                     title.text = item.title
                     subtitle.text = item.subtitle
-                    pill.text = "Run"
+                    pill.text = if (item.isSlashCommand) "Enter" else "Run"
                     pill.visibility = View.VISIBLE
+                    pill.setOnClickListener(null)
+                    pill.isClickable = false
                 }
                 is SearchResult.AppResult -> {
                     icon.setPadding(0, 0, 0, 0)
@@ -183,13 +186,34 @@ internal class CommandPaletteAdapter(
                         else -> "App"
                     }
                     pill.visibility = View.GONE
+                    pill.setOnClickListener(null)
+                    pill.isClickable = false
                 }
                 is SearchResult.ShortcutResult -> {
-                    setGlyph(R.drawable.ic_apps, palette)
+                    val pipeline = iconPipelineProvider()
+                    if (pipeline != null) {
+                        icon.setPadding(0, 0, 0, 0)
+                        val um = card.context.getSystemService(android.os.UserManager::class.java)
+                        val serial = runCatching { um?.getSerialNumberForUser(item.shortcut.userHandle) ?: 0L }.getOrDefault(0L)
+                        pipeline.bindShortcut(
+                            imageView = icon,
+                            packageName = item.shortcut.`package`,
+                            shortcutId = item.shortcut.id,
+                            userSerial = serial,
+                            parentEntry = findAppByPackage(item.shortcut.`package`),
+                            sizePx = dp(34),
+                            shortcutInfo = item.shortcut,
+                            showParentBadge = true
+                        )
+                    } else {
+                        setGlyph(R.drawable.ic_apps, palette)
+                    }
                     title.text = item.label
-                    subtitle.text = item.appLabel
-                    pill.text = "Shortcut"
+                    subtitle.text = "${item.appLabel} • Shortcut"
+                    pill.text = "Pin"
                     pill.visibility = View.VISIBLE
+                    pill.isClickable = true
+                    pill.setOnClickListener { onPinShortcutResult(item) }
                 }
                 is SearchResult.NotificationResult -> {
                     bindPackageIconOrGlyph(item.packageName, R.drawable.ic_sparkle, palette)
@@ -276,13 +300,41 @@ internal class CommandPaletteAdapter(
                 }
             }
 
+            if (item !is SearchResult.ShortcutResult) {
+                pill.setOnClickListener(null)
+                pill.isClickable = false
+            }
+
             if (item is SearchResult.NotificationGroup) {
                 headerRow.setOnClickListener {
                     onToggleNotificationGroup(item.id, bindingAdapterPosition)
                 }
+                headerRow.setOnLongClickListener(null)
             } else {
                 headerRow.setOnClickListener { onResultClick(item, card) }
+                if (item is SearchResult.ShortcutResult) {
+                    headerRow.setOnLongClickListener {
+                        onPinShortcutResult(item)
+                        true
+                    }
+                } else {
+                    headerRow.setOnLongClickListener(null)
+                }
             }
+        }
+
+        private fun commandGlyphRes(commandId: String): Int = when {
+            commandId == "flashlight" -> R.drawable.ic_flashlight
+            commandId == "lock" -> R.drawable.ic_lock
+            commandId == "orbit_settings" -> R.drawable.ic_settings
+            commandId == "open_backup" -> R.drawable.ic_share
+            commandId == "open_drawer" -> R.drawable.ic_apps
+            commandId == "open_feed" -> R.drawable.ic_sparkle
+            commandId == "toggle_edit" -> R.drawable.ic_reorder
+            commandId == "audio_output" -> R.drawable.ic_speaker
+            commandId.startsWith("focus_") -> R.drawable.ic_shield
+            commandId.startsWith(SlashCommandRegistry.CMD_JUMP_PAGE_PREFIX) -> R.drawable.ic_chevron_right
+            else -> R.drawable.ic_tune
         }
 
         private fun buildExpandedNotificationRow(

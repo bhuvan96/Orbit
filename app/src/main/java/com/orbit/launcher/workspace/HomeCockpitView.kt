@@ -9,6 +9,7 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
@@ -125,6 +126,9 @@ class HomeCockpitView @JvmOverloads constructor(
     var onSwipeUp: (() -> Unit)? = null
     var onSwipeDown: (() -> Unit)? = null
     var onDoubleTap: (() -> Unit)? = null
+    var onTwoFingerSwipeDown: (() -> Unit)? = null
+    var onTwoFingerSwipeUp: (() -> Unit)? = null
+    var onPinchIn: (() -> Unit)? = null
     var onHomeEmptyLongPress: (() -> Unit)? = null
 
     var onAppClick: ((AppEntry, View) -> Unit)? = null
@@ -133,6 +137,8 @@ class HomeCockpitView @JvmOverloads constructor(
     var onAppSwipeDown: ((AppEntry, View) -> Unit)? = null
     var onFolderClick: ((WorkspaceItem.Folder, View) -> Unit)? = null
     var onFolderLongPress: ((WorkspaceItem.Folder, View) -> Unit)? = null
+    var onShortcutClick: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
+    var onShortcutLongPress: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
 
     var onOpenWidgetMenu: ((HomeWidgetItem) -> Unit)? = null
     var onCycleWidgetItem: ((String, Int) -> Unit)? = null
@@ -231,6 +237,34 @@ class HomeCockpitView @JvmOverloads constructor(
                     return true
                 }
                 return false
+            }
+        }
+    )
+
+    private var multiTouchActive = false
+    private var multiTouchFired = false
+    private var twoFingerStartX = 0f
+    private var twoFingerStartY = 0f
+    private var pinchScaleCumulative = 1f
+
+    private val scaleGestureDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                pinchScaleCumulative = 1f
+                return true
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (editMode || isInWidgetPlacementMode() || multiTouchFired) return false
+                pinchScaleCumulative *= detector.scaleFactor
+                if (pinchScaleCumulative < 0.80f) {
+                    multiTouchFired = true
+                    OrbitUi.haptic(this@HomeCockpitView, HapticFeedbackConstants.LONG_PRESS)
+                    onPinchIn?.invoke()
+                    return true
+                }
+                return true
             }
         }
     )
@@ -560,6 +594,12 @@ class HomeCockpitView @JvmOverloads constructor(
                 is WorkspaceItem.Folder -> {
                     slotEntries += Triple(slotIdx, item, null)
                 }
+                is WorkspaceItem.Shortcut -> {
+                    val parent = catalog.snapshot.value.apps.firstOrNull {
+                        it.key.packageName == item.packageName && it.key.userSerial == item.userSerial
+                    } ?: catalog.snapshot.value.apps.firstOrNull { it.key.packageName == item.packageName }
+                    slotEntries += Triple(slotIdx, item, parent)
+                }
             }
         }
 
@@ -589,6 +629,11 @@ class HomeCockpitView @JvmOverloads constructor(
                         append(item.id).append(':').append(item.title).append(':').append(item.isCoverFolder).append(':')
                         item.apps.forEach { append(it.storageKey).append(',') }
                         append(';')
+                    }
+                    is WorkspaceItem.Shortcut -> {
+                        append("S:").append(item.id).append(':').append(item.packageName)
+                            .append('/').append(item.shortcutId).append('@').append(item.userSerial)
+                            .append(':').append(item.label).append(';')
                     }
                 }
             }
@@ -717,6 +762,24 @@ class HomeCockpitView @JvmOverloads constructor(
                     tile.onSwipeDown = null
                     tile.onLongPress = { onFolderLongPress?.invoke(item, tile) }
                 }
+
+                is WorkspaceItem.Shortcut -> {
+                    val count = badges[item.packageName] ?: 0
+                    tile.bindShortcut(
+                        shortcut = item,
+                        parentEntry = resolvedApp,
+                        iconPipeline = iconPipeline,
+                        palette = palette,
+                        prefs = prefs,
+                        badgeCount = count,
+                        showLabel = prefs.showHomeLabels,
+                        iconSizeDp = 59
+                    )
+                    tile.onClick = { onShortcutClick?.invoke(item, tile) }
+                    tile.onLongPress = { onShortcutLongPress?.invoke(item, tile) }
+                    tile.onSwipeUp = null
+                    tile.onSwipeDown = null
+                }
             }
 
             tile.setEditMode(editMode, palette) {
@@ -749,15 +812,30 @@ class HomeCockpitView @JvmOverloads constructor(
     private fun expectedTileAlpha(item: WorkspaceItem, resolvedApp: AppEntry?): Float {
         if (externalHiddenItemId == item.id) return 0f
         val prefs = lastRenderedPrefs
-        if (prefs != null && item is WorkspaceItem.App && resolvedApp != null &&
-            FocusModeFilter.shouldDimApp(
-                pkg = resolvedApp.key.packageName,
-                isWorkProfile = resolvedApp.profile == ProfileKind.WORK,
-                focusMode = prefs.focusMode,
-                mindfulPackages = prefs.mindfulPackages
-            )
-        ) {
-            return 0.52f
+        if (prefs != null) {
+            when (item) {
+                is WorkspaceItem.App -> if (resolvedApp != null &&
+                    FocusModeFilter.shouldDimApp(
+                        pkg = resolvedApp.key.packageName,
+                        isWorkProfile = resolvedApp.profile == ProfileKind.WORK,
+                        focusMode = prefs.focusMode,
+                        mindfulPackages = prefs.mindfulPackages
+                    )
+                ) {
+                    return 0.52f
+                }
+                is WorkspaceItem.Shortcut -> if (
+                    FocusModeFilter.shouldDimApp(
+                        pkg = item.packageName,
+                        isWorkProfile = resolvedApp?.profile == ProfileKind.WORK,
+                        focusMode = prefs.focusMode,
+                        mindfulPackages = prefs.mindfulPackages
+                    )
+                ) {
+                    return 0.52f
+                }
+                is WorkspaceItem.Folder -> Unit
+            }
         }
         return 1f
     }
@@ -765,6 +843,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private fun badgeCountFor(item: WorkspaceItem, badges: Map<String, Int>): Int = when (item) {
         is WorkspaceItem.App -> badges[item.key.packageName] ?: 0
         is WorkspaceItem.Folder -> item.apps.sumOf { badges[it.packageName] ?: 0 }
+        is WorkspaceItem.Shortcut -> badges[item.packageName] ?: 0
     }
 
     fun cancelAllPendingTouches() {
@@ -803,10 +882,59 @@ class HomeCockpitView @JvmOverloads constructor(
         }
         val externalActive = isExternalDragActive?.invoke() == true
         if (!editMode && !externalActive) {
+            if (ev.pointerCount >= 2 || multiTouchActive) {
+                scaleGestureDetector.onTouchEvent(ev)
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        if (ev.pointerCount == 2 && !multiTouchActive) {
+                            multiTouchActive = true
+                            multiTouchFired = false
+                            twoFingerStartX = (ev.getX(0) + ev.getX(1)) * 0.5f
+                            twoFingerStartY = (ev.getY(0) + ev.getY(1)) * 0.5f
+                            pinchScaleCumulative = 1f
+                            cancelGestureDetector(ev)
+                            widgetViews.values.forEach { it.cancelAllPendingTouch() }
+                            for (i in renderedTiles.indices) {
+                                renderedTiles[i].cancelPendingLongPress()
+                            }
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                        }
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (multiTouchActive && !multiTouchFired && ev.pointerCount == 2) {
+                            val cx = (ev.getX(0) + ev.getX(1)) * 0.5f
+                            val cy = (ev.getY(0) + ev.getY(1)) * 0.5f
+                            val dx = cx - twoFingerStartX
+                            val dy = cy - twoFingerStartY
+                            val threshold = dp(44).toFloat()
+                            if (abs(dy) >= threshold && abs(dy) > abs(dx) * 1.35f) {
+                                multiTouchFired = true
+                                OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
+                                if (dy > 0f) {
+                                    onTwoFingerSwipeDown?.invoke()
+                                } else {
+                                    onTwoFingerSwipeUp?.invoke()
+                                }
+                            }
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        multiTouchActive = false
+                        multiTouchFired = false
+                        pinchScaleCumulative = 1f
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+                if (multiTouchActive) {
+                    return true
+                }
+            }
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touchMode = TouchMode.IDLE
                     swipeDownTriggered = false
+                    multiTouchActive = false
+                    multiTouchFired = false
                     interceptDownX = ev.x
                     interceptDownY = ev.y
                     interceptDownInWidget = isPointInAnyClaimingWidget(ev.x, ev.y)
@@ -865,6 +993,8 @@ class HomeCockpitView @JvmOverloads constructor(
         ) {
             touchMode = TouchMode.IDLE
             swipeDownTriggered = false
+            multiTouchActive = false
+            multiTouchFired = false
             interceptDownInWidget = false
             interceptDownOnSwipeDownTile = false
             parent?.requestDisallowInterceptTouchEvent(false)
@@ -1100,7 +1230,13 @@ class HomeCockpitView @JvmOverloads constructor(
         for (i in renderedItems.indices) {
             val item = renderedItems[i]
             if (item.id == itemId) {
-                val appEntry = (item as? WorkspaceItem.App)?.let { lastRenderedCatalog?.find(it.key) }
+                val appEntry = when (item) {
+                    is WorkspaceItem.App -> lastRenderedCatalog?.find(item.key)
+                    is WorkspaceItem.Shortcut -> lastRenderedCatalog?.snapshot?.value?.apps?.firstOrNull {
+                        it.key.packageName == item.packageName && it.key.userSerial == item.userSerial
+                    }
+                    is WorkspaceItem.Folder -> null
+                }
                 renderedTiles.getOrNull(i)?.alpha = expectedTileAlpha(item, appEntry)
             }
         }
@@ -1122,7 +1258,8 @@ class HomeCockpitView @JvmOverloads constructor(
         isSamePage: Boolean,
         sourceItemId: String,
         pointerSpeedDpPerSec: Float = 0f,
-        isFinalDrop: Boolean = false
+        isFinalDrop: Boolean = false,
+        allowMerge: Boolean = true
     ) {
         externalDragController.updateDrag(
             probeWindowX = probeWindowX,
@@ -1130,7 +1267,8 @@ class HomeCockpitView @JvmOverloads constructor(
             isSamePage = isSamePage,
             sourceItemId = sourceItemId,
             pointerSpeedDpPerSec = pointerSpeedDpPerSec,
-            isFinalDrop = isFinalDrop
+            isFinalDrop = isFinalDrop,
+            allowMerge = allowMerge
         )
     }
 

@@ -27,6 +27,11 @@ internal class CommandPaletteExecutor(
     private val onToggleNotificationGroup: (groupId: String) -> Unit,
     private val onOpenAudioOutputProvider: () -> (() -> Unit)?,
     private val onSelectFocusModeProvider: () -> ((FocusMode) -> Unit)?,
+    private val onCycleFocusModeProvider: () -> (() -> Unit)? = { null },
+    private val onToggleEditModeProvider: () -> (() -> Unit)? = { null },
+    private val onJumpToPageProvider: () -> ((Int) -> Unit)? = { null },
+    private val onOpenFeedProvider: () -> (() -> Unit)? = { null },
+    private val onOpenDrawerProvider: () -> (() -> Unit)? = { null },
     private val onLaunchAppProvider: () -> ((AppEntry, View) -> Unit)?
 ) {
 
@@ -69,12 +74,18 @@ internal class CommandPaletteExecutor(
                 onClose()
             }
             is SearchResult.SystemCommand -> {
-                when (item.commandId) {
-                    "audio_output" -> onOpenAudioOutputProvider()?.invoke() ?: SystemCommands.execute(context, item.commandId)
-                    "focus_all" -> onSelectFocusModeProvider()?.invoke(FocusMode.ALL)
-                    "focus_work" -> onSelectFocusModeProvider()?.invoke(FocusMode.WORK)
-                    "focus_personal" -> onSelectFocusModeProvider()?.invoke(FocusMode.PERSONAL)
-                    "focus_evening" -> onSelectFocusModeProvider()?.invoke(FocusMode.EVENING)
+                val jumpIdx = SlashCommandRegistry.parseJumpPageIndex(item.commandId)
+                when {
+                    jumpIdx != null -> onJumpToPageProvider()?.invoke(jumpIdx)
+                    item.commandId == SlashCommandRegistry.CMD_FOCUS_CYCLE -> onCycleFocusModeProvider()?.invoke()
+                    item.commandId == SlashCommandRegistry.CMD_TOGGLE_EDIT -> onToggleEditModeProvider()?.invoke()
+                    item.commandId == SlashCommandRegistry.CMD_OPEN_FEED -> onOpenFeedProvider()?.invoke()
+                    item.commandId == SlashCommandRegistry.CMD_OPEN_DRAWER -> onOpenDrawerProvider()?.invoke()
+                    item.commandId == "audio_output" -> onOpenAudioOutputProvider()?.invoke() ?: SystemCommands.execute(context, item.commandId)
+                    item.commandId == "focus_all" -> onSelectFocusModeProvider()?.invoke(FocusMode.ALL)
+                    item.commandId == "focus_work" -> onSelectFocusModeProvider()?.invoke(FocusMode.WORK)
+                    item.commandId == "focus_personal" -> onSelectFocusModeProvider()?.invoke(FocusMode.PERSONAL)
+                    item.commandId == "focus_evening" -> onSelectFocusModeProvider()?.invoke(FocusMode.EVENING)
                     else -> SystemCommands.execute(context, item.commandId)
                 }
                 onClose()

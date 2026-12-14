@@ -37,6 +37,18 @@ class OrbitAccessibilityService : AccessibilityService() {
             return instance?.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) == true
         }
 
+        fun expandQuickSettings(): Boolean {
+            return instance?.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) == true
+        }
+
+        fun openRecents(): Boolean {
+            return instance?.performGlobalAction(GLOBAL_ACTION_RECENTS) == true
+        }
+
+        fun takeScreenshot(): Boolean {
+            return instance?.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) == true
+        }
+
         fun isEnabled(context: Context): Boolean {
             val enabled = Settings.Secure.getString(
                 context.contentResolver,

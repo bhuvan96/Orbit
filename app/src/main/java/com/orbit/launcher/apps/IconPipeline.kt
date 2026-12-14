@@ -3,15 +3,18 @@ package com.orbit.launcher.apps
 import android.content.Context
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
+import android.content.pm.ShortcutInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
@@ -19,6 +22,7 @@ import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.UserManager
 import android.util.LruCache
 import android.widget.ImageView
 import com.orbit.launcher.R
@@ -98,6 +102,7 @@ class IconPipeline(
     }
 
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
+    private val userManager = context.getSystemService(UserManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val seqGen = AtomicLong(0L)
 
@@ -200,6 +205,60 @@ class IconPipeline(
             val bitmap = cache.get(key) ?: renderIcon(entry, sizePx, style)?.also {
                 cache.put(key, it)
             }
+            if (bitmap != null && !bitmap.isRecycled) {
+                mainHandler.post {
+                    if (imageView.getTag(R.id.orbit_icon_tag) == key) {
+                        imageView.setImageBitmap(bitmap)
+                    }
+                }
+            }
+        }
+    }
+
+    fun bindShortcut(
+        imageView: ImageView,
+        packageName: String,
+        shortcutId: String,
+        userSerial: Long,
+        parentEntry: AppEntry?,
+        sizePx: Int,
+        shortcutInfo: ShortcutInfo? = null,
+        showParentBadge: Boolean = true
+    ) {
+        val style = activeStyle
+        val storageKey = "sc::$packageName/$shortcutId@$userSerial:${if (showParentBadge) 1 else 0}"
+        val key = buildCacheKey(
+            storageKey = storageKey,
+            packageName = packageName,
+            sizePx = sizePx,
+            paused = parentEntry?.isPaused == true,
+            style = style
+        )
+        val prevKey = imageView.getTag(R.id.orbit_icon_tag) as? IconCacheKey
+        imageView.setTag(R.id.orbit_icon_tag, key)
+
+        val cached = cache.get(key)
+        if (cached != null && !cached.isRecycled) {
+            imageView.setImageBitmap(cached)
+            return
+        }
+
+        if (prevKey?.storageKey != key.storageKey || imageView.drawable == null) {
+            imageView.setImageBitmap(placeholderBitmapFor(style.shape))
+        }
+
+        enqueue(PRIORITY_UI) {
+            val bitmap = cache.get(key) ?: renderShortcutIcon(
+                packageName = packageName,
+                shortcutId = shortcutId,
+                userSerial = userSerial,
+                parentEntry = parentEntry,
+                shortcutInfo = shortcutInfo,
+                sizePx = sizePx,
+                style = style,
+                showParentBadge = showParentBadge
+            )?.also { cache.put(key, it) }
+
             if (bitmap != null && !bitmap.isRecycled) {
                 mainHandler.post {
                     if (imageView.getTag(R.id.orbit_icon_tag) == key) {
@@ -438,6 +497,86 @@ class IconPipeline(
         glyphBmp.recycle()
 
         return out
+    }
+
+    private fun renderShortcutIcon(
+        packageName: String,
+        shortcutId: String,
+        userSerial: Long,
+        parentEntry: AppEntry?,
+        shortcutInfo: ShortcutInfo?,
+        sizePx: Int,
+        style: IconRenderStyle,
+        showParentBadge: Boolean
+    ): Bitmap? {
+        val safeSize = sizePx.coerceIn(48, 256)
+        val la = launcherApps
+        val resolvedInfo = shortcutInfo ?: runCatching {
+            if (la == null || !la.hasShortcutHostPermission()) return@runCatching null
+            val user = if (userSerial > 0L) {
+                userManager?.getUserForSerialNumber(userSerial) ?: Process.myUserHandle()
+            } else {
+                Process.myUserHandle()
+            }
+            val sq = LauncherApps.ShortcutQuery()
+                .setPackage(packageName)
+                .setShortcutIds(listOf(shortcutId))
+                .setQueryFlags(
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST
+                )
+            la.getShortcuts(sq, user)?.firstOrNull()
+        }.getOrNull()
+
+        val rawDrawable = resolvedInfo?.let { info ->
+            runCatching {
+                la?.getShortcutIconDrawable(info, context.resources.displayMetrics.densityDpi)
+            }.getOrNull()
+        } ?: parentEntry?.let { resolveRawDrawable(it) }
+            ?: runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
+            ?: return null
+
+        val themed = if (style.themedIcons) renderThemedOrNull(rawDrawable, safeSize, style) else null
+        val base = themed ?: renderFullColorShaped(rawDrawable, safeSize, style.shape)
+
+        if (!showParentBadge || parentEntry == null) {
+            return applyPausedIfNeeded(base, parentEntry?.isPaused == true)
+        }
+
+        // Composite a crisp circular parent-app corner badge in bottom-right
+        val badgeSize = (safeSize * 0.38f).roundToInt().coerceAtLeast(18)
+        val parentKey = keyFor(parentEntry, badgeSize, style)
+        val parentBmp = cache.get(parentKey) ?: renderIcon(parentEntry, badgeSize, style)?.also {
+            cache.put(parentKey, it)
+        }
+        if (parentBmp == null || parentBmp.isRecycled) {
+            return applyPausedIfNeeded(base, parentEntry.isPaused)
+        }
+
+        val out = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(base, 0f, 0f, bmpPaint)
+        base.recycle()
+
+        val ringPad = (safeSize * 0.03f).coerceAtLeast(2f)
+        val cx = safeSize - badgeSize * 0.5f - ringPad * 0.5f
+        val cy = safeSize - badgeSize * 0.5f - ringPad * 0.5f
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (style.themedIcons) style.plateColor else Color.WHITE
+            alpha = 235
+        }
+        canvas.drawCircle(cx, cy, badgeSize * 0.5f + ringPad, ringPaint)
+
+        val dst = RectF(
+            cx - badgeSize * 0.5f,
+            cy - badgeSize * 0.5f,
+            cx + badgeSize * 0.5f,
+            cy + badgeSize * 0.5f
+        )
+        canvas.drawBitmap(parentBmp, null, dst, bmpPaint)
+        return applyPausedIfNeeded(out, parentEntry.isPaused)
     }
 
     private fun resolveRawDrawable(entry: AppEntry): Drawable? {

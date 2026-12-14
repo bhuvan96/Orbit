@@ -81,6 +81,12 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     var onClosed: (() -> Unit)? = null
     var onOpenAudioOutput: (() -> Unit)? = null
     var onSelectFocusMode: ((FocusMode) -> Unit)? = null
+    var onCycleFocusMode: (() -> Unit)? = null
+    var onToggleEditMode: (() -> Unit)? = null
+    var onJumpToPage: ((Int) -> Unit)? = null
+    var onOpenFeed: (() -> Unit)? = null
+    var onOpenDrawer: (() -> Unit)? = null
+    var onPinShortcut: ((android.content.pm.ShortcutInfo) -> Unit)? = null
     var onSaveClipToNote: ((String) -> Unit)? = null
     var onLaunchApp: ((AppEntry, View) -> Unit)? = null
 
@@ -97,6 +103,11 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         },
         onOpenAudioOutputProvider = { onOpenAudioOutput },
         onSelectFocusModeProvider = { onSelectFocusMode },
+        onCycleFocusModeProvider = { onCycleFocusMode },
+        onToggleEditModeProvider = { onToggleEditMode },
+        onJumpToPageProvider = { onJumpToPage },
+        onOpenFeedProvider = { onOpenFeed },
+        onOpenDrawerProvider = { onOpenDrawer },
         onLaunchAppProvider = { onLaunchApp }
     )
 
@@ -109,6 +120,10 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         onToggleNotificationGroup = { groupId, position -> toggleNotificationGroup(groupId, position) },
         onExpandedNotificationClick = { entry, groupDismissKeys ->
             executor.executeExpandedNotification(entry, groupDismissKeys)
+        },
+        onPinShortcutResult = { result ->
+            onPinShortcut?.invoke(result.shortcut)
+            close()
         }
     )
 

@@ -110,7 +110,8 @@ class CommandPaletteEngine(
     private val backgroundDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val notificationSnapshotProvider: (() -> NotificationSnapshot)? = null,
-    private val asyncDebounceMs: Long = 70L
+    private val asyncDebounceMs: Long = 70L,
+    private val homePageCountProvider: () -> Int = { 1 }
 ) {
     private var asyncJob: Job? = null
     private var generation = 0
@@ -123,6 +124,12 @@ class CommandPaletteEngine(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             onResults(defaultEmptySuggestions())
+            return
+        }
+
+        // Explicit `/` slash command mode: instant, zero-noise command list
+        if (SlashCommandRegistry.isSlashQuery(trimmed)) {
+            onResults(SlashCommandRegistry.match(trimmed, pageCount = homePageCountProvider(), limit = 6))
             return
         }
 
@@ -314,11 +321,16 @@ class CommandPaletteEngine(
             }
         }
 
+        val contentBudget = if (content.isNotEmpty() && content.all { it is SearchResult.ShortcutResult }) {
+            MAX_SHORTCUT_ONLY_RESULTS
+        } else {
+            MAX_CONTENT_RESULTS
+        }
         val prioritizedContent = content.sortedWith(
             compareBy<SearchResult> { contentBucket(it) }
                 .thenBy { contentIsLowPriority(it) }
                 .thenByDescending { contentPostTimeMs(it) }
-        ).take(MAX_CONTENT_RESULTS)
+        ).take(contentBudget)
 
         return instant + apps + prioritizedContent + fallbackWeb
     }
@@ -355,5 +367,6 @@ class CommandPaletteEngine(
 
     companion object {
         const val MAX_CONTENT_RESULTS = 2
+        const val MAX_SHORTCUT_ONLY_RESULTS = 3
     }
 }

@@ -72,10 +72,15 @@ object SystemCommands {
         SystemCommandSpec("apps", "Apps & Defaults", "Permissions & default apps", listOf("apps", "defaults", "permissions")),
         SystemCommandSpec("wallpaper", "Wallpaper & Style", "Material You colors & wallpaper", listOf("wallpaper", "style", "monet", "theme")),
         SystemCommandSpec("lock", "Lock Screen", "Accessibility biometric-safe lock", listOf("lock", "sleep", "screen off")),
+        SystemCommandSpec("expand_shade", "Notification Shade", "Pull down system notifications", listOf("shade", "notifications", "pull down")),
+        SystemCommandSpec("quick_settings", "Quick Settings", "Expand system Quick Settings tiles", listOf("quick settings", "qs", "tiles")),
+        SystemCommandSpec("recents", "Recent Apps", "Open system app switcher", listOf("recents", "overview", "switcher")),
+        SystemCommandSpec("screenshot", "Take Screenshot", "Capture screen via Orbit Accessibility", listOf("screenshot", "capture", "snap")),
         SystemCommandSpec("focus_all", "Focus Mode: All", "Show all app badges & personal/work notifications", listOf("focus", "mode", "all")),
         SystemCommandSpec("focus_work", "Focus Mode: Work", "Suppress mindful/distracting app badges", listOf("focus", "mode", "work")),
         SystemCommandSpec("focus_personal", "Focus Mode: Personal", "Hide work profile badges", listOf("focus", "mode", "personal")),
         SystemCommandSpec("focus_evening", "Focus Mode: Evening", "Hide work badges for calm evening focus", listOf("focus", "mode", "evening", "night")),
+        SystemCommandSpec("open_backup", "Backup & Restore", "Export or restore .orbit.json layout", listOf("backup", "restore", "export", "import")),
         SystemCommandSpec("orbit_settings", "Orbit Settings", "Customize Orbit Cockpit & permissions", listOf("orbit", "settings", "launcher", "customize"))
     )
 
@@ -97,9 +102,35 @@ object SystemCommands {
             "flashlight" -> toggleFlashlight(context)
             "lock" -> {
                 if (!OrbitAccessibilityService.lockScreen()) {
-                    Toast.makeText(context, "Enable Orbit Screen Lock in Accessibility settings", Toast.LENGTH_SHORT).show()
-                    launchSettings(context, Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    promptAccessibility(context, "Enable Orbit Accessibility to lock screen")
                 }
+            }
+            "expand_shade" -> {
+                if (!OrbitAccessibilityService.expandNotifications()) {
+                    promptAccessibility(context, "Enable Orbit Accessibility to expand notifications")
+                }
+            }
+            "quick_settings" -> {
+                if (!OrbitAccessibilityService.expandQuickSettings()) {
+                    promptAccessibility(context, "Enable Orbit Accessibility to open Quick Settings")
+                }
+            }
+            "recents" -> {
+                if (!OrbitAccessibilityService.openRecents()) {
+                    promptAccessibility(context, "Enable Orbit Accessibility to open Recents")
+                }
+            }
+            "screenshot" -> {
+                if (!OrbitAccessibilityService.takeScreenshot()) {
+                    promptAccessibility(context, "Enable Orbit Accessibility to take screenshots")
+                }
+            }
+            "open_backup" -> {
+                context.startActivity(
+                    Intent(context, SettingsActivity::class.java)
+                        .putExtra(SettingsActivity.EXTRA_INITIAL_PAGE, "backup")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
             }
             "orbit_settings" -> {
                 context.startActivity(Intent(context, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -116,6 +147,11 @@ object SystemCommands {
             "apps" -> launchSettings(context, Settings.ACTION_APPLICATION_SETTINGS)
             "wallpaper" -> launchSettings(context, Intent.ACTION_SET_WALLPAPER)
         }
+    }
+
+    private fun promptAccessibility(context: Context, message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        launchSettings(context, Settings.ACTION_ACCESSIBILITY_SETTINGS)
     }
 
     private fun toggleFlashlight(context: Context) {

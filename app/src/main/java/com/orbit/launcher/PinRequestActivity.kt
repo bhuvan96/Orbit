@@ -28,25 +28,29 @@ class PinRequestActivity : AppCompatActivity() {
         when (req.requestType) {
             LauncherApps.PinItemRequest.REQUEST_TYPE_SHORTCUT -> {
                 val sc = req.shortcutInfo
-                val label = (sc?.shortLabel ?: sc?.longLabel)?.toString() ?: "Shortcut"
+                val label = (sc?.shortLabel ?: sc?.longLabel)?.toString()?.trim()?.ifEmpty { null } ?: "Shortcut"
                 AlertDialog.Builder(this)
                     .setTitle("Pin to Home")
                     .setMessage("Add \"$label\" to Orbit Home?")
                     .setPositiveButton("Add") { _, _ ->
                         if (req.accept() && sc != null) {
-                            val activity = sc.activity
-                            if (activity != null) {
-                                val key = AppKey(activity.packageName, activity.className, 0L)
-                                graph.store.updateLayout { layout ->
-                                    layout.withUpdatedPage(0) { p ->
-                                        p.copy(
-                                            items = p.items + WorkspaceItem.App(
-                                                id = "pin_${UUID.randomUUID()}",
-                                                key = key
-                                            )
-                                        )
-                                    }
-                                }
+                            val userSerial = graph.appLauncher.userSerialFor(sc.userHandle)
+                            val shortcutItem = WorkspaceItem.Shortcut(
+                                id = "sc_${UUID.randomUUID()}",
+                                packageName = sc.`package`,
+                                shortcutId = sc.id,
+                                label = label,
+                                userSerial = userSerial
+                            )
+                            val prefs = graph.store.prefs.value
+                            graph.store.updateLayout { layout ->
+                                layout.pinShortcutToHome(
+                                    shortcut = shortcutItem,
+                                    pageIndex = 0,
+                                    gridColumns = prefs.gridColumns,
+                                    gridRows = prefs.gridRows,
+                                    newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                                ).first
                             }
                         }
                         finish()

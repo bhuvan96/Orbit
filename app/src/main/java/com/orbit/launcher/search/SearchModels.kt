@@ -53,9 +53,10 @@ sealed interface SearchResult {
         override val id: String,
         val title: String,
         val subtitle: String,
-        val commandId: String
+        val commandId: String,
+        val isSlashCommand: Boolean = false
     ) : SearchResult {
-        override val sectionRank: Int = 1
+        override val sectionRank: Int = if (isSlashCommand) 0 else 1
     }
 
     data class AppResult(

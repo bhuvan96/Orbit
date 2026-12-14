@@ -25,15 +25,18 @@ import androidx.dynamicanimation.animation.SpringForce
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.orbit.launcher.apps.IconRenderStyle
+import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.HapticPreset
+import com.orbit.launcher.core.HomeGestureAction
+import com.orbit.launcher.core.HomeGestureResolver
+import com.orbit.launcher.core.HomeGestureSlot
 import com.orbit.launcher.core.OrbitBackupManager
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
-import com.orbit.launcher.core.SwipeDownAction
 import com.orbit.launcher.screenshot.ScreenshotHelper
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.workspace.AppPickerSheet
@@ -172,6 +175,8 @@ class SettingsActivity : AppCompatActivity() {
             }
         })
 
+        applyInitialPageIntent(intent)
+
         ViewCompat.setOnApplyWindowInsetsListener(rootScroll) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -180,6 +185,27 @@ class SettingsActivity : AppCompatActivity() {
             insets
         }
         ViewCompat.requestApplyInsets(rootScroll)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyInitialPageIntent(intent)
+        rebuildUi()
+    }
+
+    private fun applyInitialPageIntent(intent: Intent?) {
+        val raw = intent?.getStringExtra(EXTRA_INITIAL_PAGE)?.lowercase() ?: return
+        currentPage = when (raw) {
+            "backup" -> SettingsPage.BACKUP
+            "gestures" -> SettingsPage.GESTURES
+            "appearance" -> SettingsPage.APPEARANCE
+            "layout" -> SettingsPage.HOME_LAYOUT
+            "focus" -> SettingsPage.FOCUS_MINDFUL
+            "permissions" -> SettingsPage.PERMISSIONS
+            "smartspace" -> SettingsPage.SMARTSPACE
+            else -> SettingsPage.HUB
+        }
     }
 
     override fun onResume() {
@@ -286,7 +312,11 @@ class SettingsActivity : AppCompatActivity() {
                 page = SettingsPage.GESTURES,
                 iconRes = R.drawable.ic_tune,
                 title = "Gestures & Shortcuts",
-                subtitle = "Swipe down: ${if (prefs.swipeDownAction == SwipeDownAction.NOTIFICATION_SHADE) "Notifications" else "Search"} • Double-tap lock"
+                subtitle = "6 Home gestures • Swipe down: ${
+                    HomeGestureResolver.actionSummary(prefs, HomeGestureSlot.SWIPE_DOWN) { key ->
+                        resolveAppLabel(key)
+                    }
+                }"
             ),
             HubCategory(
                 page = SettingsPage.SMARTSPACE,
@@ -467,36 +497,190 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun renderGesturesPage(prefs: OrbitPrefs) {
-        ui.addSwitch(
-            iconRes = R.drawable.ic_search,
-            title = "Swipe Down for Notifications",
-            subtitle = "Off = open Orbit Search • On = pull down Pixel shade",
-            checked = prefs.swipeDownAction == SwipeDownAction.NOTIFICATION_SHADE,
-            pos = OrbitUi.SegmentPos.TOP
-        ) { notif ->
-            graph.store.updatePrefs {
-                it.copy(swipeDownAction = if (notif) SwipeDownAction.NOTIFICATION_SHADE else SwipeDownAction.COMMAND_PALETTE)
+        val slots = HomeGestureSlot.values()
+        slots.forEachIndexed { idx, slot ->
+            val resolvedAction = HomeGestureResolver.resolve(prefs, slot)
+            val summary = HomeGestureResolver.actionSummary(prefs, slot) { key -> resolveAppLabel(key) }
+            ui.addActionRow(
+                iconRes = gestureSlotIconRes(slot),
+                title = slot.displayName,
+                subtitle = gestureSlotDescription(slot),
+                chipText = summary,
+                chipAccent = resolvedAction != HomeGestureAction.NONE,
+                pos = OrbitUi.SegmentPos.forIndex(idx, slots.size)
+            ) {
+                showGestureActionPicker(slot, prefs)
             }
         }
-        ui.addSwitch(
-            iconRes = R.drawable.ic_lock,
-            title = "Double-Tap Home to Lock",
-            subtitle = "Biometric-safe screen lock via Orbit Accessibility Service",
-            checked = prefs.doubleTapLock,
-            pos = OrbitUi.SegmentPos.MIDDLE
-        ) { on ->
-            graph.store.updatePrefs { it.copy(doubleTapLock = on) }
+
+        ui.addActionRow(
+            iconRes = R.drawable.ic_reorder,
+            title = "Reset Gestures to Defaults",
+            subtitle = "Restore Orbit's recommended bindings for all 6 Home gestures",
+            chipText = "Reset",
+            chipAccent = false,
+            pos = OrbitUi.SegmentPos.TOP
+        ) {
+            OrbitUi.haptic(contentCol, HapticPreset.TAP)
+            graph.store.updatePrefs { HomeGestureResolver.resetToDefaults(it) }
+            Toast.makeText(this, "Home gestures reset to defaults", Toast.LENGTH_SHORT).show()
+            rebuildUi()
         }
+
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
-            title = "Per-Icon Swipe-Down & Cover Folders",
-            subtitle = "Long-press any app › Assign Swipe-Down Shortcut, or open a folder › Cover",
+            title = "Per-Icon Swipe-Down & Pinned Shortcuts",
+            subtitle = "Long-press any app › Swipe-Down Shortcut or Pin dynamic shortcuts directly to Home",
             chipText = "Tip",
             chipAccent = false,
             pos = OrbitUi.SegmentPos.BOTTOM
         ) {
-            Toast.makeText(this, "Long-press an app icon on Home to set its swipe-down action", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Long-press an app icon to pin shortcuts or set a swipe-down action", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun showGestureActionPicker(slot: HomeGestureSlot, prefs: OrbitPrefs) {
+        val activeAction = HomeGestureResolver.resolve(prefs, slot)
+        val actions = HomeGestureAction.values()
+        val sheet = OrbitUi.createBottomSheet(
+            context = this,
+            palette = palette,
+            title = slot.displayName,
+            subtitle = "Choose what happens on ${gestureSlotDescription(slot).lowercase()}",
+            scrollable = true
+        ) { dialog, col ->
+            actions.forEachIndexed { idx, action ->
+                val isSelected = action == activeAction
+                val subtitle = gestureActionSubtitle(action, isSelected, prefs, slot)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(14), dp(11), dp(14), dp(11))
+                    val pos = OrbitUi.SegmentPos.forIndex(idx, actions.size)
+                    background = OrbitUi.segmentedCard(
+                        fillColor = if (isSelected) palette.primaryContainer else palette.surfaceContainerHighest,
+                        pos = pos,
+                        largePx = dp(20).toFloat(),
+                        smallPx = dp(6).toFloat(),
+                        palette = palette
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        bottomMargin = if (idx == actions.lastIndex) 0 else dp(2)
+                    }
+                    setOnClickListener {
+                        OrbitUi.haptic(this, HapticPreset.TAP)
+                        dialog.dismiss()
+                        if (action == HomeGestureAction.OPEN_APP) {
+                            val currentTarget = HomeGestureResolver.appTargetKey(prefs, slot)
+                            AppPickerSheet.show(
+                                context = this@SettingsActivity,
+                                title = "Launch App on ${slot.displayName}",
+                                actionLabel = "Assign",
+                                apps = graph.catalog.snapshot.value.apps,
+                                iconPipeline = graph.iconPipeline,
+                                preselectedKeys = setOfNotNull(currentTarget),
+                                singleSelect = true
+                            ) { _, picked ->
+                                val target = picked.firstOrNull() ?: return@show
+                                graph.store.updatePrefs {
+                                    HomeGestureResolver.withGesture(it, slot, HomeGestureAction.OPEN_APP, target)
+                                }
+                                rebuildUi()
+                            }
+                        } else {
+                            graph.store.updatePrefs {
+                                HomeGestureResolver.withGesture(it, slot, action)
+                            }
+                            rebuildUi()
+                        }
+                    }
+                }
+                val icon = ImageView(this).apply {
+                    setImageDrawable(ContextCompat.getDrawable(this@SettingsActivity, gestureActionIconRes(action)))
+                    setColorFilter(if (isSelected) palette.onPrimaryContainer else palette.primary)
+                }
+                val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                textCol.addView(TextView(this).apply {
+                    text = action.displayName
+                    textSize = 15f
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    setTextColor(if (isSelected) palette.onPrimaryContainer else palette.onSurface)
+                })
+                textCol.addView(TextView(this).apply {
+                    text = subtitle
+                    textSize = 12f
+                    setTextColor(if (isSelected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+                })
+                row.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(12) })
+                row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (isSelected) {
+                    val check = ImageView(this).apply {
+                        setImageDrawable(ContextCompat.getDrawable(this@SettingsActivity, R.drawable.ic_check))
+                        setColorFilter(palette.onPrimaryContainer)
+                    }
+                    row.addView(check, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(8) })
+                }
+                col.addView(row)
+            }
+        }
+        sheet.show()
+    }
+
+    private fun resolveAppLabel(key: AppKey): String? =
+        graph.catalog.snapshot.value.apps.firstOrNull { it.key == key }?.label
+
+    private fun gestureSlotDescription(slot: HomeGestureSlot): String = when (slot) {
+        HomeGestureSlot.SWIPE_UP -> "Single-finger swipe up on Home"
+        HomeGestureSlot.SWIPE_DOWN -> "Single-finger swipe down on Home"
+        HomeGestureSlot.DOUBLE_TAP -> "Double-tap empty Home space"
+        HomeGestureSlot.TWO_FINGER_DOWN -> "Two-finger swipe down on Home"
+        HomeGestureSlot.TWO_FINGER_UP -> "Two-finger swipe up on Home"
+        HomeGestureSlot.PINCH_IN -> "Two-finger pinch inward on Home"
+    }
+
+    private fun gestureSlotIconRes(slot: HomeGestureSlot): Int = when (slot) {
+        HomeGestureSlot.SWIPE_UP -> R.drawable.ic_chevron_up
+        HomeGestureSlot.SWIPE_DOWN -> R.drawable.ic_search
+        HomeGestureSlot.DOUBLE_TAP -> R.drawable.ic_lock
+        HomeGestureSlot.TWO_FINGER_DOWN -> R.drawable.ic_tune
+        HomeGestureSlot.TWO_FINGER_UP -> R.drawable.ic_shield
+        HomeGestureSlot.PINCH_IN -> R.drawable.ic_reorder
+    }
+
+    private fun gestureActionIconRes(action: HomeGestureAction): Int = when (action) {
+        HomeGestureAction.NONE -> R.drawable.ic_close
+        HomeGestureAction.APP_DRAWER -> R.drawable.ic_apps
+        HomeGestureAction.COMMAND_PALETTE -> R.drawable.ic_search
+        HomeGestureAction.NOTIFICATION_SHADE -> R.drawable.ic_sparkle
+        HomeGestureAction.QUICK_SETTINGS -> R.drawable.ic_tune
+        HomeGestureAction.LOCK_SCREEN -> R.drawable.ic_lock
+        HomeGestureAction.RECENT_APPS -> R.drawable.ic_widgets
+        HomeGestureAction.TAKE_SCREENSHOT -> R.drawable.ic_wallpaper
+        HomeGestureAction.TOGGLE_FLASHLIGHT -> R.drawable.ic_flashlight
+        HomeGestureAction.AUDIO_OUTPUT -> R.drawable.ic_speaker
+        HomeGestureAction.VOICE_SEARCH -> R.drawable.ic_mic
+        HomeGestureAction.GOOGLE_LENS -> R.drawable.ic_lens
+        HomeGestureAction.EDIT_MODE -> R.drawable.ic_reorder
+        HomeGestureAction.CYCLE_FOCUS_MODE -> R.drawable.ic_shield
+        HomeGestureAction.ORBIT_SETTINGS -> R.drawable.ic_settings
+        HomeGestureAction.OPEN_APP -> R.drawable.ic_apps
+    }
+
+    private fun gestureActionSubtitle(
+        action: HomeGestureAction,
+        isSelected: Boolean,
+        prefs: OrbitPrefs,
+        slot: HomeGestureSlot
+    ): String = if (action == HomeGestureAction.OPEN_APP) {
+        val chosen = if (isSelected) HomeGestureResolver.appTargetKey(prefs, slot)?.let(::resolveAppLabel) else null
+        if (!chosen.isNullOrBlank()) "Currently launches $chosen (tap to change)" else action.subtitle
+    } else {
+        action.subtitle
     }
 
     private fun renderSmartspacePage(prefs: OrbitPrefs) {
@@ -782,4 +966,8 @@ class SettingsActivity : AppCompatActivity() {
         val title: String,
         val subtitle: String
     )
+
+    companion object {
+        const val EXTRA_INITIAL_PAGE = "orbit_initial_page"
+    }
 }

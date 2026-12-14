@@ -405,6 +405,52 @@ class IconTileView @JvmOverloads constructor(
         updateBadgeCount(badgeCount, palette)
     }
 
+    fun bindShortcut(
+        shortcut: WorkspaceItem.Shortcut,
+        parentEntry: AppEntry?,
+        iconPipeline: IconPipeline,
+        palette: OrbitPalette,
+        prefs: OrbitPrefs,
+        badgeCount: Int,
+        showLabel: Boolean,
+        iconSizeDp: Int = 59
+    ) {
+        val px = dp(iconSizeDp)
+        iconView.layoutParams = (iconView.layoutParams as FrameLayout.LayoutParams).apply {
+            width = px
+            height = px
+        }
+        iconFrame.layoutParams = (iconFrame.layoutParams as LayoutParams).apply {
+            width = px + dp(8)
+            height = px + dp(8)
+        }
+        recentRing.visibility = GONE
+        popupCue.visibility = GONE
+        contentDescription = "${shortcut.label} shortcut"
+
+        iconPipeline.bindShortcut(
+            imageView = iconView,
+            packageName = shortcut.packageName,
+            shortcutId = shortcut.shortcutId,
+            userSerial = shortcut.userSerial,
+            parentEntry = parentEntry,
+            sizePx = px,
+            showParentBadge = true
+        )
+
+        gravity = if (showLabel) Gravity.CENTER_HORIZONTAL else Gravity.CENTER
+        if (showLabel) {
+            labelView.visibility = VISIBLE
+            labelView.text = shortcut.label
+            labelView.setTextColor(OrbitTheme.homeLabelColor(palette))
+            labelView.setShadowLayer(4f, 0f, 1.5f, OrbitTheme.homeLabelShadowColor(palette))
+        } else {
+            labelView.visibility = GONE
+        }
+
+        updateBadgeCount(badgeCount, palette)
+    }
+
     fun updateBadgeCount(badgeCount: Int, palette: OrbitPalette) {
         if (badgeCount > 0) {
             badgeDotDrawable.setColor(palette.primary)

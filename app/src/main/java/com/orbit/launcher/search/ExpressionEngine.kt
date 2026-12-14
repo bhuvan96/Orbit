@@ -2,11 +2,16 @@ package com.orbit.launcher.search
 
 import java.text.DecimalFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
+import java.time.Month
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.time.temporal.WeekFields
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.pow
 
 sealed interface ExpressionMatch {
@@ -16,18 +21,31 @@ sealed interface ExpressionMatch {
 }
 
 /**
- * Zero-allocation-friendly pure Kotlin parser for math, unit conversions, timezones, timers, and alarms.
+ * Zero-allocation-friendly pure Kotlin parser for math, percentages, tips, unit conversions,
+ * cross-timezone conversions, date/epoch math, timers, and alarms.
  */
 object ExpressionEngine {
 
     private val FORMAT = DecimalFormat("#,##0.######")
+    private val MONEY_FORMAT = DecimalFormat("#,##0.00")
+    private val DATE_PRETTY = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US)
+    private val DATE_SHORT = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+    private val TIME_FMT = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val TIME_WITH_DAY_FMT = DateTimeFormatter.ofPattern("h:mm a • EEE", Locale.US)
 
     private val UNIT_REGEX = Regex(
         """^\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z°]+)\s+(?:to|in)\s+([a-zA-Z°]+)\s*$""",
         RegexOption.IGNORE_CASE
     )
 
-    private val TIME_CITY_REGEX = Regex("""^\s*time\s+(?:in\s+)?([a-zA-Z_ /]+)\s*$""", RegexOption.IGNORE_CASE)
+    private val TIME_CITY_REGEX = Regex(
+        """^\s*(?:time|now)\s+(?:in\s+)?([a-zA-Z_ /]+)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TIME_CROSS_CONV_REGEX = Regex(
+        """^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+([a-zA-Z/_ ]+?)\s+(?:to|in)\s+([a-zA-Z/_ ]+?)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
     private val TIME_CONV_REGEX = Regex(
         """^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+([a-zA-Z/_]+)\s*$""",
         RegexOption.IGNORE_CASE
@@ -44,6 +62,59 @@ object ExpressionEngine {
         RegexOption.IGNORE_CASE
     )
 
+    private val PERCENT_OF_REGEX = Regex(
+        """^\s*(-?\d+(?:\.\d+)?)\s*%\s+of\s+(-?\d+(?:\.\d+)?)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val WHAT_PERCENT_REGEX = Regex(
+        """^\s*(-?\d+(?:\.\d+)?)\s+is\s+what\s+(?:%|percent)\s+of\s+(-?\d+(?:\.\d+)?)\s*\??\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ADD_SUB_PERCENT_REGEX = Regex(
+        """^\s*(-?\d+(?:\.\d+)?)\s*([+-])\s*(\d+(?:\.\d+)?)\s*%\s*$"""
+    )
+    private val TIP_FIRST_REGEX = Regex(
+        """^\s*tip\s+(\d+(?:\.\d+)?)\s*%?\s+(?:on|of)\s+\$?(\d+(?:\.\d+)?)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TIP_PERCENT_FIRST_REGEX = Regex(
+        """^\s*(\d+(?:\.\d+)?)\s*%\s+tip\s+(?:on|of)\s+\$?(\d+(?:\.\d+)?)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val DATE_OFFSET_REGEX = Regex(
+        """^\s*today\s*([+-])\s*(\d+)\s*(d|day|days|w|wk|wks|week|weeks|mo|month|months|y|yr|yrs|year|years)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DAYS_UNTIL_REGEX = Regex(
+        """^\s*days\s+(?:until|to|till)\s+(.+?)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DAYS_BETWEEN_REGEX = Regex(
+        """^\s*days\s+between\s+(.+?)\s+(?:and|to)\s+(.+?)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ISO_DATE_REGEX = Regex("""^(\d{4})-(\d{1,2})-(\d{1,2})$""")
+    private val MONTH_DAY_YEAR_REGEX = Regex(
+        """^([a-zA-Z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val MONTHS = mapOf(
+        "jan" to Month.JANUARY, "january" to Month.JANUARY,
+        "feb" to Month.FEBRUARY, "february" to Month.FEBRUARY,
+        "mar" to Month.MARCH, "march" to Month.MARCH,
+        "apr" to Month.APRIL, "april" to Month.APRIL,
+        "may" to Month.MAY,
+        "jun" to Month.JUNE, "june" to Month.JUNE,
+        "jul" to Month.JULY, "july" to Month.JULY,
+        "aug" to Month.AUGUST, "august" to Month.AUGUST,
+        "sep" to Month.SEPTEMBER, "sept" to Month.SEPTEMBER, "september" to Month.SEPTEMBER,
+        "oct" to Month.OCTOBER, "october" to Month.OCTOBER,
+        "nov" to Month.NOVEMBER, "november" to Month.NOVEMBER,
+        "dec" to Month.DECEMBER, "december" to Month.DECEMBER
+    )
+
     private val ZONE_ALIASES = mapOf(
         "utc" to "UTC",
         "gmt" to "GMT",
@@ -52,23 +123,35 @@ object ExpressionEngine {
         "pt" to "America/Los_Angeles",
         "sf" to "America/Los_Angeles",
         "la" to "America/Los_Angeles",
+        "seattle" to "America/Los_Angeles",
         "est" to "America/New_York",
         "edt" to "America/New_York",
         "et" to "America/New_York",
         "nyc" to "America/New_York",
         "new york" to "America/New_York",
+        "boston" to "America/New_York",
+        "toronto" to "America/Toronto",
         "cst" to "America/Chicago",
         "cdt" to "America/Chicago",
         "chicago" to "America/Chicago",
         "mst" to "America/Denver",
+        "mdt" to "America/Denver",
+        "denver" to "America/Denver",
         "london" to "Europe/London",
         "bst" to "Europe/London",
         "uk" to "Europe/London",
         "paris" to "Europe/Paris",
         "berlin" to "Europe/Berlin",
         "cet" to "Europe/Berlin",
+        "cest" to "Europe/Berlin",
+        "amsterdam" to "Europe/Amsterdam",
+        "zurich" to "Europe/Zurich",
         "ist" to "Asia/Kolkata",
         "india" to "Asia/Kolkata",
+        "mumbai" to "Asia/Kolkata",
+        "delhi" to "Asia/Kolkata",
+        "bangalore" to "Asia/Kolkata",
+        "bengaluru" to "Asia/Kolkata",
         "tokyo" to "Asia/Tokyo",
         "jst" to "Asia/Tokyo",
         "japan" to "Asia/Tokyo",
@@ -76,9 +159,15 @@ object ExpressionEngine {
         "kst" to "Asia/Seoul",
         "singapore" to "Asia/Singapore",
         "sgt" to "Asia/Singapore",
+        "hong kong" to "Asia/Hong_Kong",
+        "hkt" to "Asia/Hong_Kong",
         "sydney" to "Australia/Sydney",
         "aest" to "Australia/Sydney",
-        "dubai" to "Asia/Dubai"
+        "melbourne" to "Australia/Melbourne",
+        "dubai" to "Asia/Dubai",
+        "gst" to "Asia/Dubai",
+        "auckland" to "Pacific/Auckland",
+        "nzst" to "Pacific/Auckland"
     )
 
     fun evaluate(rawQuery: String, now: Instant = Instant.now(), localZone: ZoneId = ZoneId.systemDefault()): ExpressionMatch? {
@@ -87,6 +176,8 @@ object ExpressionEngine {
 
         parseTimer(q)?.let { return it }
         parseAlarm(q)?.let { return it }
+        parseDateAndEpoch(q, now, localZone)?.let { return it }
+        parsePercentageAndTip(q)?.let { return it }
         parseUnitConversion(q)?.let { return it }
         parseTimezone(q, now, localZone)?.let { return it }
         parseMath(q)?.let { return it }
@@ -128,8 +219,180 @@ object ExpressionEngine {
             return null
         }
 
-        val formatted = LocalTime.of(hour, minute).format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+        val formatted = LocalTime.of(hour, minute).format(TIME_FMT)
         return ExpressionMatch.AlarmIntent(hour, minute, "Set alarm for $formatted")
+    }
+
+    private fun parsePercentageAndTip(q: String): ExpressionMatch.Answer? {
+        TIP_FIRST_REGEX.matchEntire(q)?.let { m ->
+            val pct = m.groupValues[1].toDoubleOrNull() ?: return null
+            val bill = m.groupValues[2].toDoubleOrNull() ?: return null
+            return formatTipAnswer(pct, bill)
+        }
+        TIP_PERCENT_FIRST_REGEX.matchEntire(q)?.let { m ->
+            val pct = m.groupValues[1].toDoubleOrNull() ?: return null
+            val bill = m.groupValues[2].toDoubleOrNull() ?: return null
+            return formatTipAnswer(pct, bill)
+        }
+        PERCENT_OF_REGEX.matchEntire(q)?.let { m ->
+            val pct = m.groupValues[1].toDoubleOrNull() ?: return null
+            val base = m.groupValues[2].toDoubleOrNull() ?: return null
+            val out = (pct / 100.0) * base
+            if (!out.isFinite()) return null
+            return ExpressionMatch.Answer(
+                value = FORMAT.format(out),
+                detail = "${FORMAT.format(pct)}% of ${FORMAT.format(base)}"
+            )
+        }
+        WHAT_PERCENT_REGEX.matchEntire(q)?.let { m ->
+            val part = m.groupValues[1].toDoubleOrNull() ?: return null
+            val whole = m.groupValues[2].toDoubleOrNull() ?: return null
+            if (whole == 0.0) return null
+            val pct = (part / whole) * 100.0
+            if (!pct.isFinite()) return null
+            return ExpressionMatch.Answer(
+                value = "${FORMAT.format(pct)}%",
+                detail = "${FORMAT.format(part)} / ${FORMAT.format(whole)}"
+            )
+        }
+        ADD_SUB_PERCENT_REGEX.matchEntire(q)?.let { m ->
+            val base = m.groupValues[1].toDoubleOrNull() ?: return null
+            val op = m.groupValues[2]
+            val pct = m.groupValues[3].toDoubleOrNull() ?: return null
+            val delta = base * (pct / 100.0)
+            val result = if (op == "+") base + delta else base - delta
+            if (!result.isFinite()) return null
+            return ExpressionMatch.Answer(
+                value = FORMAT.format(result),
+                detail = "${FORMAT.format(base)} $op ${FORMAT.format(pct)}% (${FORMAT.format(delta)})"
+            )
+        }
+        return null
+    }
+
+    private fun formatTipAnswer(pct: Double, bill: Double): ExpressionMatch.Answer? {
+        if (pct < 0.0 || bill < 0.0) return null
+        val tip = bill * (pct / 100.0)
+        val total = bill + tip
+        if (!tip.isFinite() || !total.isFinite()) return null
+        return ExpressionMatch.Answer(
+            value = "${MONEY_FORMAT.format(tip)} tip • ${MONEY_FORMAT.format(total)} total",
+            detail = "${FORMAT.format(pct)}% tip on ${MONEY_FORMAT.format(bill)}"
+        )
+    }
+
+    private fun parseDateAndEpoch(q: String, now: Instant, localZone: ZoneId): ExpressionMatch.Answer? {
+        val lower = q.lowercase(Locale.US)
+        val today = ZonedDateTime.ofInstant(now, localZone).toLocalDate()
+
+        if (lower == "unix" || lower == "epoch" || lower == "timestamp") {
+            return ExpressionMatch.Answer(
+                value = now.epochSecond.toString(),
+                detail = "Unix seconds • ${now.toEpochMilli()} ms"
+            )
+        }
+
+        if (lower == "week number" || lower == "week num" || lower == "iso week") {
+            val isoWeek = today.get(WeekFields.ISO.weekOfWeekBasedYear())
+            val isoYear = today.get(WeekFields.ISO.weekBasedYear())
+            return ExpressionMatch.Answer(
+                value = "Week $isoWeek",
+                detail = "ISO week of $isoYear • ${today.format(DATE_PRETTY)}"
+            )
+        }
+
+        DATE_OFFSET_REGEX.matchEntire(q)?.let { m ->
+            val sign = if (m.groupValues[1] == "+") 1L else -1L
+            val amount = m.groupValues[2].toLongOrNull() ?: return null
+            if (amount > 100_000L) return null
+            val rawUnit = m.groupValues[3].lowercase(Locale.US)
+            val signedAmount = sign * amount
+            val target = runCatching {
+                when (rawUnit) {
+                    "d", "day", "days" -> today.plusDays(signedAmount)
+                    "w", "wk", "wks", "week", "weeks" -> today.plusWeeks(signedAmount)
+                    "mo", "month", "months" -> today.plusMonths(signedAmount)
+                    else -> today.plusYears(signedAmount)
+                }
+            }.getOrNull() ?: return null
+            val unitLabel = when (rawUnit) {
+                "d", "day", "days" -> if (amount == 1L) "day" else "days"
+                "w", "wk", "wks", "week", "weeks" -> if (amount == 1L) "week" else "weeks"
+                "mo", "month", "months" -> if (amount == 1L) "month" else "months"
+                else -> if (amount == 1L) "year" else "years"
+            }
+            return ExpressionMatch.Answer(
+                value = target.format(DATE_PRETTY),
+                detail = "Today ${m.groupValues[1]} $amount $unitLabel"
+            )
+        }
+
+        DAYS_UNTIL_REGEX.matchEntire(q)?.let { m ->
+            val target = parseFlexibleDate(m.groupValues[1], today, rollForwardIfPast = true) ?: return null
+            val days = ChronoUnit.DAYS.between(today, target)
+            val label = when (days) {
+                0L -> "Today"
+                1L -> "1 day"
+                -1L -> "1 day ago"
+                else -> if (days > 0L) "$days days" else "${abs(days)} days ago"
+            }
+            return ExpressionMatch.Answer(
+                value = label,
+                detail = "Until ${target.format(DATE_PRETTY)}"
+            )
+        }
+
+        DAYS_BETWEEN_REGEX.matchEntire(q)?.let { m ->
+            val start = parseFlexibleDate(m.groupValues[1], today, rollForwardIfPast = false) ?: return null
+            val end = parseFlexibleDate(m.groupValues[2], today, rollForwardIfPast = false) ?: return null
+            val days = abs(ChronoUnit.DAYS.between(start, end))
+            val label = if (days == 1L) "1 day" else "$days days"
+            return ExpressionMatch.Answer(
+                value = label,
+                detail = "${start.format(DATE_SHORT)} → ${end.format(DATE_SHORT)}"
+            )
+        }
+
+        return null
+    }
+
+    private fun parseFlexibleDate(raw: String, referenceToday: LocalDate, rollForwardIfPast: Boolean): LocalDate? {
+        val cleaned = raw.trim()
+        if (cleaned.equals("today", ignoreCase = true)) return referenceToday
+        if (cleaned.equals("tomorrow", ignoreCase = true)) return referenceToday.plusDays(1)
+        if (cleaned.equals("yesterday", ignoreCase = true)) return referenceToday.minusDays(1)
+
+        ISO_DATE_REGEX.matchEntire(cleaned)?.let { m ->
+            val y = m.groupValues[1].toIntOrNull() ?: return null
+            val mo = m.groupValues[2].toIntOrNull() ?: return null
+            val d = m.groupValues[3].toIntOrNull() ?: return null
+            return runCatching { LocalDate.of(y, mo, d) }.getOrNull()
+        }
+
+        MONTH_DAY_YEAR_REGEX.matchEntire(cleaned)?.let { m ->
+            val month = MONTHS[m.groupValues[1].lowercase(Locale.US)] ?: return null
+            val day = m.groupValues[2].toIntOrNull() ?: return null
+            val explicitYear = m.groupValues[3].toIntOrNull()
+            if (explicitYear != null) {
+                return runCatching { LocalDate.of(explicitYear, month, day) }.getOrNull()
+            }
+            val thisYear = runCatching { LocalDate.of(referenceToday.year, month, day) }.getOrNull()
+            if (thisYear != null) {
+                return if (rollForwardIfPast && thisYear.isBefore(referenceToday)) {
+                    runCatching { LocalDate.of(referenceToday.year + 1, month, day) }.getOrNull() ?: thisYear
+                } else {
+                    thisYear
+                }
+            }
+            // Leap day fallback (Feb 29 when current year is non-leap)
+            if (month == Month.FEBRUARY && day == 29) {
+                for (offset in 1..4) {
+                    val candidate = runCatching { LocalDate.of(referenceToday.year + offset, month, day) }.getOrNull()
+                    if (candidate != null) return candidate
+                }
+            }
+        }
+        return null
     }
 
     private fun parseUnitConversion(q: String): ExpressionMatch.Answer? {
@@ -217,17 +480,54 @@ object ExpressionEngine {
             val key = m.groupValues[1].trim().lowercase(Locale.US)
             val zoneId = resolveZone(key) ?: return null
             val zoned = ZonedDateTime.ofInstant(now, zoneId)
-            val fmt = zoned.format(DateTimeFormatter.ofPattern("h:mm a • EEE", Locale.US))
+            val fmt = zoned.format(TIME_WITH_DAY_FMT)
             return ExpressionMatch.Answer(fmt, zoneId.id.replace('_', ' '))
         }
 
+        // Cross-timezone conversion: "3pm est to ist", "14:30 utc in pst", "9am london to tokyo"
+        TIME_CROSS_CONV_REGEX.matchEntire(q)?.let { m ->
+            val parsedTime = parseClockTime(m.groupValues[1], m.groupValues[2], m.groupValues[3]) ?: return null
+            val srcKey = m.groupValues[4].trim().lowercase(Locale.US)
+            val dstKey = m.groupValues[5].trim().lowercase(Locale.US)
+            val srcZone = resolveZone(srcKey) ?: return null
+            val dstZone = resolveZone(dstKey) ?: return null
+
+            val todayInSrc = ZonedDateTime.ofInstant(now, srcZone).toLocalDate()
+            val srcDt = ZonedDateTime.of(todayInSrc, parsedTime, srcZone)
+            val dstDt = srcDt.withZoneSameInstant(dstZone)
+            val dayDiff = ChronoUnit.DAYS.between(srcDt.toLocalDate(), dstDt.toLocalDate())
+            val dayTag = when {
+                dayDiff > 0L -> " (+${dayDiff}d)"
+                dayDiff < 0L -> " (${dayDiff}d)"
+                else -> ""
+            }
+            val dstLabel = displayZoneLabel(dstKey, dstZone)
+            val srcLabel = displayZoneLabel(srcKey, srcZone)
+            return ExpressionMatch.Answer(
+                value = "${dstDt.format(TIME_FMT)} $dstLabel$dayTag",
+                detail = "${srcDt.format(TIME_FMT)} $srcLabel → ${dstZone.id.replace('_', ' ')}"
+            )
+        }
+
         val m = TIME_CONV_REGEX.matchEntire(q) ?: return null
-        var hour = m.groupValues[1].toIntOrNull() ?: return null
-        val minute = m.groupValues[2].toIntOrNull() ?: 0
-        val ampm = m.groupValues[3].lowercase(Locale.US)
+        val parsedTime = parseClockTime(m.groupValues[1], m.groupValues[2], m.groupValues[3]) ?: return null
         val zoneKey = m.groupValues[4].lowercase(Locale.US)
         val srcZone = resolveZone(zoneKey) ?: return null
 
+        val todayInSrc = ZonedDateTime.ofInstant(now, srcZone).toLocalDate()
+        val srcDt = ZonedDateTime.of(todayInSrc, parsedTime, srcZone)
+        val localDt = srcDt.withZoneSameInstant(localZone)
+        val fmt = localDt.format(TIME_FMT)
+        return ExpressionMatch.Answer(
+            value = "$fmt local",
+            detail = "${srcDt.format(TIME_FMT)} ${srcZone.id.substringAfterLast('/')} → local"
+        )
+    }
+
+    private fun parseClockTime(hourRaw: String, minuteRaw: String, ampmRaw: String): LocalTime? {
+        var hour = hourRaw.toIntOrNull() ?: return null
+        val minute = minuteRaw.toIntOrNull() ?: 0
+        val ampm = ampmRaw.lowercase(Locale.US)
         if (minute !in 0..59) return null
         if (ampm.isNotEmpty()) {
             if (hour !in 1..12) return null
@@ -236,15 +536,16 @@ object ExpressionEngine {
         } else if (hour !in 0..23) {
             return null
         }
+        return LocalTime.of(hour, minute)
+    }
 
-        val todayInSrc = ZonedDateTime.ofInstant(now, srcZone).toLocalDate()
-        val srcDt = ZonedDateTime.of(todayInSrc, LocalTime.of(hour, minute), srcZone)
-        val localDt = srcDt.withZoneSameInstant(localZone)
-        val fmt = localDt.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
-        return ExpressionMatch.Answer(
-            value = "$fmt local",
-            detail = "${srcDt.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))} ${srcZone.id.substringAfterLast('/')} → local"
-        )
+    private fun displayZoneLabel(rawKey: String, zoneId: ZoneId): String {
+        val compact = rawKey.trim()
+        return if (compact.length <= 4 && !compact.contains(' ') && !compact.contains('/')) {
+            compact.uppercase(Locale.US)
+        } else {
+            zoneId.id.substringAfterLast('/').replace('_', ' ')
+        }
     }
 
     private fun resolveZone(raw: String): ZoneId? {

@@ -30,13 +30,14 @@ import com.orbit.launcher.core.BlurEngine
 import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
+import com.orbit.launcher.core.HomeGestureResolver
+import com.orbit.launcher.core.HomeGestureSlot
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
-import com.orbit.launcher.core.SwipeDownAction
 import com.orbit.launcher.core.WallpaperDepthEngine
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.search.ClipboardVault
@@ -87,6 +88,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var dragController: WorkspaceDragController
     private lateinit var widgetCoordinator: LauncherWidgetCoordinator
     private lateinit var workspaceActions: WorkspaceActionsCoordinator
+    private lateinit var gestureDispatcher: HomeGestureDispatcher
 
     private val clipboardVault = ClipboardVault()
     private val mindfulGraceUntilMs = HashMap<String, Long>()
@@ -236,6 +238,22 @@ class LauncherActivity : AppCompatActivity() {
             rootAnchorProvider = { rootFrame }
         )
 
+        gestureDispatcher = HomeGestureDispatcher(
+            context = this,
+            prefsProvider = { graph.store.prefs.value },
+            onOpenDrawer = { drawerSheet.open() },
+            onOpenCommandPalette = { paletteOverlay.open() },
+            onToggleEditMode = { toggleCurrentHomeEditMode() },
+            onCycleFocusMode = { cycleFocusMode() },
+            onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
+            onOpenAudioOutput = { workspaceActions.openAudioSheet() },
+            onOpenAppByKey = { key ->
+                val entry = graph.catalog.find(key) ?: return@HomeGestureDispatcher false
+                launchAppWithMindfulCheck(entry, rootFrame)
+                true
+            }
+        )
+
         dragController = createDragController()
         rootFrame.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (r - l != oldR - oldL || b - t != oldB - oldT) {
@@ -353,6 +371,16 @@ class LauncherActivity : AppCompatActivity() {
                             )
                         } else cur
                     }
+                    DragOrigin.DRAWER -> {
+                        if (appKey != null) {
+                            cur.insertNewAppToDock(
+                                appKey = appKey,
+                                dockInsertIndex = dockInsertIdx,
+                                newItemId = "dock_${UUID.randomUUID()}",
+                                maxDockSlots = maxPinned
+                            )
+                        } else cur
+                    }
                 }
             }
         },
@@ -412,6 +440,39 @@ class LauncherActivity : AppCompatActivity() {
                         newFolderId = "folder_${UUID.randomUUID()}"
                     ).first
                 } else movedLayout
+            }
+            if (resolvedPage != dstPageIdx) {
+                pager.post {
+                    val homeStart = if (feedPageEnabled) 1 else 0
+                    val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+                    pager.setCurrentItem(homeStart + safe, true)
+                }
+            }
+        },
+        onCommitDrawerToHome = { appKey, dstPageIdx, dstSlotIdx, mergeTargetId ->
+            val prefs = graph.store.prefs.value
+            var resolvedPage = dstPageIdx
+            updateLayoutWithEditUndo { cur ->
+                val (nextLayout, actualDest) = if (mergeTargetId != null) {
+                    cur.groupNewAppWithHomeItem(
+                        appKey = appKey,
+                        toPageIndex = dstPageIdx,
+                        targetItemId = mergeTargetId,
+                        newFolderId = "folder_${UUID.randomUUID()}"
+                    )
+                } else {
+                    cur.insertNewAppAtHomeSlot(
+                        appKey = appKey,
+                        toPageIndex = dstPageIdx,
+                        targetSlot = dstSlotIdx,
+                        newItemId = "home_${UUID.randomUUID()}",
+                        gridColumns = prefs.gridColumns,
+                        gridRows = prefs.gridRows,
+                        newPageIdProvider = { "page_${UUID.randomUUID()}" }
+                    )
+                }
+                resolvedPage = actualDest
+                nextLayout
             }
             if (resolvedPage != dstPageIdx) {
                 pager.post {
@@ -588,6 +649,16 @@ class LauncherActivity : AppCompatActivity() {
             graph.store.updatePrefs { it.copy(focusMode = mode) }
             Toast.makeText(this, "Focus: ${FocusModeFilter.label(mode)}", Toast.LENGTH_SHORT).show()
         }
+        paletteOverlay.onCycleFocusMode = { cycleFocusMode() }
+        paletteOverlay.onToggleEditMode = { toggleCurrentHomeEditMode() }
+        paletteOverlay.onJumpToPage = { pageIdx ->
+            val homeStart = if (feedPageEnabled) 1 else 0
+            val safe = pageIdx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+            pager.setCurrentItem(homeStart + safe, true)
+        }
+        paletteOverlay.onOpenFeed = { openFeedPage() }
+        paletteOverlay.onOpenDrawer = { drawerSheet.open() }
+        paletteOverlay.onPinShortcut = { shortcutInfo -> workspaceActions.pinShortcutToHome(shortcutInfo) }
         paletteOverlay.onSaveClipToNote = { text ->
             graph.store.addQuickNote(text, isTask = false)
         }
@@ -655,6 +726,22 @@ class LauncherActivity : AppCompatActivity() {
         }
         drawerSheet.onAppSwipeUp = swipeUpPopup
         drawerSheet.onAppLongPress = { entry, v -> openAppMenu(entry, null, v) }
+        drawerSheet.onBeginDrawerDrag = { entry, tile, rawX, rawY, ox, oy ->
+            val started = dragController.beginDrawerDrag(
+                appKey = entry.key,
+                currentPageIndex = currentHomePageIndex(),
+                tile = tile,
+                touchWindowX = rawX,
+                touchWindowY = rawY,
+                tileOffsetX = ox,
+                tileOffsetY = oy
+            )
+            if (started) {
+                drawerSheet.closeForDrag()
+                updateHomeGestureExclusion()
+            }
+            started
+        }
         drawerSheet.onOpenPalette = {
             drawerSheet.close()
             paletteOverlay.open()
@@ -664,6 +751,8 @@ class LauncherActivity : AppCompatActivity() {
 
         dockView.onFolderClick = { folder, source -> openFolderOverlay(folder, source) }
         dockView.onFolderLongPress = { folder, _ -> workspaceActions.showFolderMenu(folder) }
+        dockView.onShortcutClick = { shortcut, source -> graph.appLauncher.launchPinnedShortcut(shortcut, source) }
+        dockView.onShortcutLongPress = { shortcut, _ -> workspaceActions.showShortcutMenu(shortcut) }
 
         folderOverlay.onAppClick = launchApp
         folderOverlay.onAppInfo = { app -> graph.appLauncher.openAppInfo(app) }
@@ -861,18 +950,12 @@ class LauncherActivity : AppCompatActivity() {
             }
         }
 
-        view.onSwipeUp = { drawerSheet.open() }
-        view.onSwipeDown = {
-            when (graph.store.prefs.value.swipeDownAction) {
-                SwipeDownAction.COMMAND_PALETTE -> paletteOverlay.open()
-                SwipeDownAction.NOTIFICATION_SHADE -> workspaceActions.expandNotificationShade()
-            }
-        }
-        view.onDoubleTap = {
-            if (graph.store.prefs.value.doubleTapLock && !OrbitAccessibilityService.lockScreen()) {
-                Toast.makeText(this, "Enable Orbit Screen Lock in Settings › Accessibility", Toast.LENGTH_SHORT).show()
-            }
-        }
+        view.onSwipeUp = { gestureDispatcher.dispatch(HomeGestureSlot.SWIPE_UP) }
+        view.onSwipeDown = { gestureDispatcher.dispatch(HomeGestureSlot.SWIPE_DOWN) }
+        view.onDoubleTap = { gestureDispatcher.dispatch(HomeGestureSlot.DOUBLE_TAP) }
+        view.onTwoFingerSwipeDown = { gestureDispatcher.dispatch(HomeGestureSlot.TWO_FINGER_DOWN) }
+        view.onTwoFingerSwipeUp = { gestureDispatcher.dispatch(HomeGestureSlot.TWO_FINGER_UP) }
+        view.onPinchIn = { gestureDispatcher.dispatch(HomeGestureSlot.PINCH_IN) }
         view.onHomeEmptyLongPress = {
             OrbitUi.haptic(view, HapticFeedbackConstants.LONG_PRESS)
             setHomeEditMode(page.id, true)
@@ -893,6 +976,8 @@ class LauncherActivity : AppCompatActivity() {
         view.onAppLongPress = { entry, _, _ -> workspaceActions.showAppActionMenu(entry) }
         view.onFolderClick = { folder, source -> openFolderOverlay(folder, source) }
         view.onFolderLongPress = { folder, _ -> workspaceActions.showFolderMenu(folder) }
+        view.onShortcutClick = { shortcut, source -> graph.appLauncher.launchPinnedShortcut(shortcut, source) }
+        view.onShortcutLongPress = { shortcut, _ -> workspaceActions.showShortcutMenu(shortcut) }
         view.onBeginExternalDrag = { item, tile, rawX, rawY, offsetX, offsetY ->
             val srcIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
             if (srcIdx >= 0) {
@@ -1263,6 +1348,31 @@ class LauncherActivity : AppCompatActivity() {
             ViewCompat.setSystemGestureExclusionRects(rootFrame, rects)
         } else {
             ViewCompat.setSystemGestureExclusionRects(rootFrame, emptyList())
+        }
+    }
+
+    private fun cycleFocusMode() {
+        val next = HomeGestureResolver.nextFocusMode(graph.store.prefs.value.focusMode)
+        graph.store.updatePrefs { it.copy(focusMode = next) }
+        Toast.makeText(this, "Focus: ${FocusModeFilter.label(next)}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openFeedPage() {
+        if (feedPageEnabled) {
+            pager.setCurrentItem(0, true)
+        } else {
+            Toast.makeText(this, "Enable Dashboard Feed in Settings › Smartspace & Feed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun toggleCurrentHomeEditMode() {
+        if (hasActiveEditMode()) {
+            exitAllEditModes()
+        } else {
+            val pageId = currentPagerPageIds.getOrNull(currentHomePageIndex())
+                ?: currentPagerPageIds.firstOrNull()
+                ?: return
+            setHomeEditMode(pageId, true)
         }
     }
 

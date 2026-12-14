@@ -7,10 +7,13 @@ import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
 import android.net.Uri
 import android.os.Process
+import android.os.UserHandle
+import android.os.UserManager
 import android.provider.Settings
 import android.view.View
 import android.widget.Toast
 import com.orbit.launcher.core.OrbitStore
+import com.orbit.launcher.core.WorkspaceItem
 
 /**
  * Centralized launch helper with ActivityOptions clip-reveal animations and launch count tracking.
@@ -20,6 +23,7 @@ class AppLauncher(
     private val store: OrbitStore
 ) {
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
+    private val userManager = context.getSystemService(UserManager::class.java)
 
     fun launch(entry: AppEntry, sourceView: View? = null) {
         val options = sourceView?.let {
@@ -51,6 +55,56 @@ class AppLauncher(
         }.onFailure {
             Toast.makeText(context, "Unable to open shortcut", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun resolveUserHandle(userSerial: Long): UserHandle {
+        if (userSerial <= 0L) return Process.myUserHandle()
+        return runCatching {
+            userManager?.getUserForSerialNumber(userSerial)
+        }.getOrNull() ?: Process.myUserHandle()
+    }
+
+    fun userSerialFor(user: UserHandle?): Long {
+        val target = user ?: Process.myUserHandle()
+        return runCatching {
+            userManager?.getSerialNumberForUser(target)
+        }.getOrNull() ?: 0L
+    }
+
+    fun launchPinnedShortcut(shortcut: WorkspaceItem.Shortcut, sourceView: View? = null): Boolean {
+        val la = launcherApps ?: return false
+        val options = sourceView?.let {
+            ActivityOptions.makeClipRevealAnimation(it, 0, 0, it.width, it.height).toBundle()
+        }
+        val user = resolveUserHandle(shortcut.userSerial)
+        val started = runCatching {
+            la.startShortcut(shortcut.packageName, shortcut.shortcutId, null, options, user)
+            true
+        }.getOrDefault(false)
+        if (!started) {
+            Toast.makeText(context, "Shortcut \"${shortcut.label}\" is unavailable", Toast.LENGTH_SHORT).show()
+        }
+        return started
+    }
+
+    /**
+     * Registers [shortcut] as pinned with Android's LauncherApps when Orbit holds shortcut host permission,
+     * preserving any already-pinned shortcut IDs for that package.
+     */
+    fun pinDynamicShortcut(shortcut: ShortcutInfo): Boolean {
+        val la = launcherApps ?: return false
+        if (!runCatching { la.hasShortcutHostPermission() }.getOrDefault(false)) return false
+        return runCatching {
+            val existing = la.getShortcuts(
+                LauncherApps.ShortcutQuery()
+                    .setPackage(shortcut.`package`)
+                    .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED),
+                shortcut.userHandle
+            ).orEmpty().map { it.id }
+            val merged = (existing + shortcut.id).distinct()
+            la.pinShortcuts(shortcut.`package`, merged, shortcut.userHandle)
+            true
+        }.getOrDefault(false)
     }
 
     fun openAppInfo(entry: AppEntry) {

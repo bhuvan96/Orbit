@@ -13,9 +13,84 @@ import com.orbit.launcher.smartspace.ActiveNotificationItem
 import com.orbit.launcher.smartspace.NotificationPriority
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 
+import android.os.UserManager
+import java.util.Locale
+
 interface AsyncSearchProvider {
     suspend fun search(query: String): List<SearchResult>
     suspend fun search(query: String, matchedAppPackages: Set<String>): List<SearchResult> = search(query)
+}
+
+data class ShortcutCandidate<T>(
+    val id: String,
+    val packageName: String,
+    val userSerial: Long,
+    val shortcutLabel: String,
+    val appLabel: String,
+    val isDynamicOrPinned: Boolean = false,
+    val payload: T
+)
+
+/**
+ * Pure Kotlin ranking engine for app dynamic/manifest/pinned shortcuts.
+ * Scores shortcut label, app label, and multi-token "app shortcut" queries.
+ */
+object ShortcutRanker {
+    private val wordSplitRegex = Regex("[^\\p{L}\\p{N}]+")
+
+    fun <T> rank(
+        candidates: List<ShortcutCandidate<T>>,
+        query: String,
+        limit: Int = 4
+    ): List<ShortcutCandidate<T>> {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.length < 2 || candidates.isEmpty()) return emptyList()
+        val queryTokens = q.split(wordSplitRegex).filter { it.isNotEmpty() }
+
+        val scored = ArrayList<Pair<Int, ShortcutCandidate<T>>>(candidates.size)
+        for (c in candidates) {
+            val sLabel = c.shortcutLabel.trim().lowercase(Locale.US)
+            if (sLabel.isEmpty()) continue
+            val aLabel = c.appLabel.trim().lowercase(Locale.US)
+            val combined = "$aLabel $sLabel".trim()
+
+            val baseScore = when {
+                sLabel == q -> 150
+                sLabel.startsWith(q) -> 120
+                combined.startsWith(q) -> 110
+                sLabel.split(wordSplitRegex).any { it.startsWith(q) } -> 95
+                queryTokens.size >= 2 && allTokensMatch(queryTokens, aLabel, sLabel) -> 90
+                sLabel.contains(q) -> 70
+                aLabel.isNotEmpty() && aLabel.startsWith(q) -> 55
+                else -> 0
+            }
+            if (baseScore <= 0) continue
+            val bonus = if (c.isDynamicOrPinned) 5 else 0
+            scored += (baseScore + bonus) to c
+        }
+
+        scored.sortWith(
+            compareByDescending<Pair<Int, ShortcutCandidate<T>>> { it.first }
+                .thenBy { it.second.shortcutLabel.lowercase(Locale.US) }
+        )
+
+        val out = ArrayList<ShortcutCandidate<T>>(limit)
+        val seen = HashSet<String>(limit * 2)
+        for ((_, c) in scored) {
+            val dedupeKey = "${c.packageName}/${c.id}@${c.userSerial}"
+            if (seen.add(dedupeKey)) {
+                out += c
+                if (out.size >= limit) break
+            }
+        }
+        return out
+    }
+
+    private fun allTokensMatch(tokens: List<String>, appLabel: String, shortcutLabel: String): Boolean {
+        val words = (appLabel.split(wordSplitRegex) + shortcutLabel.split(wordSplitRegex))
+            .filter { it.isNotEmpty() }
+        return tokens.all { tok -> words.any { it.startsWith(tok) } }
+    }
 }
 
 class ShortcutSearchProvider(
@@ -24,38 +99,52 @@ class ShortcutSearchProvider(
 ) : AsyncSearchProvider {
 
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
+    private val userManager = context.getSystemService(UserManager::class.java)
 
     override suspend fun search(query: String): List<SearchResult> {
         val la = launcherApps ?: return emptyList()
-        if (query.length < 2) return emptyList()
+        if (query.trim().length < 2) return emptyList()
         val hasPerm = runCatching { la.hasShortcutHostPermission() }.getOrDefault(false)
         if (!hasPerm) return emptyList()
 
-        val q = query.lowercase()
-        val out = ArrayList<SearchResult.ShortcutResult>(6)
+        val candidates = ArrayList<ShortcutCandidate<android.content.pm.ShortcutInfo>>(32)
         runCatching {
             val queryFlags = LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
                 LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
                 LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
-            val sq = LauncherApps.ShortcutQuery().setQueryFlags(queryFlags)
-            val shortcuts = la.getShortcuts(sq, Process.myUserHandle()).orEmpty()
             val byPkg = catalog.snapshot.value.apps.associateBy { it.key.packageName }
-            for (s in shortcuts) {
-                val label = (s.shortLabel ?: s.longLabel)?.toString()?.trim().orEmpty()
-                if (label.isEmpty()) continue
-                if (label.lowercase().contains(q)) {
+            val profiles = runCatching { la.profiles }.getOrNull().orEmpty()
+                .ifEmpty { listOf(Process.myUserHandle()) }
+            for (profile in profiles) {
+                val quiet = runCatching { userManager?.isQuietModeEnabled(profile) == true }.getOrDefault(false)
+                if (quiet) continue
+                val serial = runCatching { userManager?.getSerialNumberForUser(profile) ?: 0L }.getOrDefault(0L)
+                val sq = LauncherApps.ShortcutQuery().setQueryFlags(queryFlags)
+                val shortcuts = runCatching { la.getShortcuts(sq, profile) }.getOrNull().orEmpty()
+                for (s in shortcuts) {
+                    val label = (s.shortLabel ?: s.longLabel)?.toString()?.trim().orEmpty()
+                    if (label.isEmpty()) continue
                     val appLabel = byPkg[s.`package`]?.label ?: s.`package`
-                    out += SearchResult.ShortcutResult(
-                        id = "sc_${s.`package`}_${s.id}",
-                        shortcut = s,
-                        label = label,
-                        appLabel = appLabel
+                    candidates += ShortcutCandidate(
+                        id = s.id,
+                        packageName = s.`package`,
+                        userSerial = serial,
+                        shortcutLabel = label,
+                        appLabel = appLabel,
+                        isDynamicOrPinned = s.isDynamic || s.isPinned,
+                        payload = s
                     )
-                    if (out.size >= 3) break
                 }
             }
         }
-        return out
+        return ShortcutRanker.rank(candidates, query, limit = 4).map { c ->
+            SearchResult.ShortcutResult(
+                id = "sc_${c.packageName}_${c.id}_${c.userSerial}",
+                shortcut = c.payload,
+                label = c.shortcutLabel,
+                appLabel = c.appLabel
+            )
+        }
     }
 }
 

@@ -64,13 +64,14 @@ class DragRootFrameLayout @JvmOverloads constructor(
 enum class DragOrigin {
     HOME_PAGE,
     DOCK,
-    FOLDER
+    FOLDER,
+    DRAWER
 }
 
 /**
  * Activity-scoped continuous drag-and-drop coordinator supporting single-gesture dragging
- * across Home screens, the bottom Dock, and open Folders, with velocity/dwell-gated slot reflow
- * and spring-physics lift & drop-settle.
+ * across Home screens, the bottom Dock, open Folders, and the App Drawer, with velocity/dwell-gated
+ * slot reflow and spring-physics lift & drop-settle.
  */
 class WorkspaceDragController(
     private val context: Context,
@@ -84,7 +85,8 @@ class WorkspaceDragController(
     private val dockView: DockView? = null,
     private val onCommitDropToDock: ((DragOrigin, Int, String?, String, AppKey?, Int) -> Unit)? = null,
     private val onCommitDockToHome: ((dockItemId: String, targetPageIdx: Int, targetSlotIndex: Int, mergeTargetItemId: String?) -> Unit)? = null,
-    private val onCommitFolderToHome: ((folderId: String, appKey: AppKey, targetPageIdx: Int, targetSlotIndex: Int, mergeTargetItemId: String?) -> Unit)? = null
+    private val onCommitFolderToHome: ((folderId: String, appKey: AppKey, targetPageIdx: Int, targetSlotIndex: Int, mergeTargetItemId: String?) -> Unit)? = null,
+    private val onCommitDrawerToHome: ((appKey: AppKey, targetPageIdx: Int, targetSlotIndex: Int, mergeTargetItemId: String?) -> Unit)? = null
 ) {
     var isDragging: Boolean = false
         private set
@@ -101,6 +103,7 @@ class WorkspaceDragController(
     private var sourceItemId: String = ""
     private var sourceFolderId: String? = null
     private var sourceAppKey: AppKey? = null
+    private var allowMergeForDrag: Boolean = true
     private var hoveringDock: Boolean = false
     private var dockDropIndex: Int = 0
     private var touchOffsetX: Float = 0f
@@ -210,7 +213,8 @@ class WorkspaceDragController(
             touchWindowX = touchWindowX,
             touchWindowY = touchWindowY,
             tileOffsetX = tileOffsetX,
-            tileOffsetY = tileOffsetY
+            tileOffsetY = tileOffsetY,
+            allowMerge = item !is WorkspaceItem.Shortcut
         )
     }
 
@@ -233,7 +237,8 @@ class WorkspaceDragController(
             touchWindowX = touchWindowX,
             touchWindowY = touchWindowY,
             tileOffsetX = tileOffsetX,
-            tileOffsetY = tileOffsetY
+            tileOffsetY = tileOffsetY,
+            allowMerge = item !is WorkspaceItem.Shortcut
         )
     }
 
@@ -257,7 +262,32 @@ class WorkspaceDragController(
             touchWindowX = touchWindowX,
             touchWindowY = touchWindowY,
             tileOffsetX = tileOffsetX,
-            tileOffsetY = tileOffsetY
+            tileOffsetY = tileOffsetY,
+            allowMerge = true
+        )
+    }
+
+    fun beginDrawerDrag(
+        appKey: AppKey,
+        currentPageIndex: Int,
+        tile: IconTileView,
+        touchWindowX: Float,
+        touchWindowY: Float,
+        tileOffsetX: Float,
+        tileOffsetY: Float
+    ): Boolean {
+        return startInternalDrag(
+            origin = DragOrigin.DRAWER,
+            pageIndex = currentPageIndex,
+            folderId = null,
+            appKey = appKey,
+            itemId = "drawer_drag_${appKey.storageKey}",
+            tile = tile,
+            touchWindowX = touchWindowX,
+            touchWindowY = touchWindowY,
+            tileOffsetX = tileOffsetX,
+            tileOffsetY = tileOffsetY,
+            allowMerge = true
         )
     }
 
@@ -271,7 +301,8 @@ class WorkspaceDragController(
         touchWindowX: Float,
         touchWindowY: Float,
         tileOffsetX: Float,
-        tileOffsetY: Float
+        tileOffsetY: Float,
+        allowMerge: Boolean = true
     ): Boolean {
         if (isDragging || isSettlingDrop) return false
         val snapshot = tile.exportDragBitmap() ?: return false
@@ -284,6 +315,7 @@ class WorkspaceDragController(
         sourceItemId = itemId
         sourceFolderId = folderId
         sourceAppKey = appKey
+        allowMergeForDrag = allowMerge
         hoveringDock = false
         dockDropIndex = 0
         touchOffsetX = tileOffsetX
@@ -476,7 +508,8 @@ class WorkspaceDragController(
             isSamePage = (dragOrigin == DragOrigin.HOME_PAGE && activePageIdx == sourcePageIdx),
             sourceItemId = sourceItemId,
             pointerSpeedDpPerSec = speedDpPerSec,
-            isFinalDrop = isFinalDrop
+            isFinalDrop = isFinalDrop,
+            allowMerge = allowMergeForDrag
         )
     }
 
@@ -614,6 +647,11 @@ class WorkspaceDragController(
                     DragOrigin.FOLDER -> {
                         if (folderId != null && appKey != null) {
                             onCommitFolderToHome?.invoke(folderId, appKey, finalPageIdx, target.slotIndex, mergeTargetId)
+                        }
+                    }
+                    DragOrigin.DRAWER -> {
+                        if (appKey != null) {
+                            onCommitDrawerToHome?.invoke(appKey, finalPageIdx, target.slotIndex, mergeTargetId)
                         }
                     }
                 }

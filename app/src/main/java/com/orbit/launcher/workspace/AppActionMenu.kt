@@ -72,7 +72,8 @@ object AppActionMenu {
         isMindful: Boolean = false,
         hasSwipeDownShortcut: Boolean = false,
         onToggleMindful: ((AppEntry) -> Unit)? = null,
-        onConfigureSwipeDown: ((AppEntry) -> Unit)? = null
+        onConfigureSwipeDown: ((AppEntry) -> Unit)? = null,
+        onPinShortcut: ((ShortcutInfo) -> Unit)? = null
     ) {
         val palette = OrbitTheme.resolve(context)
         fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
@@ -232,21 +233,42 @@ object AppActionMenu {
                 shortcutsContainer.removeAllViews()
                 valid.forEachIndexed { idx, sc ->
                     val label = (sc.shortLabel ?: sc.longLabel)?.toString().orEmpty()
-                    shortcutsContainer.addView(
-                        OrbitUi.sheetActionRow(
-                            context = context,
-                            palette = palette,
-                            iconRes = R.drawable.ic_sparkle,
-                            title = label,
-                            subtitle = "App shortcut",
-                            pos = OrbitUi.SegmentPos.forIndex(idx, valid.size),
-                            tintPrimary = true,
-                            bottomMarginDp = if (idx < valid.lastIndex) 2 else 0
-                        ) {
-                            sheet.dismiss()
-                            appLauncher.launchShortcut(sc)
+                    val row = OrbitUi.sheetActionRow(
+                        context = context,
+                        palette = palette,
+                        iconRes = R.drawable.ic_sparkle,
+                        title = label,
+                        subtitle = "App shortcut",
+                        pos = OrbitUi.SegmentPos.forIndex(idx, valid.size),
+                        tintPrimary = true,
+                        bottomMarginDp = if (idx < valid.lastIndex) 2 else 0
+                    ) {
+                        sheet.dismiss()
+                        appLauncher.launchShortcut(sc)
+                    }
+                    if (onPinShortcut != null) {
+                        val pinChip = TextView(context).apply {
+                            text = "Pin"
+                            textSize = 12f
+                            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                            setTextColor(palette.onPrimaryContainer)
+                            setPadding(dp(11), dp(6), dp(11), dp(6))
+                            background = OrbitUi.rippleCard(palette.primaryContainer, dp(14).toFloat(), palette)
+                            contentDescription = "Pin $label to Home"
+                            setOnClickListener {
+                                sheet.dismiss()
+                                onPinShortcut(sc)
+                            }
                         }
-                    )
+                        row.addView(
+                            pinChip,
+                            LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { marginStart = dp(8) }
+                        )
+                    }
+                    shortcutsContainer.addView(row)
                 }
                 shortcutsContainer.visibility = View.VISIBLE
             }
