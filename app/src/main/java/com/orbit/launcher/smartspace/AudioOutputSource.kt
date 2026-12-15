@@ -537,6 +537,7 @@ class AudioOutputSource(private val context: Context) {
         if (!routerCallbacksRegistered) return
         routerCallbacksRegistered = false
         scope.launch {
+            if (routerCallbacksRegistered || (active && fullDiscoveryActive)) return@launch
             runCatching {
                 val router = MediaRouter2.getInstance(context)
                 router.unregisterRouteCallback(routeCallback)
@@ -576,7 +577,8 @@ class AudioOutputSource(private val context: Context) {
 
     fun switchToDevice(device: AudioOutputDevice, fallbackContext: Context) {
         switchJob?.cancel()
-        switchJob = scope.launch {
+        var currentJob: Job? = null
+        currentJob = scope.launch {
             try {
                 val router = runCatching { MediaRouter2.getInstance(context) }.getOrNull()
                 if (router == null) {
@@ -664,11 +666,12 @@ class AudioOutputSource(private val context: Context) {
                     }
                 }
             } finally {
-                if (!fullDiscoveryActive && routerCallbacksRegistered) {
+                if (switchJob === currentJob && !fullDiscoveryActive && routerCallbacksRegistered) {
                     unregisterRouterCallbacksAsync()
                 }
             }
         }
+        switchJob = currentJob
     }
 
     private fun releaseStaleNonSystemControllers(router: MediaRouter2) {

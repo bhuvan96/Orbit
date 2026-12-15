@@ -25,6 +25,7 @@ import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.smartspace.AudioOutputController
 import com.orbit.launcher.smartspace.AudioOutputDevice
+import kotlinx.coroutines.CoroutineScope
 import java.util.UUID
 
 /**
@@ -34,6 +35,7 @@ import java.util.UUID
 internal class WorkspaceActionsCoordinator(
     private val context: Context,
     private val graph: AppGraph,
+    private val uiScope: CoroutineScope,
     private val currentHomePageIndexProvider: () -> Int,
     private val updateLayoutWithEditUndo: ((OrbitLayout) -> OrbitLayout) -> Unit,
     private val onSetHomeEditMode: (pageId: String, enabled: Boolean) -> Unit,
@@ -713,7 +715,7 @@ internal class WorkspaceActionsCoordinator(
         AudioOutputSheet.show(
             context = context,
             snapshotFlow = graph.smartspace.audioOutputSource.snapshot,
-            scope = graph.processScope,
+            scope = uiScope,
             activeMedia = graph.smartspace.mediaSource.media.value,
             palette = OrbitTheme.resolve(context),
             onSelectDevice = { device -> switchAudioDevice(device) },

@@ -26,6 +26,7 @@ import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SmartAppPredictor
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -61,7 +62,8 @@ object DockResolver {
         activeMediaPackage: String? = null,
         audioAppPackages: Set<String> = emptySet(),
         routineStats: Map<String, AppRoutineHistogram> = emptyMap(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
     ): List<ResolvedDockSlot> {
         val slotCap = maxSlots.coerceIn(2, 5)
         if (!showRecentDockApp) {
@@ -90,7 +92,7 @@ object DockResolver {
                     (routineStats[entry.key.storageKey]?.audio ?: 0) > 0
             }
             val predictedAudioEntry = if (activeAudioEntry == null && audioEligible.isNotEmpty() && routineStats.isNotEmpty()) {
-                val ctx = SmartAppPredictor.resolveContext(nowMs = nowMs, audioConnected = true)
+                val ctx = SmartAppPredictor.resolveContext(nowMs = nowMs, audioConnected = true, timeZone = timeZone)
                 SmartAppPredictor.predict(
                     candidates = audioEligible,
                     launchCounts = launchCounts,
@@ -123,7 +125,11 @@ object DockResolver {
         }
 
         val smartCandidate = if (routineStats.isNotEmpty()) {
-            val ctx = SmartAppPredictor.resolveContext(nowMs = nowMs, audioConnected = bluetoothAudioConnected)
+            val ctx = SmartAppPredictor.resolveContext(
+                nowMs = nowMs,
+                audioConnected = bluetoothAudioConnected,
+                timeZone = timeZone
+            )
             SmartAppPredictor.predict(
                 candidates = eligibleByKey.values.toList(),
                 launchCounts = launchCounts,

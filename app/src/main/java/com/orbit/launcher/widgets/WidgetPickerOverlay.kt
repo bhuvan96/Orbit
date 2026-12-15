@@ -814,6 +814,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
                 sheetContainer.scaleY = 1f
                 sheetContainer.alpha = 1f
                 scrimView.alpha = 1f
+                PlatformCapabilities.clearRefreshRateHint(this)
                 onBlurProgress?.invoke(0f)
                 onClosed?.invoke()
             }
@@ -838,6 +839,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         sheetContainer.scaleY = 1f
         sheetContainer.alpha = 1f
         scrimView.alpha = 1f
+        PlatformCapabilities.clearRefreshRateHint(this)
         if (wasOpen) {
             onBlurProgress?.invoke(0f)
             onClosed?.invoke()
@@ -1271,6 +1273,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         loadJob = null
         previewCache.evictAll()
         cancelSheetSprings()
+        PlatformCapabilities.clearRefreshRateHint(this)
         super.onDetachedFromWindow()
     }
 

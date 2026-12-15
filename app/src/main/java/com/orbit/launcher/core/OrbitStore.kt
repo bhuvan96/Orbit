@@ -134,7 +134,7 @@ class OrbitStore internal constructor(
                     is WriteCommand.EncodeAndPersist -> cmd.encode
                     is WriteCommand.DeferredMutation -> synchronized(stateLock) { cmd.action() }
                 }
-                val entries = encoder?.invoke().orEmpty()
+                val entries = runCatching { encoder?.invoke() }.getOrNull().orEmpty()
                 if (entries.isNotEmpty()) {
                     runCatching { backend.write(entries) }
                 }

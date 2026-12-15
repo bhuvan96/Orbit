@@ -303,6 +303,7 @@ class LauncherActivity : AppCompatActivity() {
         workspaceActions = WorkspaceActionsCoordinator(
             context = this,
             graph = graph,
+            uiScope = lifecycleScope,
             currentHomePageIndexProvider = { currentHomePageIndex() },
             updateLayoutWithEditUndo = { transform -> updateLayoutWithEditUndo(transform) },
             onSetHomeEditMode = { pageId, enabled -> setHomeEditMode(pageId, enabled) },

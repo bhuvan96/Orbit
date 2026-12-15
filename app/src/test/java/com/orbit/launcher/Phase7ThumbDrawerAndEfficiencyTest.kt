@@ -321,7 +321,8 @@ class Phase7ThumbDrawerAndEfficiencyTest {
             bluetoothAudioConnected = true,
             activeMediaPackage = null,
             audioAppPackages = setOf(podcasts.key.packageName, music.key.packageName),
-            nowMs = timeAt(2026, Calendar.JUNE, 15, 8, utc)
+            nowMs = timeAt(2026, Calendar.JUNE, 15, 8, utc),
+            timeZone = utc
         )
         val morningSlot = morningBt.filterIsInstance<ResolvedDockSlot.RecentSuggestion>().single()
         assertEquals(podcasts.key, morningSlot.entry.key)
@@ -338,7 +339,8 @@ class Phase7ThumbDrawerAndEfficiencyTest {
             bluetoothAudioConnected = true,
             activeMediaPackage = music.key.packageName,
             audioAppPackages = setOf(podcasts.key.packageName, music.key.packageName),
-            nowMs = timeAt(2026, Calendar.JUNE, 15, 8, utc)
+            nowMs = timeAt(2026, Calendar.JUNE, 15, 8, utc),
+            timeZone = utc
         )
         val activeSlot = activeOverride.filterIsInstance<ResolvedDockSlot.RecentSuggestion>().single()
         assertEquals(music.key, activeSlot.entry.key)
@@ -412,7 +414,8 @@ class Phase7ThumbDrawerAndEfficiencyTest {
             hiddenApps = emptySet(),
             showRecentDockApp = true,
             maxSlots = 5,
-            nowMs = timeAt(2026, Calendar.JUNE, 15, 8, utc)
+            nowMs = timeAt(2026, Calendar.JUNE, 15, 8, utc),
+            timeZone = utc
         )
         val dynamicSlot = resolved.filterIsInstance<ResolvedDockSlot.RecentSuggestion>().single()
         assertEquals(morningApp.key, dynamicSlot.entry.key)

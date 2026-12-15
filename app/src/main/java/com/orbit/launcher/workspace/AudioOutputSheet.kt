@@ -59,6 +59,16 @@ object AudioOutputSheet {
         }
 
         var collectJob: Job? = null
+        var dismissed = false
+        var renderLatest: ((AudioOutputSnapshot) -> Unit)? = null
+
+        fun finishDismiss() {
+            if (dismissed) return
+            dismissed = true
+            collectJob?.cancel()
+            collectJob = null
+            onDismiss()
+        }
 
         val sheet = OrbitUi.createBottomSheet(
             context = context,
@@ -235,6 +245,7 @@ object AudioOutputSheet {
                 }
             }
 
+            renderLatest = ::renderDevices
             renderDevices(initialSnapshot)
             root.addView(
                 devicesContainer,
@@ -243,16 +254,6 @@ object AudioOutputSheet {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
-
-            collectJob = scope.launch(Dispatchers.Main.immediate) {
-                var lastRendered = initialSnapshot
-                snapshotFlow.collect { latest ->
-                    if (latest != lastRendered) {
-                        lastRendered = latest
-                        renderDevices(latest)
-                    }
-                }
-            }
 
             val actionsRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -301,10 +302,28 @@ object AudioOutputSheet {
             root.addView(actionsRow)
         }
         sheet.setOnDismissListener {
-            collectJob?.cancel()
-            collectJob = null
-            onDismiss()
+            finishDismiss()
         }
-        sheet.show()
+        val shown = runCatching { sheet.show() }.isSuccess
+        if (!shown) {
+            finishDismiss()
+            return
+        }
+        collectJob = scope.launch(Dispatchers.Main.immediate) {
+            var lastRendered = initialSnapshot
+            try {
+                snapshotFlow.collect { latest ->
+                    if (latest != lastRendered) {
+                        lastRendered = latest
+                        renderLatest?.invoke(latest)
+                    }
+                }
+            } finally {
+                if (!dismissed) {
+                    runCatching { if (sheet.isShowing) sheet.dismiss() }
+                    finishDismiss()
+                }
+            }
+        }
     }
 }

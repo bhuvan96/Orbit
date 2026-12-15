@@ -414,7 +414,7 @@ internal class ExternalDragPreviewController(
             extHoveredCell = nearestCell
             showDropHighlight(cellRect)
             // Strict gate: never commit isMerge during a fast pass unless already armed on this cell
-            extDropTarget = if (extHoveredMerge && extHoveredCell == nearestCell && canMergeWithOcc && occItem != null) {
+            extDropTarget = if (extHoveredMerge && extHoveredCell == nearestCell && canMergeWithOcc) {
                 ExternalDropTarget(slotIndex = nearestCell, isMerge = true, targetItemId = occItem.id)
             } else {
                 ExternalDropTarget(slotIndex = nearestCell, isMerge = false, targetItemId = null)
