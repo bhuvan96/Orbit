@@ -86,15 +86,15 @@ class Phase7ThumbDrawerAndEfficiencyTest {
             SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.LENS_CHAIN) { true }
         )
         assertEquals(
-            SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY,
+            SearchLaunchStep.GOOGLE_LENS_URI,
             SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.LENS_CHAIN) {
                 it != SearchLaunchStep.STANDALONE_LENS_APP
             }
         )
         assertEquals(
-            SearchLaunchStep.GOOGLE_LENS_URI,
+            SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY,
             SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.LENS_CHAIN) {
-                it == SearchLaunchStep.GOOGLE_LENS_URI || it == SearchLaunchStep.WEB_LENS_FALLBACK
+                it != SearchLaunchStep.STANDALONE_LENS_APP && it != SearchLaunchStep.GOOGLE_LENS_URI
             }
         )
         assertEquals(
@@ -367,6 +367,9 @@ class Phase7ThumbDrawerAndEfficiencyTest {
 
         val drawerBrowseOnSecondaryPage = drawerSearchOnSecondaryPage.copy(drawerSearchActive = false)
         assertEquals(PredictiveBackTarget.DRAWER, BackTargetResolver.resolve(drawerBrowseOnSecondaryPage))
+
+        val editModeOnSecondaryPage = drawerBrowseOnSecondaryPage.copy(drawerOpen = false, editModeActive = true)
+        assertEquals(PredictiveBackTarget.NONE, BackTargetResolver.resolve(editModeOnSecondaryPage))
     }
 
     @Test

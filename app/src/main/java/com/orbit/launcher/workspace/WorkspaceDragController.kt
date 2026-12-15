@@ -793,7 +793,7 @@ class WorkspaceDragController(
         val ghostW = if (dragGhost.width > 0) dragGhost.width.toFloat() else dp(72).toFloat()
         val ghostH = if (dragGhost.height > 0) dragGhost.height.toFloat() else dp(84).toFloat()
         val probeWindowX = rootWindowLoc[0] + (rootX - touchOffsetX) + ghostW * 0.5f
-        val probeWindowY = rootWindowLoc[1] + (rootY - touchOffsetY) + ghostH * 0.5f
+        val probeWindowY = rootWindowLoc[1] + (rootY - touchOffsetY + liftOffsetY) + ghostH * 0.5f
 
         // 2. Live Widget / New Widget drag mode
         if (dragOrigin == DragOrigin.WIDGET || dragOrigin == DragOrigin.NEW_WIDGET) {

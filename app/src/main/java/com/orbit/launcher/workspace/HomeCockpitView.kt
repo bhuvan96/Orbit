@@ -103,6 +103,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastTopInset = 0
+    private var lastBottomInset = 0
     private var lastBottomReservedPx = dp(184)
 
     private var interceptDownX = 0f
@@ -539,9 +540,13 @@ class HomeCockpitView @JvmOverloads constructor(
     private fun topHeaderReservePx(): Int =
         if (!isPrimaryPage && isInWidgetPlacementMode()) dp(56) else 0
 
-    private fun editCardTopMarginPx(): Int = lastTopInset + dp(92)
+    private fun editCardTopMarginPx(): Int = lastTopInset + dp(88)
 
-    private fun editCardBottomMarginPx(): Int = (lastBottomReservedPx - dp(12)).coerceAtLeast(dp(108))
+    private fun editCardBottomMarginPx(): Int = if (lastBottomInset > 0) {
+        lastBottomInset + dp(106)
+    } else {
+        (lastBottomReservedPx - dp(72)).coerceAtLeast(dp(106))
+    }
 
     private fun effectiveBottomReservePx(): Int =
         if (isInWidgetPlacementMode()) (lastBottomReservedPx - dp(66)).coerceAtLeast(dp(116))
@@ -600,9 +605,15 @@ class HomeCockpitView @JvmOverloads constructor(
         }
     }
 
-    fun applySystemInsets(topInset: Int, bottomReservedPx: Int) {
-        if (lastTopInset == topInset && lastBottomReservedPx == bottomReservedPx) return
+    fun applySystemInsets(topInset: Int, bottomReservedPx: Int, bottomInsetPx: Int = 0) {
+        if (lastTopInset == topInset &&
+            lastBottomReservedPx == bottomReservedPx &&
+            lastBottomInset == bottomInsetPx
+        ) {
+            return
+        }
         lastTopInset = topInset
+        lastBottomInset = bottomInsetPx
         lastBottomReservedPx = bottomReservedPx
         syncContentPaddingAndGrid(forceRelayoutGrid = true)
     }
@@ -870,6 +881,15 @@ class HomeCockpitView @JvmOverloads constructor(
         val cols = prefs.gridColumns.coerceIn(3, 6)
         val rows = page.gridRows(isPrimaryPage, prefs.gridRows)
         val cellH = computeSharedCellHeightPx(rows)
+        val cellHDp = (cellH / resources.displayMetrics.density).toInt()
+        val labelReserveDp = if (prefs.showHomeLabels) 34 else 14
+        val tileIconSizeDp = if (editMode && !isInWidgetPlacementMode()) {
+            (cellHDp - labelReserveDp).coerceIn(36, 54)
+        } else if (prefs.showHomeLabels && cellHDp < 92) {
+            (cellHDp - labelReserveDp).coerceIn(44, 59)
+        } else {
+            59
+        }
         val effectiveWidgets = page.effectiveWidgets(cols, rows)
         val widgetBlocked = page.allBlockedWidgetSlots(cols, rows)
 
@@ -880,6 +900,7 @@ class HomeCockpitView @JvmOverloads constructor(
         unifiedGrid.columns = cols
         unifiedGrid.rows = rows
         unifiedGrid.cellHeightPx = cellH
+        unifiedGrid.iconSizePx = dp(tileIconSizeDp)
 
         val resolvedSlotsMap = page.resolveSlots(currentCapacity, widgetBlocked, cols)
         val largeFolderBlocked = HashSet<Int>()
@@ -911,7 +932,7 @@ class HomeCockpitView @JvmOverloads constructor(
         currentBlockedSlots = widgetBlocked + largeFolderBlocked
 
         val sig = buildString {
-            append(cols).append('|').append(rows).append('|').append(cellH).append('|')
+            append(cols).append('|').append(rows).append('|').append(cellH).append('|').append(tileIconSizeDp).append('|')
             append(editMode).append('|').append(isPrimaryPage).append('|').append(palette.paletteHash).append('|')
             append(prefs.focusMode.name).append('|').append(prefs.mindfulPackages.size).append('|')
             append(prefs.showHomeLabels).append('|').append(prefs.iconShape.name).append('|')
@@ -1098,7 +1119,7 @@ class HomeCockpitView @JvmOverloads constructor(
                         badgeCount = count,
                         hasPopupWidget = hasPopup,
                         showLabel = prefs.showHomeLabels,
-                        iconSizeDp = 59
+                        iconSizeDp = tileIconSizeDp
                     )
                     tile.onClick = { onAppClick?.invoke(entry, tile) }
                     tile.onLongPress = { onAppLongPress?.invoke(entry, item, tile) }
@@ -1116,7 +1137,7 @@ class HomeCockpitView @JvmOverloads constructor(
                         prefs = prefs,
                         badgeCount = folderBadges,
                         showLabel = prefs.showHomeLabels,
-                        iconSizeDp = 59
+                        iconSizeDp = tileIconSizeDp
                     )
                     if (item.isCoverFolder) {
                         tile.onClick = {
@@ -1142,7 +1163,7 @@ class HomeCockpitView @JvmOverloads constructor(
                         prefs = prefs,
                         badgeCount = count,
                         showLabel = prefs.showHomeLabels,
-                        iconSizeDp = 59
+                        iconSizeDp = tileIconSizeDp
                     )
                     tile.onClick = { onShortcutClick?.invoke(item, tile) }
                     tile.onLongPress = { onShortcutLongPress?.invoke(item, tile) }

@@ -34,9 +34,9 @@ enum class SearchLaunchStep {
 object SearchIntentChainPlanner {
     val LENS_CHAIN: List<SearchLaunchStep> = listOf(
         SearchLaunchStep.STANDALONE_LENS_APP,
+        SearchLaunchStep.GOOGLE_LENS_URI,
         SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY,
         SearchLaunchStep.GOOGLE_LEGACY_LENS_ACTIVITY,
-        SearchLaunchStep.GOOGLE_LENS_URI,
         SearchLaunchStep.WEB_LENS_FALLBACK,
         SearchLaunchStep.CAMERA_FALLBACK
     )
@@ -67,6 +67,8 @@ object GoogleSearchHelper {
     internal const val GOOGLE_LENS_PACKAGE = "com.google.ar.lens"
     internal const val GOOGLE_TRANSLATE_PACKAGE = "com.google.android.apps.translate"
 
+    private const val LENS_MAIN_ACTIVITY =
+        "com.google.android.apps.search.lens.LensActivity"
     private const val LENS_EXPORTED_ACTIVITY =
         "com.google.android.apps.search.lens.LensExportedActivity"
     private const val LENS_LEGACY_ACTIVITY =
@@ -108,10 +110,10 @@ object GoogleSearchHelper {
         }
         if (tryStartVerified(context, webSearch)) return true
 
-        val fallbackApp = context.packageManager.getLaunchIntentForPackage(GOOGLE_APP_PACKAGE)
+        val fallbackApp = safeLaunchIntentForPackage(context, GOOGLE_APP_PACKAGE)
         if (fallbackApp != null) {
             fallbackApp.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (tryStart(context, fallbackApp)) return true
+            if (tryStartVerified(context, fallbackApp)) return true
         }
 
         val browser = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
@@ -211,44 +213,58 @@ object GoogleSearchHelper {
         }
 
     /**
-     * Runs Orbit's verified Google Lens chain (avoiding deprecated `googleapp://lens` links that
-     * modern Google App builds silently swallow without opening Lens):
+     * Runs Orbit's verified Google Lens chain (compliant with Android 15+ Safer Intents):
      * 1. Standalone Google Lens package (`com.google.ar.lens`)
-     * 2. Google App exported Lens activity (`LensExportedActivity`)
-     * 3. Google App legacy Lens launcher (`LensLauncherActivity`)
-     * 4. `google://lens` verified URI
+     * 2. Official `google://lens` URI intent (Google App first, then package-agnostic)
+     * 3. Google App `LensActivity` / `LensExportedActivity` with `ACTION_VIEW` + `google://lens`
+     * 4. Google App legacy `LensLauncherActivity`
      * 5. Browser fallback (`https://lens.google.com`)
-     * 6. Camera app fallback so the Lens tap always responds meaningfully.
+     * 6. Camera app fallback so the Lens tap always responds meaningfully without crashing.
      */
-    fun openGoogleLens(context: Context): Boolean {
+    fun openGoogleLens(context: Context): Boolean = runCatching {
+        val lensUri = Uri.parse("google://lens")
         for (step in SearchIntentChainPlanner.LENS_CHAIN) {
             val handled = when (step) {
                 SearchLaunchStep.STANDALONE_LENS_APP -> {
-                    val launch = context.packageManager
-                        .getLaunchIntentForPackage(GOOGLE_LENS_PACKAGE)
+                    val launch = safeLaunchIntentForPackage(context, GOOGLE_LENS_PACKAGE)
                         ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    launch != null && tryStart(context, launch)
-                }
-
-                SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY -> {
-                    val intent = Intent(Intent.ACTION_MAIN).apply {
-                        component = ComponentName(GOOGLE_APP_PACKAGE, LENS_EXPORTED_ACTIVITY)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    tryStartVerified(context, intent)
-                }
-
-                SearchLaunchStep.GOOGLE_LEGACY_LENS_ACTIVITY -> {
-                    val intent = Intent(Intent.ACTION_MAIN).apply {
-                        component = ComponentName(GOOGLE_APP_PACKAGE, LENS_LEGACY_ACTIVITY)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    tryStartVerified(context, intent)
+                    launch != null && tryStartVerified(context, launch)
                 }
 
                 SearchLaunchStep.GOOGLE_LENS_URI -> {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("google://lens")).apply {
+                    val scoped = Intent(Intent.ACTION_VIEW, lensUri).apply {
                         setPackage(GOOGLE_APP_PACKAGE)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (tryStartVerified(context, scoped)) {
+                        true
+                    } else {
+                        val generic = Intent(Intent.ACTION_VIEW, lensUri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        tryStartVerified(context, generic)
+                    }
+                }
+
+                SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY -> {
+                    val primary = Intent(Intent.ACTION_VIEW, lensUri).apply {
+                        component = ComponentName(GOOGLE_APP_PACKAGE, LENS_MAIN_ACTIVITY)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (tryStartVerified(context, primary)) {
+                        true
+                    } else {
+                        val exported = Intent(Intent.ACTION_VIEW, lensUri).apply {
+                            component = ComponentName(GOOGLE_APP_PACKAGE, LENS_EXPORTED_ACTIVITY)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        tryStartVerified(context, exported)
+                    }
+                }
+
+                SearchLaunchStep.GOOGLE_LEGACY_LENS_ACTIVITY -> {
+                    val intent = Intent(Intent.ACTION_VIEW, lensUri).apply {
+                        component = ComponentName(GOOGLE_APP_PACKAGE, LENS_LEGACY_ACTIVITY)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     tryStartVerified(context, intent)
@@ -270,49 +286,54 @@ object GoogleSearchHelper {
 
                 else -> false
             }
-            if (handled) return true
+            if (handled) return@runCatching true
         }
-        Toast.makeText(context, "Google Lens unavailable", Toast.LENGTH_SHORT).show()
-        return false
-    }
+        runCatching {
+            Toast.makeText(context, "Google Lens unavailable", Toast.LENGTH_SHORT).show()
+        }
+        false
+    }.getOrDefault(false)
 
-    fun openSongSearch(context: Context): Boolean {
+    fun openSongSearch(context: Context): Boolean = runCatching {
         val googleMusic = Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH").apply {
             setPackage(GOOGLE_APP_PACKAGE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (tryStartVerified(context, googleMusic)) return true
+        if (tryStartVerified(context, googleMusic)) return@runCatching true
 
         val genericMusic = Intent("android.intent.action.MUSIC_SEARCH").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (tryStartVerified(context, genericMusic)) return true
+        if (tryStartVerified(context, genericMusic)) return@runCatching true
 
-        return openVoiceSearch(context)
-    }
+        openVoiceSearch(context)
+    }.getOrDefault(false)
 
-    fun openTranslate(context: Context): Boolean {
-        val translateLaunch = context.packageManager
-            .getLaunchIntentForPackage(GOOGLE_TRANSLATE_PACKAGE)
+    fun openTranslate(context: Context): Boolean = runCatching {
+        val translateLaunch = safeLaunchIntentForPackage(context, GOOGLE_TRANSLATE_PACKAGE)
             ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        if (translateLaunch != null && tryStart(context, translateLaunch)) return true
+        if (translateLaunch != null && tryStartVerified(context, translateLaunch)) return@runCatching true
 
         val webTranslate = Intent(Intent.ACTION_VIEW, Uri.parse("https://translate.google.com")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (tryStartVerified(context, webTranslate)) return true
+        if (tryStartVerified(context, webTranslate)) return@runCatching true
 
-        val lensLaunch = context.packageManager
-            .getLaunchIntentForPackage(GOOGLE_LENS_PACKAGE)
+        val lensLaunch = safeLaunchIntentForPackage(context, GOOGLE_LENS_PACKAGE)
             ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        if (lensLaunch != null && tryStart(context, lensLaunch)) return true
+        if (lensLaunch != null && tryStartVerified(context, lensLaunch)) return@runCatching true
 
-        Toast.makeText(context, "Google Translate not installed", Toast.LENGTH_SHORT).show()
-        return false
-    }
+        runCatching {
+            Toast.makeText(context, "Google Translate not installed", Toast.LENGTH_SHORT).show()
+        }
+        false
+    }.getOrDefault(false)
+
+    private fun safeLaunchIntentForPackage(context: Context, packageName: String): Intent? =
+        runCatching { context.packageManager.getLaunchIntentForPackage(packageName) }.getOrNull()
 
     fun canResolve(context: Context, intent: Intent): Boolean {
-        val pm = context.packageManager
+        val pm = runCatching { context.packageManager }.getOrNull() ?: return false
         val isExplicitComponent = intent.component != null
         val resolved = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -324,7 +345,26 @@ object GoogleSearchHelper {
                     ?: if (isExplicitComponent) pm.resolveActivity(intent, 0) else null
             }
         }.getOrNull() ?: return false
-        return resolved.activityInfo?.exported != false
+        val info = resolved.activityInfo ?: return false
+        if (!info.exported || !info.enabled) return false
+        if (info.applicationInfo?.enabled == false) return false
+        val state = runCatching {
+            pm.getComponentEnabledSetting(ComponentName(info.packageName, info.name))
+        }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        if (state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+            state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+            state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+        ) {
+            return false
+        }
+        val reqPerm = info.permission
+        if (!reqPerm.isNullOrEmpty() &&
+            runCatching { context.checkSelfPermission(reqPerm) }.getOrDefault(PackageManager.PERMISSION_DENIED) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return true
     }
 
     private fun tryStartVerified(context: Context, intent: Intent): Boolean {

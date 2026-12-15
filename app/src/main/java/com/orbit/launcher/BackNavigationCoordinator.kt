@@ -38,7 +38,8 @@ internal data class BackNavigationState(
     val currentPagerItem: Int,
     val primaryPageIndex: Int = 0,
     val widgetPickerOpen: Boolean = false,
-    val drawerSearchActive: Boolean = false
+    val drawerSearchActive: Boolean = false,
+    val editModeActive: Boolean = false
 )
 
 /**
@@ -53,6 +54,7 @@ internal object BackTargetResolver {
         state.folderOpen -> PredictiveBackTarget.FOLDER
         state.drawerOpen && state.drawerSearchActive -> PredictiveBackTarget.DRAWER_SEARCH
         state.drawerOpen -> PredictiveBackTarget.DRAWER
+        state.editModeActive -> PredictiveBackTarget.NONE
         else -> {
             val homeIndex = (if (state.feedPageEnabled) 1 else 0) + state.primaryPageIndex.coerceAtLeast(0)
             if (state.currentPagerItem != homeIndex) PredictiveBackTarget.PAGER_RETURN else PredictiveBackTarget.NONE
@@ -184,7 +186,8 @@ internal class BackNavigationCoordinator(
             currentPagerItem = pager.currentItem,
             primaryPageIndex = primaryPageIndexProvider(),
             widgetPickerOpen = widgetPickerOverlay?.isOpen == true,
-            drawerSearchActive = drawerSheet.isOpen && drawerSheet.hasActiveSearch()
+            drawerSearchActive = drawerSheet.isOpen && drawerSheet.hasActiveSearch(),
+            editModeActive = homePagesProvider().any { it.isEditMode() || it.isInWidgetPlacementMode() }
         )
     )
 }

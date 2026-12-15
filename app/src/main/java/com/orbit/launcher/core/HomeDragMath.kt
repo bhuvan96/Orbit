@@ -33,18 +33,18 @@ enum class EditGestureIntent {
  * Edit Mode swipe-vs-hold disambiguation, and monotonic overlay blur math.
  */
 object HomeDragMath {
-    const val MERGE_CORE_ENTER_FACTOR = 0.22f
-    const val MERGE_CORE_EXIT_FACTOR = 0.27f
+    const val MERGE_CORE_ENTER_FACTOR = 0.32f
+    const val MERGE_CORE_EXIT_FACTOR = 0.38f
     const val DEFAULT_SPEED_DEFER_DP_PER_SEC = 720f
     const val EDIT_HOLD_LIFT_MS = 160L
-    const val MERGE_HOLD_RING_MS = 220L
-    const val DISPLACE_DWELL_MS = 65L
+    const val MERGE_HOLD_RING_MS = 160L
+    const val DISPLACE_DWELL_MS = 150L
     const val IDLE_SETTLE_MS = 55L
 
     /**
-     * Classifies pointer position relative to [slot] with a tightened 44% center core
-     * (±0.22 width/height) and entry/exit hysteresis (±0.27 once actively arming/merging)
-     * so normal reordering never accidentally triggers folder creation.
+     * Classifies pointer position relative to [slot] with a centered icon core
+     * (±0.32 width/height) and entry/exit hysteresis (±0.38 once actively arming/merging)
+     * so intentional drops onto an app group cleanly while outer-rim hovers displace.
      */
     fun classifyCellZone(
         x: Float,
@@ -60,6 +60,21 @@ object HomeDragMath {
         val insideMerge = abs(x - slot.centerX) <= slot.width * radiusFactor &&
             abs(y - slot.centerY) <= slot.height * radiusFactor
         return if (insideMerge) DragCellZone.MERGE_CORE else DragCellZone.DISPLACE_EDGE
+    }
+
+    /**
+     * Decides whether releasing the finger ([isFinalDrop]) over an occupied cell should commit
+     * a folder merge. Preserves an already-armed merge against slight thumb-lift roll onto the
+     * cell rim, and honors intentional center drops directly inside [DragCellZone.MERGE_CORE].
+     */
+    fun shouldCommitMergeOnFinalDrop(
+        zone: DragCellZone,
+        alreadyArmedOnSameCell: Boolean,
+        canMergeWithOcc: Boolean
+    ): Boolean {
+        if (!canMergeWithOcc) return false
+        if (alreadyArmedOnSameCell) return true
+        return zone == DragCellZone.MERGE_CORE
     }
 
     fun shouldDeferReflowForSpeed(

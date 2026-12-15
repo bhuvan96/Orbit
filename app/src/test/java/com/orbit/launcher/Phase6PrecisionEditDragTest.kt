@@ -13,12 +13,12 @@ class Phase6PrecisionEditDragTest {
 
     @Test
     fun phase6TimingAndGeometryConstantsMatchSpec() {
-        assertEquals(0.22f, HomeDragMath.MERGE_CORE_ENTER_FACTOR, 0.0001f)
-        assertEquals(0.27f, HomeDragMath.MERGE_CORE_EXIT_FACTOR, 0.0001f)
+        assertEquals(0.32f, HomeDragMath.MERGE_CORE_ENTER_FACTOR, 0.0001f)
+        assertEquals(0.38f, HomeDragMath.MERGE_CORE_EXIT_FACTOR, 0.0001f)
         assertEquals(720f, HomeDragMath.DEFAULT_SPEED_DEFER_DP_PER_SEC, 0.0001f)
         assertEquals(160L, HomeDragMath.EDIT_HOLD_LIFT_MS)
-        assertEquals(220L, HomeDragMath.MERGE_HOLD_RING_MS)
-        assertEquals(65L, HomeDragMath.DISPLACE_DWELL_MS)
+        assertEquals(160L, HomeDragMath.MERGE_HOLD_RING_MS)
+        assertEquals(150L, HomeDragMath.DISPLACE_DWELL_MS)
         assertEquals(55L, HomeDragMath.IDLE_SETTLE_MS)
     }
 
@@ -80,25 +80,25 @@ class Phase6PrecisionEditDragTest {
     @Test
     fun tightenedMergeCorePreventsAccidentalGroupingNearTileEdges() {
         val slot = DragSlotRect(100f, 200f, 200f, 300f) // center (150, 250)
-        // Boundary of 44% core (+/-22px) -> [128..172] x [228..272]
+        // Boundary of 64% core (+/-32px) -> [118..182] x [218..282]
         assertEquals(
             DragCellZone.MERGE_CORE,
-            HomeDragMath.classifyCellZone(172f, 250f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
+            HomeDragMath.classifyCellZone(182f, 250f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
         )
-        // Just outside 44% core (23px off center) -> DISPLACE_EDGE
+        // Just outside 64% core (33px off center) -> DISPLACE_EDGE
         assertEquals(
             DragCellZone.DISPLACE_EDGE,
-            HomeDragMath.classifyCellZone(173f, 250f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
+            HomeDragMath.classifyCellZone(183f, 250f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
         )
-        // Once arming/merging, hysteresis keeps MERGE_CORE up to +/-27px (177px)
+        // Once arming/merging, hysteresis keeps MERGE_CORE up to +/-38px (188px)
         assertEquals(
             DragCellZone.MERGE_CORE,
-            HomeDragMath.classifyCellZone(177f, 250f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
+            HomeDragMath.classifyCellZone(188f, 250f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
         )
-        // Beyond +/-27px exits merge back to safe displace
+        // Beyond +/-38px exits merge back to safe displace
         assertEquals(
             DragCellZone.DISPLACE_EDGE,
-            HomeDragMath.classifyCellZone(178f, 250f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
+            HomeDragMath.classifyCellZone(189f, 250f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
         )
     }
 

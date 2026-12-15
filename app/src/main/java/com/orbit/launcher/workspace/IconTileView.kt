@@ -302,14 +302,7 @@ class IconTileView @JvmOverloads constructor(
         val px = dp(iconSizeDp)
         val innerPx = if (isSuggestedRecent) (px * 0.84f).roundToInt() else px
         contentDescription = if (isSuggestedRecent) "${entry.label} (Recent)" else entry.label
-        iconView.layoutParams = (iconView.layoutParams as FrameLayout.LayoutParams).apply {
-            width = innerPx
-            height = innerPx
-        }
-        iconFrame.layoutParams = (iconFrame.layoutParams as LayoutParams).apply {
-            width = px + dp(8)
-            height = px + dp(8)
-        }
+        applyIconFrameSizing(px, innerPx)
 
         if (isSuggestedRecent) {
             val ringSize = px + dp(4)
@@ -365,14 +358,7 @@ class IconTileView @JvmOverloads constructor(
         iconSizeDp: Int = 59
     ) {
         val px = dp(iconSizeDp)
-        iconView.layoutParams = (iconView.layoutParams as FrameLayout.LayoutParams).apply {
-            width = px
-            height = px
-        }
-        iconFrame.layoutParams = (iconFrame.layoutParams as LayoutParams).apply {
-            width = px + dp(8)
-            height = px + dp(8)
-        }
+        applyIconFrameSizing(px)
         recentRing.visibility = GONE
         contentDescription = folder.title
 
@@ -428,14 +414,7 @@ class IconTileView @JvmOverloads constructor(
         iconSizeDp: Int = 59
     ) {
         val px = dp(iconSizeDp)
-        iconView.layoutParams = (iconView.layoutParams as FrameLayout.LayoutParams).apply {
-            width = px
-            height = px
-        }
-        iconFrame.layoutParams = (iconFrame.layoutParams as LayoutParams).apply {
-            width = px + dp(8)
-            height = px + dp(8)
-        }
+        applyIconFrameSizing(px)
         recentRing.visibility = GONE
         popupCue.visibility = GONE
         contentDescription = "${shortcut.label} shortcut"
@@ -461,6 +440,28 @@ class IconTileView @JvmOverloads constructor(
         }
 
         updateBadgeCount(badgeCount, palette)
+    }
+
+    private fun applyIconFrameSizing(px: Int, innerPx: Int = px) {
+        iconView.layoutParams = (iconView.layoutParams as FrameLayout.LayoutParams).apply {
+            width = innerPx
+            height = innerPx
+        }
+        val frameSize = px + dp(8)
+        iconFrame.layoutParams = (iconFrame.layoutParams as LayoutParams).apply {
+            width = frameSize
+            height = frameSize
+        }
+        mergeHighlight.layoutParams = (mergeHighlight.layoutParams as FrameLayout.LayoutParams).apply {
+            width = frameSize
+            height = frameSize
+        }
+        val ringSize = px + dp(10)
+        mergeProgressRing.layoutParams = (mergeProgressRing.layoutParams as FrameLayout.LayoutParams).apply {
+            width = ringSize
+            height = ringSize
+        }
+        labelView.textSize = if (px <= dp(46)) 11f else 12f
     }
 
     fun updateBadgeCount(badgeCount: Int, palette: OrbitPalette) {

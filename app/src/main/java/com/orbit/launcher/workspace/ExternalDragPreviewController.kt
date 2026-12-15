@@ -446,7 +446,7 @@ internal class ExternalDragPreviewController(
                 mainHandler.removeCallbacks(extDisplaceDwellRunnable)
                 pendingDisplaceSlot = -1
                 if (extHoveredMerge && extHoveredCell == nearestCell) {
-                    // Already committed after the 220ms ring filled
+                    // Already committed after the hold ring filled
                     extDropTarget = ExternalDropTarget(
                         slotIndex = nearestCell,
                         isMerge = true,
@@ -461,8 +461,24 @@ internal class ExternalDragPreviewController(
                 val targetItem = occItem!!
 
                 if (isFinalDrop) {
-                    // Strict gate: if the user released BEFORE the 220ms hold-to-group ring finished,
-                    // NEVER silently merge into a folder—safely displace & place instead!
+                    if (HomeDragMath.shouldCommitMergeOnFinalDrop(
+                            zone = zone,
+                            alreadyArmedOnSameCell = extHoveredMerge && extHoveredCell == nearestCell,
+                            canMergeWithOcc = canMergeWithOcc
+                        )
+                    ) {
+                        cancelMergeRingAnimator()
+                        extHoveredMerge = true
+                        extMergeCandidateCell = nearestCell
+                        hideDropHighlightOnly()
+                        resetTilePreviewPositions()
+                        extDropTarget = ExternalDropTarget(
+                            slotIndex = nearestCell,
+                            isMerge = true,
+                            targetItemId = targetItem.id
+                        )
+                        return
+                    }
                     cancelMergeRingAnimator()
                     extMergeCandidateCell = -1
                     extDropTarget = ExternalDropTarget(
@@ -476,6 +492,8 @@ internal class ExternalDragPreviewController(
                     return
                 }
 
+                // Pull target tile right back under the dragged icon if edge-approach started parting it
+                resetTilePreviewPositions()
                 // Ring is filling: keep drop target safely set to non-merge displace until ring finishes
                 extDropTarget = ExternalDropTarget(
                     slotIndex = nearestCell,
@@ -490,6 +508,20 @@ internal class ExternalDragPreviewController(
             }
 
             DragCellZone.DISPLACE_EDGE -> {
+                if (isFinalDrop && HomeDragMath.shouldCommitMergeOnFinalDrop(
+                        zone = zone,
+                        alreadyArmedOnSameCell = extHoveredMerge && extHoveredCell == nearestCell,
+                        canMergeWithOcc = canMergeWithOcc
+                    )
+                ) {
+                    // Preserve an already-armed merge on the same cell against slight thumb-lift roll
+                    extDropTarget = ExternalDropTarget(
+                        slotIndex = nearestCell,
+                        isMerge = true,
+                        targetItemId = occItem!!.id
+                    )
+                    return
+                }
                 if (extHoveredMerge || extMergeCandidateCell >= 0) disarmExternalMerge()
 
                 extHoveredCell = nearestCell

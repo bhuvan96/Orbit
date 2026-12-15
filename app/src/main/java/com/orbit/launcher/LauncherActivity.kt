@@ -22,6 +22,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.orbit.launcher.apps.AppEntry
@@ -125,6 +126,7 @@ class LauncherActivity : AppCompatActivity() {
     private var lastTopInset: Int = 0
     private var lastBottomInset: Int = 0
     private var lastAppliedHomeTopInset: Int = -1
+    private var lastAppliedHomeBottomInset: Int = -1
     private var lastAppliedHomeReservedBottom: Int = -1
     private var bottomChromeHeight: Int = 0
     private var iconsPrewarmed: Boolean = false
@@ -807,15 +809,17 @@ class LauncherActivity : AppCompatActivity() {
         val reservedBottom = maxOf(bottomChromeHeight, lastBottomInset + dp(164)) + dp(22)
         if (!force &&
             lastTopInset == lastAppliedHomeTopInset &&
+            lastBottomInset == lastAppliedHomeBottomInset &&
             reservedBottom == lastAppliedHomeReservedBottom
         ) {
             return
         }
         lastAppliedHomeTopInset = lastTopInset
+        lastAppliedHomeBottomInset = lastBottomInset
         lastAppliedHomeReservedBottom = reservedBottom
-        homePageViews.values.forEach { it.applySystemInsets(lastTopInset, reservedBottom) }
+        homePageViews.values.forEach { it.applySystemInsets(lastTopInset, reservedBottom, lastBottomInset) }
         if (::editAddPageCard.isInitialized) {
-            editAddPageCard.applyCardInsets(lastTopInset, reservedBottom)
+            editAddPageCard.applyCardInsets(lastTopInset, reservedBottom, lastBottomInset)
         }
     }
 
@@ -858,7 +862,9 @@ class LauncherActivity : AppCompatActivity() {
             tapToMoveOverlay.dismiss()
             pendingTapToMove = null
         }
-        exitAllEditModes()
+        if (hasActiveEditMode() || homePageViews.values.any { it.isInWidgetPlacementMode() }) {
+            exitAllEditModes()
+        }
         feedPane.onFeedHidden()
         graph.smartspace.audioOutputSource.releaseUiDiscovery("feed")
         graph.smartspace.onInactive()
@@ -1128,17 +1134,19 @@ class LauncherActivity : AppCompatActivity() {
         }
         dockView.isExternalDragActive = { ::dragController.isInitialized && dragController.isDragging }
         dockView.onOpenPalette = { initial -> paletteOverlay.open(initial) }
-        dockView.onOpenGoogleSearch = { GoogleSearchHelper.openGoogleSearchBox(this) }
-        dockView.onOpenVoiceSearch = launchVoiceSearch
-        dockView.onOpenGoogleLens = { GoogleSearchHelper.openGoogleLens(this) }
+        dockView.onOpenGoogleSearch = { runCatching { GoogleSearchHelper.openGoogleSearchBox(this) } }
+        dockView.onOpenVoiceSearch = { runCatching { launchVoiceSearch() } }
+        dockView.onOpenGoogleLens = { runCatching { GoogleSearchHelper.openGoogleLens(this) } }
         dockView.onQuickActionClick = { action ->
-            when (action) {
-                DockSearchAction.LENS -> GoogleSearchHelper.openGoogleLens(this)
-                DockSearchAction.VOICE -> launchVoiceSearch()
-                DockSearchAction.SONG_SEARCH -> GoogleSearchHelper.openSongSearch(this)
-                DockSearchAction.TRANSLATE -> GoogleSearchHelper.openTranslate(this)
-                DockSearchAction.FLASHLIGHT -> SystemCommands.execute(this, "flashlight")
-                DockSearchAction.QUICK_NOTE -> paletteOverlay.open("note ")
+            runCatching {
+                when (action) {
+                    DockSearchAction.LENS -> GoogleSearchHelper.openGoogleLens(this)
+                    DockSearchAction.VOICE -> launchVoiceSearch()
+                    DockSearchAction.SONG_SEARCH -> GoogleSearchHelper.openSongSearch(this)
+                    DockSearchAction.TRANSLATE -> GoogleSearchHelper.openTranslate(this)
+                    DockSearchAction.FLASHLIGHT -> SystemCommands.execute(this, "flashlight")
+                    DockSearchAction.QUICK_NOTE -> paletteOverlay.open("note ")
+                }
             }
         }
         dockView.onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
@@ -1524,7 +1532,7 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         val reservedBottom = maxOf(bottomChromeHeight, lastBottomInset + dp(164)) + dp(22)
-        view.applySystemInsets(lastTopInset, reservedBottom)
+        view.applySystemInsets(lastTopInset, reservedBottom, lastBottomInset)
         view.setUndoRedoState(editModeUndoStack.canUndo, editModeUndoStack.canRedo)
         if (hasActiveEditMode()) {
             view.setEditMode(true)
@@ -2009,8 +2017,34 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
+    private fun snapPagerToCurrentItem() {
+        val rv = pager.getChildAt(0) as? RecyclerView ?: return
+        val count = pagerAdapter.itemCount
+        if (count <= 0) return
+        val target = pager.currentItem.coerceIn(0, count - 1)
+        rv.stopScroll()
+        (rv.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(target, 0)
+            ?: rv.scrollToPosition(target)
+        if (!hasActiveEditMode()) {
+            for (i in 0 until rv.childCount) {
+                val child = rv.getChildAt(i)
+                child.scaleX = 1f
+                child.scaleY = 1f
+                child.alpha = 1f
+                child.translationX = 0f
+            }
+        }
+        pager.requestTransform()
+        val homeStart = if (feedPageEnabled) 1 else 0
+        if (target >= homeStart) {
+            val indicatorIdx = EditCarouselSlotMath.clampHomeIndex(target, feedPageEnabled, currentHomePageCount)
+            pageIndicatorView.setState(currentHomePageCount, indicatorIdx)
+        }
+    }
+
     private fun applyEditCarouselMode(enabled: Boolean) {
         val rv = pager.getChildAt(0) as? RecyclerView
+        rv?.stopScroll()
         if (enabled) {
             val availW = pager.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
             val peekPadding = (availW * 0.11f).roundToInt().coerceIn(dp(34), dp(58))
@@ -2022,6 +2056,7 @@ class LauncherActivity : AppCompatActivity() {
                 clipChildren = false
                 overScrollMode = View.OVER_SCROLL_NEVER
                 setPadding(peekPadding, 0, peekPadding, 0)
+                requestLayout()
             }
             val gapShiftPx = dp(8).toFloat()
             pager.setPageTransformer { page, position ->
@@ -2035,6 +2070,7 @@ class LauncherActivity : AppCompatActivity() {
             }
         } else {
             pager.setPageTransformer(null)
+            pager.translationX = 0f
             pager.clipToPadding = true
             pager.clipChildren = true
             rv?.apply {
@@ -2048,8 +2084,11 @@ class LauncherActivity : AppCompatActivity() {
                     child.alpha = 1f
                     child.translationX = 0f
                 }
+                requestLayout()
             }
         }
+        snapPagerToCurrentItem()
+        pager.post { snapPagerToCurrentItem() }
     }
 
     private fun syncEditCardMetadata() {
@@ -2122,6 +2161,8 @@ class LauncherActivity : AppCompatActivity() {
         graph.store.releaseProtectedEmptyPages(owner = "edit_mode")
         applyEditCarouselMode(false)
         setupPager(feedPageEnabled, graph.store.layout.value.effectivePages(), jumpToHome = false)
+        snapPagerToCurrentItem()
+        pager.post { snapPagerToCurrentItem() }
         editModeUndoStack.clear()
         refreshUndoButtons()
         syncEditCardMetadata()

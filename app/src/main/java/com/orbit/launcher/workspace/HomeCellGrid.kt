@@ -24,6 +24,7 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
     var columns: Int = 4
     var rows: Int = 4
     var cellHeightPx: Int = 0
+    var iconSizePx: Int = 0
 
     init {
         clipChildren = false
@@ -36,10 +37,10 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
      */
     fun widgetInsets(colW: Int, cellH: Int): Rect {
         val density = resources.displayMetrics.density
-        val iconSizePx = (59 * density).roundToInt()
-        val horiz = ((colW - iconSizePx) / 2).coerceIn((6 * density).roundToInt(), (18 * density).roundToInt())
+        val activeIconPx = iconSizePx.takeIf { it > 0 } ?: (59 * density).roundToInt()
+        val horiz = ((colW - activeIconPx) / 2).coerceIn((6 * density).roundToInt(), (18 * density).roundToInt())
         val top = (7 * density).roundToInt()
-        val bottom = (cellH - top - iconSizePx).coerceAtLeast((8 * density).roundToInt())
+        val bottom = (cellH - top - activeIconPx).coerceAtLeast((8 * density).roundToInt())
         return Rect(horiz, top, horiz, bottom)
     }
 

@@ -35,11 +35,11 @@ class HomeDragMathTest {
     @Test
     fun mergeCoreRequiresCenterProximity() {
         val slot = DragSlotRect(0f, 0f, 100f, 100f)
-        // 44% core = +/- 22px around center (50, 50) -> [28..72]
+        // 64% core = +/- 32px around center (50, 50) -> [18..82]
         assertTrue(HomeDragMath.isInsideMergeCore(50f, 50f, slot))
-        assertTrue(HomeDragMath.isInsideMergeCore(70f, 50f, slot))
-        assertFalse(HomeDragMath.isInsideMergeCore(75f, 50f, slot))
-        assertFalse(HomeDragMath.isInsideMergeCore(80f, 50f, slot))
+        assertTrue(HomeDragMath.isInsideMergeCore(82f, 50f, slot))
+        assertFalse(HomeDragMath.isInsideMergeCore(83f, 50f, slot))
+        assertFalse(HomeDragMath.isInsideMergeCore(90f, 50f, slot))
         assertFalse(HomeDragMath.isInsideMergeCore(10f, 10f, slot))
     }
 
@@ -72,24 +72,60 @@ class HomeDragMathTest {
             DragCellZone.EMPTY_SLOT,
             HomeDragMath.classifyCellZone(10f, 10f, slot, isOccupiedByOther = false, currentlyMergingSameCell = false)
         )
-        // Inside 22% entry radius [28..72] -> MERGE_CORE
+        // Inside 32% entry radius [18..82] -> MERGE_CORE
         assertEquals(
             DragCellZone.MERGE_CORE,
             HomeDragMath.classifyCellZone(50f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
         )
-        // Hysteresis band between 22% (72px) and 27% (77px): dx = 25 -> x = 75
+        // Hysteresis band between 32% (82px) and 38% (88px): dx = 35 -> x = 85
         assertEquals(
             DragCellZone.DISPLACE_EDGE,
-            HomeDragMath.classifyCellZone(75f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
+            HomeDragMath.classifyCellZone(85f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
         )
         assertEquals(
             DragCellZone.MERGE_CORE,
-            HomeDragMath.classifyCellZone(75f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
+            HomeDragMath.classifyCellZone(85f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
         )
-        // Outside 27% exit radius (dx = 30 -> x = 80) -> DISPLACE_EDGE even when previously merging
+        // Outside 38% exit radius (dx = 40 -> x = 90) -> DISPLACE_EDGE even when previously merging
         assertEquals(
             DragCellZone.DISPLACE_EDGE,
-            HomeDragMath.classifyCellZone(80f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
+            HomeDragMath.classifyCellZone(90f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
+        )
+    }
+
+    @Test
+    fun finalDropHonorsCenterMergeAndPreservesArmedMergeOnLiftRoll() {
+        // Direct drop inside MERGE_CORE groups into a folder
+        assertTrue(
+            HomeDragMath.shouldCommitMergeOnFinalDrop(
+                zone = DragCellZone.MERGE_CORE,
+                alreadyArmedOnSameCell = false,
+                canMergeWithOcc = true
+            )
+        )
+        // Slight thumb-lift roll into DISPLACE_EDGE preserves an already-armed merge
+        assertTrue(
+            HomeDragMath.shouldCommitMergeOnFinalDrop(
+                zone = DragCellZone.DISPLACE_EDGE,
+                alreadyArmedOnSameCell = true,
+                canMergeWithOcc = true
+            )
+        )
+        // Un-armed drop on outer rim displaces cleanly
+        assertFalse(
+            HomeDragMath.shouldCommitMergeOnFinalDrop(
+                zone = DragCellZone.DISPLACE_EDGE,
+                alreadyArmedOnSameCell = false,
+                canMergeWithOcc = true
+            )
+        )
+        // Non-mergeable targets (e.g., shortcuts) never merge
+        assertFalse(
+            HomeDragMath.shouldCommitMergeOnFinalDrop(
+                zone = DragCellZone.MERGE_CORE,
+                alreadyArmedOnSameCell = true,
+                canMergeWithOcc = false
+            )
         )
     }
 

@@ -29,6 +29,7 @@ internal class EditAddPageCardView(context: Context) : FrameLayout(context) {
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var topInsetPx: Int = 0
+    private var bottomInsetPx: Int = 0
     private var bottomReservedPx: Int = 0
 
     var onAddPageClick: (() -> Unit)? = null
@@ -84,13 +85,18 @@ internal class EditAddPageCardView(context: Context) : FrameLayout(context) {
         applyPalette(palette)
     }
 
-    fun applyCardInsets(topInset: Int, bottomReserved: Int) {
-        if (topInsetPx == topInset && bottomReservedPx == bottomReserved) return
+    fun applyCardInsets(topInset: Int, bottomReserved: Int, bottomInset: Int = 0) {
+        if (topInsetPx == topInset && bottomReservedPx == bottomReserved && bottomInsetPx == bottomInset) return
         topInsetPx = topInset
+        bottomInsetPx = bottomInset
         bottomReservedPx = bottomReserved
         val lp = cardContainer.layoutParams as LayoutParams
-        lp.topMargin = topInset + dp(92)
-        lp.bottomMargin = (bottomReserved - dp(12)).coerceAtLeast(dp(108))
+        lp.topMargin = topInset + dp(88)
+        lp.bottomMargin = if (bottomInset > 0) {
+            bottomInset + dp(106)
+        } else {
+            (bottomReserved - dp(72)).coerceAtLeast(dp(106))
+        }
         lp.marginStart = dp(4)
         lp.marginEnd = dp(4)
         cardContainer.layoutParams = lp
