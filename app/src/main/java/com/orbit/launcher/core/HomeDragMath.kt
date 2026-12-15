@@ -21,14 +21,30 @@ enum class DragCellZone {
     DISPLACE_EDGE
 }
 
+enum class EditGestureIntent {
+    STILL_PENDING,
+    PAGING_SWIPE,
+    HOLD_LIFT
+}
+
 /**
  * Pure geometry helpers for Home grid drag-to-reorder, free empty-cell placement,
- * hysteresis folder-grouping zones, and velocity-gated reflow.
+ * tightened folder-grouping zones with hysteresis, velocity-gated reflow,
+ * Edit Mode swipe-vs-hold disambiguation, and monotonic overlay blur math.
  */
 object HomeDragMath {
+    const val MERGE_CORE_ENTER_FACTOR = 0.22f
+    const val MERGE_CORE_EXIT_FACTOR = 0.27f
+    const val DEFAULT_SPEED_DEFER_DP_PER_SEC = 720f
+    const val EDIT_HOLD_LIFT_MS = 160L
+    const val MERGE_HOLD_RING_MS = 220L
+    const val DISPLACE_DWELL_MS = 65L
+    const val IDLE_SETTLE_MS = 55L
+
     /**
-     * Classifies pointer position relative to [slot] with entry/exit hysteresis so
-     * hovering near the merge boundary never flickers between Merge and Displace.
+     * Classifies pointer position relative to [slot] with a tightened 44% center core
+     * (±0.22 width/height) and entry/exit hysteresis (±0.27 once actively arming/merging)
+     * so normal reordering never accidentally triggers folder creation.
      */
     fun classifyCellZone(
         x: Float,
@@ -40,14 +56,56 @@ object HomeDragMath {
         if (slot.width <= 0f || slot.height <= 0f) return DragCellZone.NONE
         if (!isOccupiedByOther) return DragCellZone.EMPTY_SLOT
 
-        val radiusFactor = if (currentlyMergingSameCell) 0.42f else 0.36f
+        val radiusFactor = if (currentlyMergingSameCell) MERGE_CORE_EXIT_FACTOR else MERGE_CORE_ENTER_FACTOR
         val insideMerge = abs(x - slot.centerX) <= slot.width * radiusFactor &&
             abs(y - slot.centerY) <= slot.height * radiusFactor
         return if (insideMerge) DragCellZone.MERGE_CORE else DragCellZone.DISPLACE_EDGE
     }
 
-    fun shouldDeferReflowForSpeed(speedDpPerSec: Float, thresholdDpPerSec: Float = 520f): Boolean {
+    fun shouldDeferReflowForSpeed(
+        speedDpPerSec: Float,
+        thresholdDpPerSec: Float = DEFAULT_SPEED_DEFER_DP_PER_SEC
+    ): Boolean {
         return speedDpPerSec > thresholdDpPerSec
+    }
+
+    /**
+     * Disambiguates immediate horizontal page swipes from intentional short-hold icon lifting
+     * inside Edit Mode. Horizontal motion past touch slop before [holdThresholdMs] immediately
+     * releases to the screen carousel; staying stationary until [holdThresholdMs] lifts the icon.
+     */
+    fun classifyEditSwipeVsHold(
+        dxPx: Float,
+        dyPx: Float,
+        elapsedMs: Long,
+        touchSlopPx: Float,
+        holdThresholdMs: Long = EDIT_HOLD_LIFT_MS
+    ): EditGestureIntent {
+        val absDx = abs(dxPx)
+        val absDy = abs(dyPx)
+        val safeSlop = touchSlopPx.coerceAtLeast(1f)
+        if (elapsedMs < holdThresholdMs) {
+            if (absDx > safeSlop * 0.65f && absDx >= absDy * 0.9f) {
+                return EditGestureIntent.PAGING_SWIPE
+            }
+            return EditGestureIntent.STILL_PENDING
+        }
+        if (absDx <= safeSlop && absDy <= safeSlop) {
+            return EditGestureIntent.HOLD_LIFT
+        }
+        return if (absDx >= absDy * 0.9f) EditGestureIntent.PAGING_SWIPE else EditGestureIntent.STILL_PENDING
+    }
+
+    /**
+     * Computes monotonic overlay blur progress so a dismissing overlay never causes the
+     * coordinator to snap blur/dim back up to 1f mid-close.
+     */
+    fun resolveOverlayBlurProgress(
+        requestedProgress: Float?,
+        otherNonClosingOverlayOpen: Boolean
+    ): Float {
+        if (otherNonClosingOverlayOpen) return 1f
+        return (requestedProgress ?: 0f).coerceIn(0f, 1f)
     }
 
     /**
@@ -101,13 +159,13 @@ object HomeDragMath {
     }
 
     /**
-     * Generous inner center core (68% width x 68% height around cell center) so dragging one
-     * app onto another reliably activates folder grouping.
+     * Tightened inner center core (44% width x 44% height around cell center) so dragging
+     * past an app does not unintentionally trigger folder grouping.
      */
     fun isInsideMergeCore(x: Float, y: Float, slot: DragSlotRect): Boolean {
         if (slot.width <= 0f || slot.height <= 0f) return false
-        return abs(x - slot.centerX) <= slot.width * 0.34f &&
-            abs(y - slot.centerY) <= slot.height * 0.34f
+        return abs(x - slot.centerX) <= slot.width * MERGE_CORE_ENTER_FACTOR &&
+            abs(y - slot.centerY) <= slot.height * MERGE_CORE_ENTER_FACTOR
     }
 
     /**

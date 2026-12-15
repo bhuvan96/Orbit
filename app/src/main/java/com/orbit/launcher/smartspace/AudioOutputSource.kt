@@ -363,6 +363,15 @@ class AudioOutputSource(private val context: Context) {
     private var routerCallbacksRegistered = false
 
     @Volatile
+    private var mediaDiscoveryRequested = false
+
+    @Volatile
+    private var uiDiscoveryRequested = false
+
+    private val fullDiscoveryActive: Boolean
+        get() = mediaDiscoveryRequested || uiDiscoveryRequested
+
+    @Volatile
     private var pendingTransferRouteId: String? = null
 
     @Volatile
@@ -373,7 +382,7 @@ class AudioOutputSource(private val context: Context) {
 
     private val routeCallback = object : MediaRouter2.RouteCallback() {
         override fun onRoutesUpdated(routes: MutableList<MediaRoute2Info>) {
-            if (active) refresh()
+            if (active && fullDiscoveryActive) refresh()
         }
     }
 
@@ -428,8 +437,19 @@ class AudioOutputSource(private val context: Context) {
         pendingFallbackContext = null
     }
 
-    fun onActive() {
-        if (active) return
+    /**
+     * Activates lightweight passive audio route detection (AudioDeviceCallback + BT connection
+     * broadcasts, zero MediaRouter2 radio/IPC discovery). Full route discovery is lazily armed
+     * only while media is actively playing or the user opens Feed / AudioOutputSheet.
+     */
+    fun onActive(fullDiscovery: Boolean = false) {
+        if (fullDiscovery) {
+            mediaDiscoveryRequested = true
+        }
+        if (active) {
+            syncDiscoveryState()
+            return
+        }
         active = true
         runCatching {
             audioManager?.registerAudioDeviceCallback(audioCallback, mainHandler)
@@ -453,33 +473,70 @@ class AudioOutputSource(private val context: Context) {
         refreshJob?.cancel()
         refreshJob = scope.launch {
             if (!active) return@launch
+            if (fullDiscoveryActive) {
+                runCatching {
+                    val router = MediaRouter2.getInstance(context)
+                    releaseStaleNonSystemControllers(router)
+                }
+                ensureRouterCallbacksRegistered()
+            }
+            refreshNow()
+        }
+    }
+
+    fun setMediaDiscoveryActive(enabled: Boolean) {
+        if (mediaDiscoveryRequested == enabled) return
+        mediaDiscoveryRequested = enabled
+        if (active) syncDiscoveryState()
+    }
+
+    fun setUiDiscoveryActive(enabled: Boolean) {
+        if (uiDiscoveryRequested == enabled) return
+        uiDiscoveryRequested = enabled
+        if (active) syncDiscoveryState()
+    }
+
+    private fun syncDiscoveryState() {
+        val wantFull = fullDiscoveryActive
+        if (wantFull && !routerCallbacksRegistered) {
+            refreshJob?.cancel()
+            refreshJob = scope.launch {
+                if (!active || !fullDiscoveryActive) return@launch
+                runCatching {
+                    val router = MediaRouter2.getInstance(context)
+                    releaseStaleNonSystemControllers(router)
+                }
+                ensureRouterCallbacksRegistered()
+                refreshNow()
+            }
+        } else if (!wantFull && routerCallbacksRegistered) {
+            unregisterRouterCallbacksAsync()
+        }
+    }
+
+    private fun unregisterRouterCallbacksAsync() {
+        if (!routerCallbacksRegistered) return
+        routerCallbacksRegistered = false
+        scope.launch {
             runCatching {
                 val router = MediaRouter2.getInstance(context)
-                releaseStaleNonSystemControllers(router)
+                router.unregisterRouteCallback(routeCallback)
+                router.unregisterTransferCallback(transferCallback)
             }
-            ensureRouterCallbacksRegistered()
-            refreshNow()
         }
     }
 
     fun onInactive() {
         if (!active) return
         active = false
+        mediaDiscoveryRequested = false
+        uiDiscoveryRequested = false
         refreshJob?.cancel()
         switchJob?.cancel()
         clearPendingTransfer()
         runCatching { audioManager?.unregisterAudioDeviceCallback(audioCallback) }
         runCatching { context.unregisterReceiver(receiver) }
-        if (routerCallbacksRegistered) {
-            routerCallbacksRegistered = false
-            scope.launch {
-                runCatching {
-                    val router = MediaRouter2.getInstance(context)
-                    router.unregisterRouteCallback(routeCallback)
-                    router.unregisterTransferCallback(transferCallback)
-                }
-            }
-        }
+        unregisterRouterCallbacksAsync()
     }
 
     fun refresh() {
@@ -631,9 +688,10 @@ class AudioOutputSource(private val context: Context) {
     }
 
     private fun refreshNow() {
-        val (selectedRoute, routeDevices) = readRoutes()
+        val wantFull = fullDiscoveryActive
+        val (selectedRoute, routeDevices) = if (wantFull) readRoutes() else (null to emptyList())
         val connectedOutputs = readConnectedAudioOutputs() + routeDevices
-        val bondedAudio = readBondedAudioDevices()
+        val bondedAudio = if (wantFull) readBondedAudioDevices() else emptyList()
         if (!active) return
         _snapshot.value = AudioOutputClassifier.buildSnapshot(
             selectedRouteName = selectedRoute?.first,

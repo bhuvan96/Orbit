@@ -1,5 +1,6 @@
 package com.orbit.launcher.apps
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
@@ -109,9 +110,11 @@ class IconPipeline(
     @Volatile
     private var activeStyle: IconRenderStyle = IconRenderStyle()
 
+    private val workerCount = if (Runtime.getRuntime().availableProcessors() >= 4) 2 else 1
+
     private val executor = ThreadPoolExecutor(
-        1,
-        1,
+        workerCount,
+        workerCount,
         0L,
         TimeUnit.MILLISECONDS,
         PriorityBlockingQueue()
@@ -308,6 +311,20 @@ class IconPipeline(
 
     fun clearCache() {
         cache.evictAll()
+    }
+
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                cache.evictAll()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                cache.trimToSize(maxCacheBytes / 2)
+            }
+        }
     }
 
     fun prewarm(entries: List<AppEntry>, sizePx: Int) {

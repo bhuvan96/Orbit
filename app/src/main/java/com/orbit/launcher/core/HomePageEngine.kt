@@ -337,10 +337,13 @@ internal object HomePageEngine {
         itemId: String,
         targetSlot: Int,
         capacity: Int,
-        blockedSlots: Set<Int> = emptySet()
+        blockedSlots: Set<Int> = emptySet(),
+        cols: Int = 4
     ): HomePage {
         if (capacity <= 0) return page
-        val currentSlots = resolveSlots(page, capacity, blockedSlots).toMutableMap()
+        val safeCols = cols.coerceAtLeast(1)
+        val rows = (capacity / safeCols).coerceAtLeast(1)
+        val currentSlots = resolveSlots(page, capacity, blockedSlots, safeCols).toMutableMap()
         val fittedIds = currentSlots.values.mapTo(HashSet()) { it.id }
         val overflow = page.items.filterNot { it.id in fittedIds }.map { it.withSlot(-1) }.toMutableList()
 
@@ -358,9 +361,38 @@ internal object HomePageEngine {
             movingItem = overflow.removeAt(ovIdx)
         }
 
-        val dst = nearestUnblockedSlot(targetSlot.coerceIn(0, capacity - 1), capacity, blockedSlots)
+        val otherLargeBlocked = collectLargeFolderSlots(currentSlots, safeCols, rows)
+        val hardBlocked = blockedSlots + otherLargeBlocked
+
+        if (movingItem is WorkspaceItem.Folder && movingItem.isLargeFolder) {
+            val anchor = SpatialReflowEngine.findBestLargeFolderAnchor(
+                preferredSlot = targetSlot.coerceIn(0, capacity - 1),
+                widgetBlockedSlots = hardBlocked,
+                occupiedItemSlots = emptySet(),
+                cols = safeCols,
+                rows = rows,
+                spanCols = movingItem.spanCols,
+                spanRows = movingItem.spanRows
+            ) ?: return page
+            val nextSlots = placeLargeFolderWithParting(
+                currentSlots = currentSlots,
+                overflow = overflow,
+                folder = movingItem,
+                anchor = anchor,
+                hardBlocked = hardBlocked,
+                cols = safeCols,
+                rows = rows,
+                capacity = capacity
+            )
+            val merged = nextSlots.entries
+                .sortedBy { it.key }
+                .map { (slotIdx, it) -> it.withSlot(slotIdx) } + overflow
+            return page.copy(items = merged)
+        }
+
+        val dst = nearestUnblockedSlot(targetSlot.coerceIn(0, capacity - 1), capacity, hardBlocked)
             ?: return page
-        insertIntoSlotMap(currentSlots, overflow, movingItem, dst, oldSlot, capacity, blockedSlots)
+        insertIntoSlotMap(currentSlots, overflow, movingItem, dst, oldSlot, capacity, hardBlocked)
         val merged = currentSlots.entries
             .sortedBy { it.key }
             .map { (slotIdx, it) -> it.withSlot(slotIdx) } + overflow
@@ -372,10 +404,13 @@ internal object HomePageEngine {
         item: WorkspaceItem,
         targetSlot: Int,
         capacity: Int,
-        blockedSlots: Set<Int> = emptySet()
+        blockedSlots: Set<Int> = emptySet(),
+        cols: Int = 4
     ): HomePage {
         if (capacity <= 0) return page.copy(items = page.items + item.withSlot(-1))
-        val currentSlots = resolveSlots(page, capacity, blockedSlots).toMutableMap()
+        val safeCols = cols.coerceAtLeast(1)
+        val rows = (capacity / safeCols).coerceAtLeast(1)
+        val currentSlots = resolveSlots(page, capacity, blockedSlots, safeCols).toMutableMap()
         val fittedIds = currentSlots.values.mapTo(HashSet()) { it.id }
         val overflow = page.items.filterNot { it.id in fittedIds }.map { it.withSlot(-1) }.toMutableList()
 
@@ -387,13 +422,105 @@ internal object HomePageEngine {
             overflow.removeAll { it.id == item.id }
         }
 
-        val dst = nearestUnblockedSlot(targetSlot.coerceIn(0, capacity - 1), capacity, blockedSlots)
+        val otherLargeBlocked = collectLargeFolderSlots(currentSlots, safeCols, rows)
+        val hardBlocked = blockedSlots + otherLargeBlocked
+
+        if (item is WorkspaceItem.Folder && item.isLargeFolder) {
+            val anchor = SpatialReflowEngine.findBestLargeFolderAnchor(
+                preferredSlot = targetSlot.coerceIn(0, capacity - 1),
+                widgetBlockedSlots = hardBlocked,
+                occupiedItemSlots = emptySet(),
+                cols = safeCols,
+                rows = rows,
+                spanCols = item.spanCols,
+                spanRows = item.spanRows
+            ) ?: return page.copy(items = page.items + item.withSlot(-1))
+            val nextSlots = placeLargeFolderWithParting(
+                currentSlots = currentSlots,
+                overflow = overflow,
+                folder = item,
+                anchor = anchor,
+                hardBlocked = hardBlocked,
+                cols = safeCols,
+                rows = rows,
+                capacity = capacity
+            )
+            val merged = nextSlots.entries
+                .sortedBy { it.key }
+                .map { (slotIdx, it) -> it.withSlot(slotIdx) } + overflow
+            return page.copy(items = merged)
+        }
+
+        val dst = nearestUnblockedSlot(targetSlot.coerceIn(0, capacity - 1), capacity, hardBlocked)
             ?: return page.copy(items = page.items + item.withSlot(-1))
-        insertIntoSlotMap(currentSlots, overflow, item, dst, oldSlot, capacity, blockedSlots)
+        insertIntoSlotMap(currentSlots, overflow, item, dst, oldSlot, capacity, hardBlocked)
         val merged = currentSlots.entries
             .sortedBy { it.key }
             .map { (slotIdx, it) -> it.withSlot(slotIdx) } + overflow
         return page.copy(items = merged)
+    }
+
+    private fun collectLargeFolderSlots(
+        slots: Map<Int, WorkspaceItem>,
+        cols: Int,
+        rows: Int
+    ): Set<Int> {
+        val out = HashSet<Int>()
+        for ((slotIdx, item) in slots) {
+            if (item is WorkspaceItem.Folder && item.isLargeFolder) {
+                out += SpatialReflowEngine.folderOccupiedSlots(slotIdx, item.spanCols, item.spanRows, cols, rows)
+            }
+        }
+        return out
+    }
+
+    private fun placeLargeFolderWithParting(
+        currentSlots: Map<Int, WorkspaceItem>,
+        overflow: MutableList<WorkspaceItem>,
+        folder: WorkspaceItem.Folder,
+        anchor: Int,
+        hardBlocked: Set<Int>,
+        cols: Int,
+        rows: Int,
+        capacity: Int
+    ): MutableMap<Int, WorkspaceItem> {
+        val footprint = SpatialReflowEngine.folderOccupiedSlots(
+            anchorSlot = anchor,
+            spanCols = folder.spanCols,
+            spanRows = folder.spanRows,
+            cols = cols,
+            rows = rows
+        )
+        val nextSlots = LinkedHashMap<Int, WorkspaceItem>(currentSlots.size + 1)
+        val oneByOneBySlot = LinkedHashMap<Int, WorkspaceItem>()
+        for ((slotIdx, existing) in currentSlots) {
+            if (existing is WorkspaceItem.Folder && existing.isLargeFolder) {
+                nextSlots[slotIdx] = existing.withSlot(slotIdx)
+            } else {
+                oneByOneBySlot[slotIdx] = existing
+            }
+        }
+        nextSlots[anchor] = folder.withSlot(anchor)
+
+        val shiftedById = SpatialReflowEngine.computePartingPreviewShifts(
+            occupiedSlots = oneByOneBySlot.mapValues { it.value.id },
+            footprintSlots = footprint,
+            otherBlockedSlots = hardBlocked,
+            capacity = capacity
+        )
+        val bumped = ArrayList<WorkspaceItem>()
+        for ((origSlot, existing) in oneByOneBySlot) {
+            val resolvedSlot = shiftedById[existing.id] ?: origSlot
+            if (resolvedSlot in 0 until capacity && !nextSlots.containsKey(resolvedSlot)) {
+                nextSlots[resolvedSlot] = existing.withSlot(resolvedSlot)
+            } else {
+                bumped += existing.withSlot(-1)
+            }
+        }
+        if (bumped.isNotEmpty()) {
+            overflow.addAll(0, bumped)
+        }
+        return nextSlots
     }
 
     private fun nearestUnblockedSlot(preferred: Int, capacity: Int, blockedSlots: Set<Int>): Int? {

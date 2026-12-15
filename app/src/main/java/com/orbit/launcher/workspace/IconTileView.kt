@@ -119,6 +119,7 @@ class IconTileView @JvmOverloads constructor(
     private val iconFrame = FrameLayout(context)
     private val recentRing = View(context)
     private val mergeHighlight = View(context)
+    private val mergeProgressRing = MergeProgressRingView(context)
     private val iconView = ImageView(context)
     private val removeBadge = ImageView(context)
     private val badgeDot = View(context)
@@ -218,6 +219,12 @@ class IconTileView @JvmOverloads constructor(
         iconFrame.addView(
             mergeHighlight,
             FrameLayout.LayoutParams(iconSize + dp(8), iconSize + dp(8), Gravity.CENTER)
+        )
+
+        mergeProgressRing.visibility = GONE
+        iconFrame.addView(
+            mergeProgressRing,
+            FrameLayout.LayoutParams(iconSize + dp(10), iconSize + dp(10), Gravity.CENTER)
         )
 
         removeBadge.apply {
@@ -509,8 +516,21 @@ class IconTileView @JvmOverloads constructor(
         }
     }
 
+    fun setMergeHoldProgress(progress: Float, palette: OrbitPalette) {
+        val clamped = progress.coerceIn(0f, 1f)
+        if (clamped <= 0f) {
+            mergeProgressRing.setProgress(0f, palette)
+            mergeProgressRing.visibility = GONE
+            return
+        }
+        mergeProgressRing.visibility = VISIBLE
+        mergeProgressRing.setProgress(clamped, palette)
+    }
+
     fun setMergeHighlight(active: Boolean, palette: OrbitPalette) {
         if (active) {
+            mergeProgressRing.visibility = VISIBLE
+            mergeProgressRing.setProgress(1f, palette)
             mergeHighlightDrawable.apply {
                 cornerRadius = dp(24).toFloat()
                 setColor((0x38 shl 24) or (palette.primaryContainer and 0x00FFFFFF))
@@ -546,6 +566,8 @@ class IconTileView @JvmOverloads constructor(
                 stiffness = SpringForce.STIFFNESS_MEDIUM
             )
         } else {
+            mergeProgressRing.setProgress(0f, palette)
+            mergeProgressRing.visibility = GONE
             mergeHighlight.visibility = GONE
             mergeHighlight.scaleX = 1f
             mergeHighlight.scaleY = 1f
@@ -585,6 +607,20 @@ class IconTileView @JvmOverloads constructor(
         removeBadge.visibility = INVISIBLE
         draw(c)
         removeBadge.visibility = badgeWasVisible
+        return bmp
+    }
+
+    /**
+     * Exports only the clean icon graphic (without label or edit badges) for rendering
+     * inside the instant-snap silhouette landing indicator.
+     */
+    fun exportIconOnlyBitmap(): Bitmap? {
+        val w = iconView.width
+        val h = iconView.height
+        if (w <= 0 || h <= 0) return exportDragBitmap()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        iconView.draw(c)
         return bmp
     }
 
@@ -692,4 +728,36 @@ class IconTileView @JvmOverloads constructor(
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+    private class MergeProgressRingView(context: Context) : View(context) {
+        private var progress: Float = 0f
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.6f * resources.displayMetrics.density
+        }
+        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3.0f * resources.displayMetrics.density
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val arcRect = RectF()
+
+        fun setProgress(value: Float, palette: OrbitPalette) {
+            progress = value.coerceIn(0f, 1f)
+            trackPaint.color = (0x30 shl 24) or (palette.primary and 0x00FFFFFF)
+            arcPaint.color = palette.primary
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (progress <= 0f) return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 4f || h <= 4f) return
+            val inset = arcPaint.strokeWidth * 0.65f
+            arcRect.set(inset, inset, w - inset, h - inset)
+            canvas.drawOval(arcRect, trackPaint)
+            canvas.drawArc(arcRect, -90f, 360f * progress, false, arcPaint)
+        }
+    }
 }

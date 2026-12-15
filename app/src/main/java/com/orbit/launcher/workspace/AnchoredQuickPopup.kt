@@ -120,11 +120,13 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
         }
     }
 
+    private fun scrimTintColor(): Int =
+        if (palette.isNightMode) 0x30000000 else 0x1E000000
+
     fun promoteToInteractive() {
         if (!isOpen) return
         interactiveScrim = true
         scrim.isClickable = true
-        scrim.setBackgroundColor(if (palette.isNightMode) 0x30000000 else 0x1E000000)
     }
 
     fun showAppPopup(
@@ -437,18 +439,21 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
 
         interactiveScrim = false
         scrim.isClickable = false
-        scrim.setBackgroundColor(0x00000000)
+        scrim.setBackgroundColor(scrimTintColor())
 
         visibility = VISIBLE
         bringToFront()
         positionCardNearAnchor(anchorRect)
 
+        SpringPhysics.cancel(scrim, DynamicAnimation.ALPHA)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
         SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
+        scrim.alpha = 0f
         card.scaleX = 0.86f
         card.scaleY = 0.86f
         card.alpha = 0f
+        SpringPhysics.animate(scrim, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(card, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_HIGH)
@@ -680,6 +685,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
         val dismissToken = ++showToken
         interactiveScrim = false
         scrim.isClickable = false
+        SpringPhysics.animate(scrim, DynamicAnimation.ALPHA, 0f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(
@@ -690,6 +696,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
             onEnd = { canceled ->
                 if (canceled || dismissToken != showToken) return@animate
                 visibility = GONE
+                scrim.alpha = 0f
                 card.alpha = 1f
                 card.scaleX = 1f
                 card.scaleY = 1f
@@ -700,6 +707,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
 
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacksAndMessages(null)
+        SpringPhysics.cancel(scrim, DynamicAnimation.ALPHA)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
         SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
@@ -711,10 +719,12 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
         ++showToken
         interactiveScrim = false
         scrim.isClickable = false
+        SpringPhysics.cancel(scrim, DynamicAnimation.ALPHA)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
         SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
         visibility = GONE
+        scrim.alpha = 0f
         card.alpha = 1f
         card.scaleX = 1f
         card.scaleY = 1f

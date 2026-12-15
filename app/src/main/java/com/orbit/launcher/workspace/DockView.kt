@@ -15,6 +15,7 @@ import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.AppRoutineHistogram
 import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitLayout
@@ -22,6 +23,7 @@ import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SmartAppPredictor
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import kotlin.math.abs
@@ -57,7 +59,9 @@ object DockResolver {
         maxSlots: Int = 4,
         bluetoothAudioConnected: Boolean = false,
         activeMediaPackage: String? = null,
-        audioAppPackages: Set<String> = emptySet()
+        audioAppPackages: Set<String> = emptySet(),
+        routineStats: Map<String, AppRoutineHistogram> = emptyMap(),
+        nowMs: Long = System.currentTimeMillis()
     ): List<ResolvedDockSlot> {
         val slotCap = maxSlots.coerceIn(2, 5)
         if (!showRecentDockApp) {
@@ -98,7 +102,23 @@ object DockResolver {
             }
         }
 
-        val recentEntry = recentLaunches.firstNotNullOfOrNull { eligibleByKey[it] }
+        val smartCandidate = if (routineStats.isNotEmpty()) {
+            val ctx = SmartAppPredictor.resolveContext(nowMs = nowMs, audioConnected = bluetoothAudioConnected)
+            SmartAppPredictor.predict(
+                candidates = eligibleByKey.values.toList(),
+                launchCounts = launchCounts,
+                recentLaunches = recentLaunches,
+                routineStats = routineStats,
+                context = ctx,
+                limit = 1,
+                audioAppPackages = audioAppPackages
+            ).apps.firstOrNull()
+        } else {
+            null
+        }
+
+        val recentEntry = smartCandidate
+            ?: recentLaunches.firstNotNullOfOrNull { eligibleByKey[it] }
             ?: eligibleByKey.values
                 .asSequence()
                 .filter { (launchCounts[it.key.storageKey] ?: 0) > 0 }
@@ -182,11 +202,12 @@ class DockView @JvmOverloads constructor(
         }
         addView(dockRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        // Android 17 slimmer frosted search capsule
+        // Android 17 slimmer frosted search capsule with 44-48dp thumb-friendly icon targets
         searchPill.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(8), dp(6))
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            minimumHeight = dp(48)
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenPalette?.invoke("")
@@ -195,7 +216,10 @@ class DockView @JvmOverloads constructor(
         googleBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_google_g))
             contentDescription = "Google Search"
-            setPadding(dp(5), dp(5), dp(5), dp(5))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(9), dp(9), dp(9), dp(9))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenGoogleSearch?.invoke()
@@ -206,18 +230,25 @@ class DockView @JvmOverloads constructor(
             textSize = 14f
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(2), 0, dp(4), 0)
         }
         micBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_mic))
             contentDescription = "Voice Search"
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(9), dp(10), dp(9), dp(10))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenVoiceSearch?.invoke()
             }
         }
         quickActionBtn.apply {
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(9), dp(10), dp(9), dp(10))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 val custom = onQuickActionClick
@@ -231,18 +262,21 @@ class DockView @JvmOverloads constructor(
         settingsBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_settings))
             contentDescription = "Orbit Settings"
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(9), dp(10), dp(9), dp(10))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenSettings?.invoke()
             }
         }
 
-        searchPill.addView(googleBtn, LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(6) })
+        searchPill.addView(googleBtn, LayoutParams(dp(40), dp(44)).apply { marginEnd = dp(2) })
         searchPill.addView(searchText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        searchPill.addView(micBtn, LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(3) })
-        searchPill.addView(quickActionBtn, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(3) })
-        searchPill.addView(settingsBtn, LayoutParams(dp(30), dp(30)))
+        searchPill.addView(micBtn, LayoutParams(dp(40), dp(44)).apply { marginEnd = dp(2) })
+        searchPill.addView(quickActionBtn, LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(2) })
+        searchPill.addView(settingsBtn, LayoutParams(dp(40), dp(44)))
 
         addView(searchPill, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)
@@ -402,6 +436,7 @@ class DockView @JvmOverloads constructor(
         badges: Map<String, Int>,
         recentLaunches: List<String> = emptyList(),
         launchCounts: Map<String, Int> = emptyMap(),
+        routineStats: Map<String, com.orbit.launcher.core.AppRoutineHistogram> = emptyMap(),
         bluetoothAudioConnected: Boolean = false,
         activeMediaPackage: String? = null,
         audioAppPackages: Set<String> = emptySet()
@@ -416,6 +451,7 @@ class DockView @JvmOverloads constructor(
             catalogApps = catalog.snapshot.value.apps,
             recentLaunches = recentLaunches,
             launchCounts = launchCounts,
+            routineStats = routineStats,
             hiddenApps = prefs.hiddenApps,
             showRecentDockApp = prefs.showRecentDockApp,
             maxSlots = prefs.gridColumns.coerceIn(4, 5),

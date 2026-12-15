@@ -129,6 +129,9 @@ class SmartspaceEngine(
         clockTick
     ) { (prefs, notifs, events), (media, bt, audioOut), _ ->
         val nowMs = System.currentTimeMillis()
+        if (active) {
+            audioOutputSource.setMediaDiscoveryActive(media != null)
+        }
         scheduleNextBoundary(nowMs, prefs, notifs, events)
         SmartspacePrioritizer.buildCards(
             nowMs = nowMs,
@@ -151,7 +154,7 @@ class SmartspaceEngine(
         if (prefs.smartspaceShowCalendar) calendarSource.onActive()
         if (prefs.smartspaceShowMedia) mediaSource.onActive()
         if (prefs.smartspaceShowBluetooth) bluetoothSource.onActive()
-        audioOutputSource.onActive()
+        audioOutputSource.onActive(fullDiscovery = mediaSource.media.value != null)
         registerTimeReceiver()
         clockTick.value = System.currentTimeMillis()
     }

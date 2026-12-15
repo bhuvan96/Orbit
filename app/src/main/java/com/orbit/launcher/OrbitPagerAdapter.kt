@@ -9,6 +9,31 @@ import androidx.recyclerview.widget.RecyclerView
 internal data class PagerSlot(val id: String, val view: View)
 
 /**
+ * Pure JVM-testable slot-index math for the Home pager & Edit Mode peeking carousel
+ * (handling optional Feed at slot 0 and optional trailing "+ New Screen" ghost card).
+ */
+internal object EditCarouselSlotMath {
+    const val FEED_SLOT_ID = "__feed__"
+    const val ADD_PAGE_SLOT_ID = "__add_page__"
+
+    fun homeStartIndex(feedEnabled: Boolean): Int = if (feedEnabled) 1 else 0
+
+    fun shouldShowTrailingAddCard(inEditMode: Boolean, homePageCount: Int, maxHomePages: Int): Boolean =
+        inEditMode && homePageCount < maxHomePages
+
+    fun totalSlots(feedEnabled: Boolean, homePageCount: Int, hasTrailingAddCard: Boolean): Int =
+        homeStartIndex(feedEnabled) + homePageCount + if (hasTrailingAddCard) 1 else 0
+
+    fun isTrailingAddSlot(position: Int, feedEnabled: Boolean, homePageCount: Int, hasTrailingAddCard: Boolean): Boolean =
+        hasTrailingAddCard && position == homeStartIndex(feedEnabled) + homePageCount
+
+    fun clampHomeIndex(position: Int, feedEnabled: Boolean, homePageCount: Int): Int {
+        if (homePageCount <= 0) return 0
+        return (position - homeStartIndex(feedEnabled)).coerceIn(0, homePageCount - 1)
+    }
+}
+
+/**
  * DiffUtil-backed ViewPager2 adapter with collision-free monotonic Long stable IDs.
  */
 internal class OrbitPagerAdapter : RecyclerView.Adapter<OrbitPagerAdapter.PageVH>() {

@@ -32,13 +32,14 @@ class AppGraph(app: Application) {
             pipeline.invalidatePackages(changedPackages)
         }
     }
-    val appLauncher = AppLauncher(app, store)
-    val quickCapture = QuickCaptureStore(store)
-
     val calendarSource = CalendarSource(app)
     val mediaSource = MediaSource(app)
     val bluetoothSource = BluetoothBatterySource(app)
     val audioOutputSource = AudioOutputSource(app)
+    val appLauncher = AppLauncher(app, store) {
+        audioOutputSource.snapshot.value.activeKind != com.orbit.launcher.smartspace.AudioRouteKind.PHONE
+    }
+    val quickCapture = QuickCaptureStore(store)
     val smartspace = SmartspaceEngine(
         store = store,
         calendarSource = calendarSource,
@@ -70,12 +71,23 @@ class AppGraph(app: Application) {
 }
 
 class OrbitApp : Application() {
+    @Volatile
+    private var graphInitialized = false
+
     val graph: AppGraph by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         AppGraph(this).also {
+            graphInitialized = true
             it.store.loadAsync()
             it.catalog.start()
-            it.screenshotWatcher.start()
+            it.screenshotWatcher.syncRegistration()
             SystemCommands.ensureTorchObserver(this)
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (graphInitialized) {
+            graph.iconPipeline.trimMemory(level)
         }
     }
 }

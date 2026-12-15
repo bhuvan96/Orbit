@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import android.animation.ValueAnimator
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Bitmap
@@ -15,6 +16,8 @@ import android.util.AttributeSet
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.View
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -115,9 +118,10 @@ class WorkspaceDragController(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val topDropBar = TopDragDropZoneBar(context)
-    private val leftEdgeHint = TextView(context)
-    private val rightEdgeHint = TextView(context)
+    private val leftEdgeHint = EdgeFlipPillView(context, isLeftEdge = true)
+    private val rightEdgeHint = EdgeFlipPillView(context, isLeftEdge = false)
     private val dragGhost = ImageView(context)
+    private var edgeProgressAnim: ValueAnimator? = null
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var dragOrigin: DragOrigin = DragOrigin.HOME_PAGE
@@ -128,6 +132,10 @@ class WorkspaceDragController(
     private var sourceWidgetId: String? = null
     private var draggingWidgetColSpan: Int = 2
     private var draggingWidgetRowSpan: Int = 2
+    private val isMultiCellDrag: Boolean
+        get() = dragOrigin == DragOrigin.WIDGET ||
+            dragOrigin == DragOrigin.NEW_WIDGET ||
+            (dragOrigin == DragOrigin.HOME_PAGE && (draggingWidgetColSpan >= 2 || draggingWidgetRowSpan >= 2))
     private var pendingNewWidgetProvider: AppWidgetProviderInfo? = null
     private var sourceFolderId: String? = null
     private var sourceAppKey: AppKey? = null
@@ -151,6 +159,7 @@ class WorkspaceDragController(
     private var edgeDirection: Int = 0
     private var nextFlipAllowedAtMs: Long = 0L
     private var dragBitmap: Bitmap? = null
+    private var dragSilhouetteBitmap: Bitmap? = null
 
     private val rootWindowLoc = IntArray(2)
 
@@ -179,28 +188,22 @@ class WorkspaceDragController(
         )
 
         leftEdgeHint.apply {
-            text = "◀\nScreen"
-            textSize = 11.5f
-            gravity = Gravity.CENTER
+            setLabel("◀\nScreen")
             visibility = FrameLayout.GONE
             elevation = dp(18).toFloat()
-            setPadding(dp(4), dp(14), dp(4), dp(14))
         }
         rightEdgeHint.apply {
-            text = "▶\nScreen"
-            textSize = 11.5f
-            gravity = Gravity.CENTER
+            setLabel("▶\nScreen")
             visibility = FrameLayout.GONE
             elevation = dp(18).toFloat()
-            setPadding(dp(4), dp(14), dp(4), dp(14))
         }
         rootOverlay.addView(
             leftEdgeHint,
-            FrameLayout.LayoutParams(dp(42), dp(160), Gravity.START or Gravity.CENTER_VERTICAL)
+            FrameLayout.LayoutParams(dp(46), dp(164), Gravity.START or Gravity.CENTER_VERTICAL)
         )
         rootOverlay.addView(
             rightEdgeHint,
-            FrameLayout.LayoutParams(dp(42), dp(160), Gravity.END or Gravity.CENTER_VERTICAL)
+            FrameLayout.LayoutParams(dp(46), dp(164), Gravity.END or Gravity.CENTER_VERTICAL)
         )
 
         dragGhost.apply {
@@ -228,15 +231,8 @@ class WorkspaceDragController(
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
         topDropBar.applyPalette(palette)
-        val edgeBg = (0xCC shl 24) or (palette.primaryContainer and 0x00FFFFFF)
-        listOf(leftEdgeHint, rightEdgeHint).forEach { hint ->
-            hint.background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(edgeBg)
-                setStroke(dp(1), palette.primary)
-            }
-            hint.setTextColor(palette.onPrimaryContainer)
-        }
+        leftEdgeHint.applyPalette(palette)
+        rightEdgeHint.applyPalette(palette)
     }
 
     fun beginDrag(
@@ -577,8 +573,13 @@ class WorkspaceDragController(
         smoothedSpeedDpPerSec = 0f
         liftOffsetY = 0f
 
-        dragBitmap?.recycle()
+        recycleDragBitmaps()
         dragBitmap = snapshot
+        dragSilhouetteBitmap = if (!isMultiCellDrag && sourceView is IconTileView) {
+            sourceView.exportIconOnlyBitmap() ?: snapshot
+        } else {
+            snapshot
+        }
         dragGhost.setImageBitmap(snapshot)
         SpringPhysics.cancel(dragGhost, DynamicAnimation.TRANSLATION_X)
         SpringPhysics.cancel(dragGhost, DynamicAnimation.TRANSLATION_Y)
@@ -590,7 +591,7 @@ class WorkspaceDragController(
             width = ghostWidth.coerceAtLeast(dp(56))
             height = ghostHeight.coerceAtLeast(dp(56))
         }
-        val liftScale = if (origin == DragOrigin.WIDGET || origin == DragOrigin.NEW_WIDGET) 0.94f else 1.12f
+        val liftScale = if (isMultiCellDrag) 0.94f else 1.12f
         dragGhost.scaleX = 1f
         dragGhost.scaleY = 1f
         dragGhost.alpha = 0.96f
@@ -613,7 +614,7 @@ class WorkspaceDragController(
             stiffness = SpringForce.STIFFNESS_MEDIUM
         )
         liftAnim?.cancel()
-        val liftTargetPx = if (origin == DragOrigin.WIDGET || origin == DragOrigin.NEW_WIDGET) -dp(8).toFloat() else -dp(14).toFloat()
+        val liftTargetPx = if (isMultiCellDrag) -dp(8).toFloat() else -dp(14).toFloat()
         liftAnim = SpringPhysics.animateFloat(
             start = 0f,
             target = liftTargetPx,
@@ -632,6 +633,7 @@ class WorkspaceDragController(
         rootOverlay.requestDisallowInterceptTouchEvent(false)
 
         val srcPageView = pageProvider(pageIndex)
+        srcPageView?.setExternalDragSilhouette(dragSilhouetteBitmap, isMultiCellDrag)
         when (origin) {
             DragOrigin.HOME_PAGE -> srcPageView?.setExternalDragSourceHidden(itemId, true)
             DragOrigin.BATCH -> batchIds.forEach { srcPageView?.setExternalDragSourceHidden(it, true) }
@@ -688,7 +690,14 @@ class WorkspaceDragController(
     }
 
     fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        return isDragging
+        if (!isDragging) return false
+        // If a drag starts while a child view still holds mFirstTouchTarget (e.g. long-press drag-out
+        // from WidgetPickerOverlay) and the user lifts immediately without moving, Android cancels the
+        // child without calling onTouchEvent(ACTION_UP) on the parent. Handle terminal events right here.
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            onTouchEvent(ev)
+        }
+        return true
     }
 
     fun onTouchEvent(event: MotionEvent): Boolean {
@@ -726,7 +735,7 @@ class WorkspaceDragController(
         val vxDpPerSec = (dxPx / density) * 1000f / dtMs.toFloat()
         val targetTilt = HomeDragMath.computeVelocityTiltDeg(
             vxDpPerSec,
-            maxTiltDeg = if (dragOrigin == DragOrigin.WIDGET || dragOrigin == DragOrigin.NEW_WIDGET) 2.2f else 4.2f
+            maxTiltDeg = if (isMultiCellDrag) 2.2f else 4.2f
         )
         dragGhost.rotation = dragGhost.rotation * 0.72f + targetTilt * 0.28f
 
@@ -744,7 +753,7 @@ class WorkspaceDragController(
         if (edgeDirection == 0) {
             dispatchHoverPreview(rootX, rootY, speedDpPerSec = smoothedSpeedDpPerSec)
             if (smoothedSpeedDpPerSec > 160f) {
-                mainHandler.postDelayed(idleSettleRunnable, 110L)
+                mainHandler.postDelayed(idleSettleRunnable, HomeDragMath.IDLE_SETTLE_MS)
             }
         }
     }
@@ -770,13 +779,13 @@ class WorkspaceDragController(
                 }
             }
             hoveredTopAction = topAction
-            val shrinkScale = if (dragOrigin == DragOrigin.WIDGET || dragOrigin == DragOrigin.NEW_WIDGET) 0.78f else 0.90f
+            val shrinkScale = if (isMultiCellDrag) 0.78f else 0.90f
             SpringPhysics.animate(dragGhost, DynamicAnimation.SCALE_X, shrinkScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
             SpringPhysics.animate(dragGhost, DynamicAnimation.SCALE_Y, shrinkScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
             return
         } else if (hoveredTopAction != null) {
             hoveredTopAction = null
-            val baseScale = if (dragOrigin == DragOrigin.WIDGET || dragOrigin == DragOrigin.NEW_WIDGET) 0.94f else 1.12f
+            val baseScale = if (isMultiCellDrag) 0.94f else 1.12f
             SpringPhysics.animate(dragGhost, DynamicAnimation.SCALE_X, baseScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
             SpringPhysics.animate(dragGhost, DynamicAnimation.SCALE_Y, baseScale, stiffness = SpringForce.STIFFNESS_MEDIUM)
         }
@@ -807,7 +816,8 @@ class WorkspaceDragController(
                 rowSpan = draggingWidgetRowSpan,
                 sourceWidgetId = null,
                 allowStacking = false,
-                statusText = "Release to place ${draggingWidgetColSpan}×${draggingWidgetRowSpan} folder"
+                statusText = "Release to place ${draggingWidgetColSpan}×${draggingWidgetRowSpan} folder",
+                excludeFolderId = sourceItemId
             )
             return
         }
@@ -860,11 +870,12 @@ class WorkspaceDragController(
 
         if (nextDir == edgeDirection) return
         mainHandler.removeCallbacks(edgeFlipRunnable)
+        cancelEdgeProgressAnim()
         edgeDirection = nextDir
 
         leftEdgeHint.visibility = if (nextDir < 0) FrameLayout.VISIBLE else FrameLayout.GONE
         if (nextDir > 0) {
-            rightEdgeHint.text = if (activePageIdx >= currentPages - 1) "+ New\nScreen" else "▶\nScreen"
+            rightEdgeHint.setLabel(if (activePageIdx >= currentPages - 1) "+ New\nScreen" else "▶\nScreen")
             rightEdgeHint.visibility = FrameLayout.VISIBLE
         } else {
             rightEdgeHint.visibility = FrameLayout.GONE
@@ -877,11 +888,32 @@ class WorkspaceDragController(
                 else "Hold for Screen ${activePageIdx + 2}…"
             )
             val now = SystemClock.uptimeMillis()
-            val delay = (nextFlipAllowedAtMs - now).coerceAtLeast(380L)
+            val delay = (nextFlipAllowedAtMs - now).coerceAtLeast(420L)
+            startEdgeProgressAnim(if (nextDir < 0) leftEdgeHint else rightEdgeHint, delay)
             mainHandler.postDelayed(edgeFlipRunnable, delay)
         } else {
             pageView?.setDragStatusText(null)
         }
+    }
+
+    private fun startEdgeProgressAnim(targetPill: EdgeFlipPillView, durationMs: Long) {
+        cancelEdgeProgressAnim()
+        targetPill.setProgress(0f)
+        edgeProgressAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs.coerceAtLeast(120L)
+            interpolator = LinearInterpolator()
+            addUpdateListener { va ->
+                targetPill.setProgress(va.animatedValue as Float)
+            }
+            start()
+        }
+    }
+
+    private fun cancelEdgeProgressAnim() {
+        edgeProgressAnim?.cancel()
+        edgeProgressAnim = null
+        leftEdgeHint.setProgress(0f)
+        rightEdgeHint.setProgress(0f)
     }
 
     private fun performEdgePageFlip() {
@@ -904,6 +936,7 @@ class WorkspaceDragController(
         mainHandler.post {
             if (!isDragging) return@post
             val nextPage = pageProvider(activePageIdx)
+            nextPage?.setExternalDragSilhouette(dragSilhouetteBitmap, isMultiCellDrag)
             when (dragOrigin) {
                 DragOrigin.HOME_PAGE -> nextPage?.setExternalDragSourceHidden(
                     itemId = sourceItemId,
@@ -922,11 +955,13 @@ class WorkspaceDragController(
                 (dir > 0 && (activePageIdx < currentPages - 1 || currentPages < OrbitLayout.MAX_HOME_PAGES))
             if (edgeDirection == dir && canContinue) {
                 if (dir > 0) {
-                    rightEdgeHint.text = if (activePageIdx >= currentPages - 1) "+ New\nScreen" else "▶\nScreen"
+                    rightEdgeHint.setLabel(if (activePageIdx >= currentPages - 1) "+ New\nScreen" else "▶\nScreen")
                 }
                 nextPage?.setDragStatusText("Screen ${activePageIdx + 1} • Slide inward to place")
+                startEdgeProgressAnim(if (dir < 0) leftEdgeHint else rightEdgeHint, 680L)
                 mainHandler.postDelayed(edgeFlipRunnable, 680L)
             } else {
+                cancelEdgeProgressAnim()
                 edgeDirection = 0
                 leftEdgeHint.visibility = FrameLayout.GONE
                 rightEdgeHint.visibility = FrameLayout.GONE
@@ -1173,6 +1208,7 @@ class WorkspaceDragController(
         topDropBar.hide()
         dockView?.setDropHighlight(false)
         dockView?.setDragSourceHidden(sourceItemId, false)
+        cancelEdgeProgressAnim()
         leftEdgeHint.visibility = FrameLayout.GONE
         rightEdgeHint.visibility = FrameLayout.GONE
         edgeDirection = 0
@@ -1195,8 +1231,7 @@ class WorkspaceDragController(
         dragGhost.rotation = 0f
         dragGhost.visibility = FrameLayout.GONE
         dragGhost.setImageDrawable(null)
-        dragBitmap?.recycle()
-        dragBitmap = null
+        recycleDragBitmaps()
 
         homePager.isUserInputEnabled = true
         val wasDragging = isDragging
@@ -1299,16 +1334,82 @@ class WorkspaceDragController(
         return out
     }
 
+    private fun recycleDragBitmaps() {
+        val sil = dragSilhouetteBitmap
+        val main = dragBitmap
+        dragSilhouetteBitmap = null
+        dragBitmap = null
+        if (sil != null && sil !== main) {
+            sil.recycle()
+        }
+        main?.recycle()
+    }
+
     fun destroy() {
         mainHandler.removeCallbacks(edgeFlipRunnable)
         mainHandler.removeCallbacks(idleSettleRunnable)
+        cancelEdgeProgressAnim()
         dropSettleFallback?.let { mainHandler.removeCallbacks(it) }
         dropSettleFallback = null
         liftAnim?.cancel()
         liftAnim = null
-        dragBitmap?.recycle()
-        dragBitmap = null
+        recycleDragBitmaps()
     }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
+
+    private class EdgeFlipPillView(
+        context: Context,
+        private val isLeftEdge: Boolean
+    ) : FrameLayout(context) {
+        private val progressFill = View(context)
+        private val labelView = TextView(context)
+        private var progress: Float = 0f
+        private var palette: OrbitPalette = OrbitTheme.resolve(context)
+
+        init {
+            clipChildren = true
+            clipToOutline = true
+            addView(progressFill, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            labelView.apply {
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(4), dp(12), dp(4), dp(12))
+            }
+            addView(labelView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            applyPalette(palette)
+        }
+
+        fun setLabel(text: String) {
+            labelView.text = text
+        }
+
+        fun setProgress(value: Float) {
+            progress = value.coerceIn(0f, 1f)
+            progressFill.pivotY = height.toFloat()
+            progressFill.scaleY = progress
+            progressFill.alpha = if (progress > 0.01f) 0.55f else 0f
+        }
+
+        fun applyPalette(palette: OrbitPalette) {
+            this.palette = palette
+            val bgColor = (0xCC shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
+            val r = dp(18).toFloat()
+            val radii = if (isLeftEdge) {
+                floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+            } else {
+                floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+            }
+            background = GradientDrawable().apply {
+                cornerRadii = radii
+                setColor(bgColor)
+                setStroke(dp(1), (0x88 shl 24) or (palette.primary and 0x00FFFFFF))
+            }
+            progressFill.setBackgroundColor(palette.primary)
+            labelView.setTextColor(palette.onSurface)
+        }
+
+        private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+    }
 }

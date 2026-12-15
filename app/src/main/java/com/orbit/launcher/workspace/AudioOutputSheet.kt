@@ -35,7 +35,8 @@ object AudioOutputSheet {
         activeMedia: MediaInfo?,
         palette: OrbitPalette,
         onRefresh: () -> Unit,
-        onSelectDevice: (AudioOutputDevice) -> Unit
+        onSelectDevice: (AudioOutputDevice) -> Unit,
+        onDismiss: () -> Unit = {}
     ) {
         onRefresh()
         fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
@@ -250,6 +251,7 @@ object AudioOutputSheet {
             }
             root.addView(actionsRow)
         }
+        sheet.setOnDismissListener { onDismiss() }
         sheet.show()
     }
 }

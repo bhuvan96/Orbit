@@ -18,14 +18,15 @@ import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Event-driven zero-battery screenshot detector.
- * Registers one MediaStore ContentObserver (zero background polling or foreground service)
- * and posts instant Copy / Copy & Delete notification actions.
+ * Registers its MediaStore ContentObserver ONLY when Screenshot Quick Actions are enabled
+ * and permissions are granted, and coalesces rapid MediaStore write bursts via a 250ms debounce.
  */
 class ScreenshotWatcher(
     private val context: Context,
@@ -38,34 +39,70 @@ class ScreenshotWatcher(
     @Volatile
     private var registered = false
 
+    @Volatile
+    private var pendingInspectJob: Job? = null
+
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             if (!prefsProvider().screenshotActionsEnabled) return
             if (!ScreenshotHelper.hasScreenshotPermissions(appContext)) return
-            scope.launch {
+            pendingInspectJob?.cancel()
+            pendingInspectJob = scope.launch {
+                delay(DEBOUNCE_MS)
                 inspectMediaChange(uri, allowPendingRetry = true)
             }
         }
     }
 
     fun start() {
+        syncRegistration()
+    }
+
+    /**
+     * Dynamically aligns ContentObserver registration with user preference & permission state
+     * so disabled users incur zero MediaStore IPC wakeups.
+     */
+    fun syncRegistration() {
+        val shouldWatch = prefsProvider().screenshotActionsEnabled &&
+            ScreenshotHelper.hasScreenshotPermissions(appContext)
         synchronized(this) {
-            if (registered) return
-            runCatching {
-                appContext.contentResolver.registerContentObserver(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    true,
-                    observer
-                )
-                registered = true
+            if (shouldWatch && !registered) {
+                runCatching {
+                    appContext.contentResolver.registerContentObserver(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        true,
+                        observer
+                    )
+                    registered = true
+                }
+            } else if (!shouldWatch && registered) {
+                pendingInspectJob?.cancel()
+                pendingInspectJob = null
+                runCatching {
+                    appContext.contentResolver.unregisterContentObserver(observer)
+                }
+                registered = false
             }
         }
     }
 
+    fun stop() {
+        synchronized(this) {
+            pendingInspectJob?.cancel()
+            pendingInspectJob = null
+            if (!registered) return
+            runCatching {
+                appContext.contentResolver.unregisterContentObserver(observer)
+            }
+            registered = false
+        }
+    }
+
     fun checkLatestIfFresh() {
-        if (!prefsProvider().screenshotActionsEnabled) return
-        if (!ScreenshotHelper.hasScreenshotPermissions(appContext)) return
-        scope.launch {
+        syncRegistration()
+        if (!registered) return
+        pendingInspectJob?.cancel()
+        pendingInspectJob = scope.launch {
             inspectMediaChange(null, allowPendingRetry = true)
         }
     }
@@ -235,6 +272,7 @@ class ScreenshotWatcher(
     }
 
     companion object {
+        private const val DEBOUNCE_MS = 250L
         private const val LEGACY_CHANNEL_ID = "orbit_screenshot_actions"
         const val CHANNEL_ID = "orbit_screenshot_actions_v2"
         const val NOTIFICATION_ID = 49101

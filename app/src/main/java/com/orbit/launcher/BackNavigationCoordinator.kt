@@ -140,6 +140,7 @@ internal class BackNavigationCoordinator(
                 PlatformCapabilities.clearRefreshRateHint(pager)
             }
             activeTarget = PredictiveBackTarget.NONE
+            if (drawerSheet.isOpen && drawerSheet.handleBackPress()) return
             if (closeAllOverlays()) return
             val canceledPlacement = homePagesProvider().any { page ->
                 if (page.isInWidgetPlacementMode()) {
@@ -162,7 +163,7 @@ internal class BackNavigationCoordinator(
             paletteOpen = paletteOverlay.isOpen,
             popupWidgetOpen = popupWidgetOverlay.isOpen,
             folderOpen = folderOverlay.isOpen,
-            drawerOpen = drawerSheet.isOpen,
+            drawerOpen = drawerSheet.isOpen && !drawerSheet.hasActiveSearch(),
             feedPageEnabled = feedPageEnabledProvider(),
             currentPagerItem = pager.currentItem,
             primaryPageIndex = primaryPageIndexProvider()

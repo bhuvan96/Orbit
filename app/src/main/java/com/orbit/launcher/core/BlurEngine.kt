@@ -22,6 +22,7 @@ class BlurEngine(
     private var lastNotifiedProgress = 0f
     private var enabled = true
     private var blurFlagApplied = false
+    private var windowBgPrepared = false
     private var progressListener: ((Float) -> Unit)? = null
     private val transparentDrawable = ColorDrawable(Color.TRANSPARENT)
 
@@ -51,7 +52,7 @@ class BlurEngine(
         }
 
         val radiusPx = clamped * MAX_BLUR_RADIUS_PX
-        if (kotlin.math.abs(radiusPx - lastRadius) >= 0.75f || lastRadius < 0f) {
+        if (kotlin.math.abs(radiusPx - lastRadius) >= 0.5f || lastRadius < 0f) {
             lastRadius = radiusPx
             val effect = RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
             workspaceTargets.forEach { it.setRenderEffect(effect) }
@@ -59,22 +60,26 @@ class BlurEngine(
 
         val winBlurPx = (clamped * MAX_WINDOW_BLUR_PX).toInt()
         if (lastWindowBlurPx < 0 ||
-            kotlin.math.abs(winBlurPx - lastWindowBlurPx) >= 4 ||
-            winBlurPx == MAX_WINDOW_BLUR_PX
+            kotlin.math.abs(winBlurPx - lastWindowBlurPx) >= 2 ||
+            winBlurPx == MAX_WINDOW_BLUR_PX ||
+            winBlurPx == 0
         ) {
             lastWindowBlurPx = winBlurPx
             val wm = activity.getSystemService(WindowManager::class.java)
             if (wm != null && wm.isCrossWindowBlurEnabled) {
                 runCatching {
                     val window = activity.window
-                    window.setBackgroundDrawable(transparentDrawable)
+                    if (!windowBgPrepared) {
+                        window.setBackgroundDrawable(transparentDrawable)
+                        windowBgPrepared = true
+                    }
                     window.setBackgroundBlurRadius(winBlurPx)
                     val lp = window.attributes
                     lp.flags = lp.flags or
                         WindowManager.LayoutParams.FLAG_BLUR_BEHIND or
                         WindowManager.LayoutParams.FLAG_DIM_BEHIND
                     lp.blurBehindRadius = winBlurPx
-                    lp.dimAmount = (clamped * 0.14f).coerceAtLeast(0.02f)
+                    lp.dimAmount = clamped * 0.14f
                     window.attributes = lp
                     blurFlagApplied = true
                 }
@@ -94,7 +99,6 @@ class BlurEngine(
         runCatching {
             val window = activity.window
             window.setBackgroundBlurRadius(0)
-            window.setBackgroundDrawable(transparentDrawable)
             val lp = window.attributes
             lp.blurBehindRadius = 0
             lp.dimAmount = 0f

@@ -20,7 +20,8 @@ import com.orbit.launcher.core.WorkspaceItem
  */
 class AppLauncher(
     private val context: Context,
-    private val store: OrbitStore
+    private val store: OrbitStore,
+    private val isAudioConnectedProvider: () -> Boolean = { false }
 ) {
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
     private val userManager = context.getSystemService(UserManager::class.java)
@@ -36,14 +37,14 @@ class AppLauncher(
         }.getOrDefault(false)
 
         if (launched) {
-            store.recordLaunch(entry.key)
+            store.recordLaunch(entry.key, audioConnected = isAudioConnectedProvider())
         } else {
             Toast.makeText(context, "Unable to open ${entry.label}", Toast.LENGTH_SHORT).show()
         }
     }
 
     fun recordLaunch(entry: AppEntry) {
-        store.recordLaunch(entry.key)
+        store.recordLaunch(entry.key, audioConnected = isAudioConnectedProvider())
     }
 
     fun launchShortcut(shortcut: ShortcutInfo, sourceView: View? = null) {

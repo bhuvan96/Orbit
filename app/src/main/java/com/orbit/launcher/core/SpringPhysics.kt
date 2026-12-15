@@ -81,6 +81,34 @@ object SpringPhysics {
         return anim
     }
 
+    /**
+     * Updates an in-flight spring to [target] without canceling or zeroing velocity,
+     * keeping rapid drag/landing retargets instantaneous and butter-smooth at 120Hz.
+     */
+    fun animateRetargetable(
+        view: View,
+        property: DynamicAnimation.ViewProperty,
+        target: Float,
+        dampingRatio: Float = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+        stiffness: Float = 1600f
+    ): SpringAnimation {
+        val tagKey = tagIdFor(property)
+        val existing = view.getTag(tagKey) as? SpringAnimation
+        if (existing != null && existing.isRunning) {
+            existing.spring.dampingRatio = dampingRatio
+            existing.spring.stiffness = stiffness
+            existing.animateToFinalPosition(target)
+            return existing
+        }
+        return animate(
+            view = view,
+            property = property,
+            target = target,
+            dampingRatio = dampingRatio,
+            stiffness = stiffness
+        )
+    }
+
     fun pressDown(view: View) {
         animate(
             view,

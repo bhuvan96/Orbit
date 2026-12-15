@@ -434,4 +434,110 @@ class Phase5SpatialEditingTest {
         assertEquals(PredictiveBackTarget.NONE, BackTargetResolver.resolve(noFeedPrimary1))
         assertEquals(PredictiveBackTarget.PAGER_RETURN, BackTargetResolver.resolve(noFeedPrimary1.copy(currentPagerItem = 0)))
     }
+
+    @Test
+    fun largeFolderMove_onFiveColumnGrid_partsAllFourCellsAndAvoidsSecondLargeFolder() {
+        // 5 cols x 4 rows (capacity 20). Two 2x2 folders: f1 at (0,0) [0,1,5,6], f2 at (0,3) [3,4,8,9].
+        // Apps occupying cells around (2,1) -> slots 11, 12, 16, 17.
+        val f1 = WorkspaceItem.Folder(
+            id = "f1",
+            title = "Work",
+            apps = listOf(AppKey("pkg.a", "A"), AppKey("pkg.b", "B")),
+            slot = 0,
+            spanCols = 2,
+            spanRows = 2
+        )
+        val f2 = WorkspaceItem.Folder(
+            id = "f2",
+            title = "Media",
+            apps = listOf(AppKey("pkg.c", "C"), AppKey("pkg.d", "D")),
+            slot = 3,
+            spanCols = 2,
+            spanRows = 2
+        )
+        val a1 = WorkspaceItem.App(id = "a1", key = AppKey("pkg.1", "A1"), slot = 11)
+        val a2 = WorkspaceItem.App(id = "a2", key = AppKey("pkg.2", "A2"), slot = 12)
+        val a3 = WorkspaceItem.App(id = "a3", key = AppKey("pkg.3", "A3"), slot = 16)
+        val a4 = WorkspaceItem.App(id = "a4", key = AppKey("pkg.4", "A4"), slot = 17)
+
+        val page = HomePage(id = "p0", items = listOf(f1, f2, a1, a2, a3, a4))
+        val layout = OrbitLayout(pages = listOf(page), primaryPageId = "p0")
+
+        // Move f1 onto slot 11 (5-column grid, 4 primary rows -> footprint 11,12,16,17)
+        val (movedLayout, _) = layout.moveItemToPageSlot(
+            fromPageIndex = 0,
+            itemId = "f1",
+            toPageIndex = 0,
+            targetSlot = 11,
+            gridColumns = 5,
+            gridRows = 4,
+            newPageIdProvider = { "p_new" }
+        )
+        val p0 = movedLayout.effectivePages()[0]
+        val f1Moved = p0.items.first { it.id == "f1" } as WorkspaceItem.Folder
+        assertEquals(11, f1Moved.slot)
+        val f1Footprint = SpatialReflowEngine.folderOccupiedSlots(11, 2, 2, cols = 5, rows = 4)
+        val f2Footprint = SpatialReflowEngine.folderOccupiedSlots(3, 2, 2, cols = 5, rows = 4)
+        val movedApps = p0.items.filterIsInstance<WorkspaceItem.App>()
+        assertEquals(4, movedApps.size)
+        // None of the parted 1x1 apps may land inside f1's or f2's 2x2 footprint
+        assertTrue(movedApps.none { it.slot in f1Footprint })
+        assertTrue(movedApps.none { it.slot in f2Footprint })
+        assertEquals(4, movedApps.map { it.slot }.toSet().size)
+
+        // Attempt to move f1 directly on top of f2 (slot 3): must resolve to a non-overlapping anchor
+        val (avoidedLayout, _) = movedLayout.moveItemToPageSlot(
+            fromPageIndex = 0,
+            itemId = "f1",
+            toPageIndex = 0,
+            targetSlot = 3,
+            gridColumns = 5,
+            gridRows = 4,
+            newPageIdProvider = { "p_new2" }
+        )
+        val f1Avoided = avoidedLayout.effectivePages()[0].items.first { it.id == "f1" } as WorkspaceItem.Folder
+        val avoidedFootprint = SpatialReflowEngine.folderOccupiedSlots(f1Avoided.slot, 2, 2, cols = 5, rows = 4)
+        assertTrue(avoidedFootprint.none { it in f2Footprint })
+    }
+
+    @Test
+    fun oneByOneItemMove_avoidsFullFourCellFootprintOfLargeFolder() {
+        val f1 = WorkspaceItem.Folder(
+            id = "f1",
+            title = "Big",
+            apps = listOf(AppKey("pkg.a", "A"), AppKey("pkg.b", "B")),
+            slot = 0,
+            spanCols = 2,
+            spanRows = 2
+        )
+        val app = WorkspaceItem.App(id = "a1", key = AppKey("pkg.1", "A1"), slot = 10)
+        val page = HomePage(id = "p0", items = listOf(f1, app))
+        // 5-col grid -> f1 occupies [0, 1, 5, 6]. Trying to place a1 at slot 6 (bottom-right of f1) must dodge it.
+        val updated = page.placeItemAtSlot(itemId = "a1", targetSlot = 6, capacity = 20, blockedSlots = emptySet(), cols = 5)
+        val placedApp = updated.items.first { it.id == "a1" }
+        assertTrue(placedApp.slot !in setOf(0, 1, 5, 6))
+    }
+
+    @Test
+    fun moveItemToPageSlot_honorsNonZeroPrimaryPageRowCount() {
+        // gridRows = 3 -> primary page has 3 rows (12 cells on 4 cols), secondary page has 5 rows (20 cells).
+        // Make page 1 the primary page; page 0 is secondary (20 cells, slots 0..19 valid!).
+        val app = WorkspaceItem.App(id = "a1", key = AppKey("pkg.1", "A1"), slot = 0)
+        val p0 = HomePage(id = "p0", items = listOf(app))
+        val p1 = HomePage(id = "p1", items = emptyList())
+        val layout = OrbitLayout(pages = listOf(p0, p1), primaryPageId = "p1")
+
+        // Placing a1 at slot 18 on secondary page 0 must keep slot 18 (would clamp to 11 if page 0 were treated as primary!)
+        val (afterMove, _) = layout.moveItemToPageSlot(
+            fromPageIndex = 0,
+            itemId = "a1",
+            toPageIndex = 0,
+            targetSlot = 18,
+            gridColumns = 4,
+            gridRows = 3,
+            newPageIdProvider = { "p_new" }
+        )
+        val placed = afterMove.effectivePages()[0].items.first { it.id == "a1" }
+        assertEquals(18, placed.slot)
+    }
 }

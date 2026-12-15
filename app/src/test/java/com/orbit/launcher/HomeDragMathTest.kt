@@ -35,10 +35,11 @@ class HomeDragMathTest {
     @Test
     fun mergeCoreRequiresCenterProximity() {
         val slot = DragSlotRect(0f, 0f, 100f, 100f)
-        // 68% core = +/- 34px around center (50, 50) -> [16..84]
+        // 44% core = +/- 22px around center (50, 50) -> [28..72]
         assertTrue(HomeDragMath.isInsideMergeCore(50f, 50f, slot))
-        assertTrue(HomeDragMath.isInsideMergeCore(80f, 50f, slot))
-        assertFalse(HomeDragMath.isInsideMergeCore(88f, 50f, slot))
+        assertTrue(HomeDragMath.isInsideMergeCore(70f, 50f, slot))
+        assertFalse(HomeDragMath.isInsideMergeCore(75f, 50f, slot))
+        assertFalse(HomeDragMath.isInsideMergeCore(80f, 50f, slot))
         assertFalse(HomeDragMath.isInsideMergeCore(10f, 10f, slot))
     }
 
@@ -71,32 +72,33 @@ class HomeDragMathTest {
             DragCellZone.EMPTY_SLOT,
             HomeDragMath.classifyCellZone(10f, 10f, slot, isOccupiedByOther = false, currentlyMergingSameCell = false)
         )
-        // Inside 36% entry radius [14..86] -> MERGE_CORE
+        // Inside 22% entry radius [28..72] -> MERGE_CORE
         assertEquals(
             DragCellZone.MERGE_CORE,
             HomeDragMath.classifyCellZone(50f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
         )
-        // Hysteresis band between 36% (86px) and 42% (92px): dx = 39 -> x = 89
+        // Hysteresis band between 22% (72px) and 27% (77px): dx = 25 -> x = 75
         assertEquals(
             DragCellZone.DISPLACE_EDGE,
-            HomeDragMath.classifyCellZone(89f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
+            HomeDragMath.classifyCellZone(75f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = false)
         )
         assertEquals(
             DragCellZone.MERGE_CORE,
-            HomeDragMath.classifyCellZone(89f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
+            HomeDragMath.classifyCellZone(75f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
         )
-        // Outside 42% exit radius (dx = 45 -> x = 95) -> DISPLACE_EDGE even when previously merging
+        // Outside 27% exit radius (dx = 30 -> x = 80) -> DISPLACE_EDGE even when previously merging
         assertEquals(
             DragCellZone.DISPLACE_EDGE,
-            HomeDragMath.classifyCellZone(95f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
+            HomeDragMath.classifyCellZone(80f, 50f, slot, isOccupiedByOther = true, currentlyMergingSameCell = true)
         )
     }
 
     @Test
     fun shouldDeferReflowForSpeedRespectsThreshold() {
         assertFalse(HomeDragMath.shouldDeferReflowForSpeed(0f))
-        assertFalse(HomeDragMath.shouldDeferReflowForSpeed(520f))
-        assertTrue(HomeDragMath.shouldDeferReflowForSpeed(520.1f))
+        assertFalse(HomeDragMath.shouldDeferReflowForSpeed(520.1f))
+        assertFalse(HomeDragMath.shouldDeferReflowForSpeed(720f))
+        assertTrue(HomeDragMath.shouldDeferReflowForSpeed(720.1f))
         assertTrue(HomeDragMath.shouldDeferReflowForSpeed(900f))
     }
 

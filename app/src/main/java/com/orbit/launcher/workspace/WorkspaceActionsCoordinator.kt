@@ -630,8 +630,9 @@ internal class WorkspaceActionsCoordinator(
 
         updateLayoutWithEditUndo { cur ->
             val cols = prefs.gridColumns.coerceIn(3, 6)
+            val primaryIdx = cur.primaryPageIndex()
             val updatedPages = cur.effectivePages().mapIndexed { idx, p ->
-                val rows = p.gridRows(idx == 0, prefs.gridRows)
+                val rows = p.gridRows(idx == primaryIdx, prefs.gridRows)
                 p.ungroupFolder(
                     folderId = folderId,
                     capacity = cols * rows,
@@ -708,13 +709,15 @@ internal class WorkspaceActionsCoordinator(
     }
 
     fun openAudioSheet() {
+        graph.smartspace.audioOutputSource.setUiDiscoveryActive(true)
         AudioOutputSheet.show(
             context = context,
             snapshot = graph.smartspace.audioOutputSource.snapshot.value,
             activeMedia = graph.smartspace.mediaSource.media.value,
             palette = OrbitTheme.resolve(context),
             onRefresh = { graph.smartspace.audioOutputSource.refresh() },
-            onSelectDevice = { device -> switchAudioDevice(device) }
+            onSelectDevice = { device -> switchAudioDevice(device) },
+            onDismiss = { graph.smartspace.audioOutputSource.setUiDiscoveryActive(false) }
         )
     }
 

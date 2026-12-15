@@ -157,11 +157,12 @@ internal object OrbitLayoutEngine {
         val moved = sourcePage.items.firstOrNull { it.id == itemId }
             ?: return layout to fromPageIndex
 
+        val primaryIdx = layout.primaryPageIndex()
         if (fromPageIndex == toPageIndex) {
             val cols = gridColumns.coerceIn(3, 6)
-            val rows = sourcePage.gridRows(fromPageIndex == 0, gridRows)
+            val rows = sourcePage.gridRows(fromPageIndex == primaryIdx, gridRows)
             val blocked = sourcePage.allBlockedWidgetSlots(cols, rows)
-            pagesList[fromPageIndex] = sourcePage.placeItemAtSlot(itemId, targetSlot, cols * rows, blocked)
+            pagesList[fromPageIndex] = sourcePage.placeItemAtSlot(itemId, targetSlot, cols * rows, blocked, cols)
             val rebalancedSame = layout.withPages(pagesList).rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
             val resolvedSame = rebalancedSame.effectivePages().indexOfFirst { page ->
                 page.items.any { it.id == itemId }
@@ -179,9 +180,9 @@ internal object OrbitLayoutEngine {
         pagesList[fromPageIndex] = sourcePage.copy(items = sourcePage.items.filterNot { it.id == itemId })
         val destPage = pagesList[toPageIndex]
         val dCols = gridColumns.coerceIn(3, 6)
-        val dRows = destPage.gridRows(toPageIndex == 0, gridRows)
+        val dRows = destPage.gridRows(toPageIndex == primaryIdx, gridRows)
         val dBlocked = destPage.allBlockedWidgetSlots(dCols, dRows)
-        pagesList[toPageIndex] = destPage.insertItemAtSlot(moved, targetSlot, dCols * dRows, dBlocked)
+        pagesList[toPageIndex] = destPage.insertItemAtSlot(moved, targetSlot, dCols * dRows, dBlocked, dCols)
 
         val rebalanced = layout.withPages(pagesList).rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
         val resolvedIdx = rebalanced.effectivePages().indexOfFirst { page ->
@@ -287,9 +288,9 @@ internal object OrbitLayoutEngine {
         }
         val destPage = pagesList[toPageIndex]
         val dCols = gridColumns.coerceIn(3, 6)
-        val dRows = destPage.gridRows(toPageIndex == 0, gridRows)
+        val dRows = destPage.gridRows(toPageIndex == layout.primaryPageIndex(), gridRows)
         val dBlocked = destPage.allBlockedWidgetSlots(dCols, dRows)
-        pagesList[toPageIndex] = destPage.insertItemAtSlot(moved, targetSlot, dCols * dRows, dBlocked)
+        pagesList[toPageIndex] = destPage.insertItemAtSlot(moved, targetSlot, dCols * dRows, dBlocked, dCols)
 
         val rebalanced = layout.withPages(pagesList)
             .copy(dock = layout.dock.filterNot { it.id == dockItemId })
@@ -341,9 +342,9 @@ internal object OrbitLayoutEngine {
         val newAppItem = WorkspaceItem.App(id = newItemId, key = appKey)
         val destPage = pagesList[toPageIndex]
         val dCols = gridColumns.coerceIn(3, 6)
-        val dRows = destPage.gridRows(toPageIndex == 0, gridRows)
+        val dRows = destPage.gridRows(toPageIndex == layout.primaryPageIndex(), gridRows)
         val dBlocked = destPage.allBlockedWidgetSlots(dCols, dRows)
-        pagesList[toPageIndex] = destPage.insertItemAtSlot(newAppItem, targetSlot, dCols * dRows, dBlocked)
+        pagesList[toPageIndex] = destPage.insertItemAtSlot(newAppItem, targetSlot, dCols * dRows, dBlocked, dCols)
 
         val rebalanced = layout.withPages(pagesList)
             .copy(dock = updatedDock)
@@ -432,9 +433,9 @@ internal object OrbitLayoutEngine {
         val existing = destPage.items.firstOrNull { it is WorkspaceItem.App && it.key == appKey }
         val itemToPlace = existing ?: WorkspaceItem.App(id = newItemId, key = appKey)
         val dCols = gridColumns.coerceIn(3, 6)
-        val dRows = destPage.gridRows(toPageIndex == 0, gridRows)
+        val dRows = destPage.gridRows(toPageIndex == layout.primaryPageIndex(), gridRows)
         val dBlocked = destPage.allBlockedWidgetSlots(dCols, dRows)
-        pagesList[toPageIndex] = destPage.insertItemAtSlot(itemToPlace, targetSlot, dCols * dRows, dBlocked)
+        pagesList[toPageIndex] = destPage.insertItemAtSlot(itemToPlace, targetSlot, dCols * dRows, dBlocked, dCols)
 
         val rebalanced = layout.withPages(pagesList)
             .rebalanceOverflow(gridColumns, gridRows, newPageIdProvider)
@@ -788,7 +789,7 @@ internal object OrbitLayoutEngine {
         var cursorSlot = startSlot.coerceIn(0, (dstCap - 1).coerceAtLeast(0))
 
         for (item in movedItems) {
-            dstPage = dstPage.insertItemAtSlot(item.withSlot(-1), cursorSlot, dstCap, dstBlocked)
+            dstPage = dstPage.insertItemAtSlot(item.withSlot(-1), cursorSlot, dstCap, dstBlocked, cols)
             cursorSlot = (cursorSlot + 1).coerceAtMost((dstCap - 1).coerceAtLeast(0))
         }
         pagesList[targetPageIndex] = dstPage
@@ -843,5 +844,26 @@ internal object OrbitLayoutEngine {
         val page = pagesList[pageIndex]
         pagesList[pageIndex] = page.copy(items = page.items.filterNot { it.id in itemIds })
         return layout.withPages(pagesList)
+    }
+
+    fun pruneEmptyPages(
+        layout: OrbitLayout,
+        keepPageIds: Set<String> = emptySet()
+    ): OrbitLayout {
+        val current = layout.effectivePages()
+        if (current.size <= 1) return layout
+        val kept = current.filter { page -> !page.isEmpty || page.id in keepPageIds }
+        val resolved = if (kept.isNotEmpty()) {
+            kept
+        } else {
+            listOf(current.getOrNull(layout.primaryPageIndex()) ?: current.first())
+        }
+        if (resolved.size == current.size) return layout
+        val nextPrimaryId = when {
+            layout.primaryPageId == null -> null
+            resolved.any { it.id == layout.primaryPageId } -> layout.primaryPageId
+            else -> resolved.first().id
+        }
+        return layout.withPages(resolved).copy(primaryPageId = nextPrimaryId)
     }
 }

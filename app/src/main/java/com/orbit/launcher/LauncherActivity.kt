@@ -5,6 +5,8 @@ import android.content.res.Configuration
 import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.Looper
+import android.speech.RecognizerIntent
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -20,16 +22,19 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.CatalogSnapshot
 import com.orbit.launcher.apps.IconRenderStyle
 import com.orbit.launcher.apps.ProfileKind
 import com.orbit.launcher.core.AppKey
+import com.orbit.launcher.core.AppRoutineHistogram
 import com.orbit.launcher.core.BlurEngine
 import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
+import com.orbit.launcher.core.HomeDragMath
 import com.orbit.launcher.core.HomeGestureResolver
 import com.orbit.launcher.core.HomeGestureSlot
 import com.orbit.launcher.core.HomePage
@@ -50,6 +55,7 @@ import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.widgets.LauncherWidgetCoordinator
 import com.orbit.launcher.widgets.PopupWidgetOverlay
+import com.orbit.launcher.widgets.WidgetPickerOverlay
 import com.orbit.launcher.widgets.WidgetStackView
 import com.orbit.launcher.widgets.WidgetTarget
 import com.orbit.launcher.workspace.AnchoredQuickPopup
@@ -58,6 +64,7 @@ import com.orbit.launcher.workspace.DockResolver
 import com.orbit.launcher.workspace.DockView
 import com.orbit.launcher.workspace.DragOrigin
 import com.orbit.launcher.workspace.DragRootFrameLayout
+import com.orbit.launcher.workspace.EditAddPageCardView
 import com.orbit.launcher.workspace.FeedPaneView
 import com.orbit.launcher.workspace.FolderOverlay
 import com.orbit.launcher.workspace.HomeCockpitView
@@ -92,6 +99,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var anchoredQuickPopup: AnchoredQuickPopup
     private lateinit var tapToMoveOverlay: TapToMoveOverlay
     private lateinit var pageManagerOverlay: PageManagerOverlay
+    private lateinit var widgetPickerOverlay: WidgetPickerOverlay
     private lateinit var blurEngine: BlurEngine
     private lateinit var wallpaperDepthEngine: WallpaperDepthEngine
     private lateinit var dragController: WorkspaceDragController
@@ -106,7 +114,9 @@ class LauncherActivity : AppCompatActivity() {
     private var latestSmartspaceCards: List<SmartspaceCard> = emptyList()
     private var latestRenderPayload: RenderPayload? = null
 
+    private lateinit var editAddPageCard: EditAddPageCardView
     private var feedPageEnabled: Boolean = true
+    private var trailingAddCardActive: Boolean = false
     private var currentPagerPageIds: List<String> = emptyList()
     private var currentHomePageCount: Int = 1
     private val pagerAdapter = OrbitPagerAdapter()
@@ -114,15 +124,39 @@ class LauncherActivity : AppCompatActivity() {
 
     private var lastTopInset: Int = 0
     private var lastBottomInset: Int = 0
+    private var lastAppliedHomeTopInset: Int = -1
+    private var lastAppliedHomeReservedBottom: Int = -1
     private var bottomChromeHeight: Int = 0
     private var iconsPrewarmed: Boolean = false
+    private var drawerIconsPrewarmed: Boolean = false
+    private var drawerDataDirty: Boolean = true
+    private var pageManagerDirty: Boolean = true
+    private var feedDataDirty: Boolean = true
+    private var lastScreenshotPrefEnabled: Boolean? = null
     private var activeDragAllowsDock: Boolean = false
     private var pendingTapToMove: PendingTapToMove? = null
+    private val transientDragPageIds = HashSet<String>()
+    private val transientTapToMovePageIds = HashSet<String>()
 
     private val bindWidgetLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         widgetCoordinator.onBindResult(result.resultCode)
+    }
+
+    private val speechRecognizerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotEmpty()) {
+                paletteOverlay.open(spoken)
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -153,6 +187,9 @@ class LauncherActivity : AppCompatActivity() {
             adapter = pagerAdapter
         }
         feedPane = FeedPaneView(this)
+        editAddPageCard = EditAddPageCardView(this).apply {
+            onAddPageClick = { appendNewHomePageFromEditMode() }
+        }
         pageIndicatorView = PageIndicatorView(this)
         dockView = DockView(this)
         editBottomBar = EditModeBottomBar(
@@ -205,6 +242,7 @@ class LauncherActivity : AppCompatActivity() {
         anchoredQuickPopup = AnchoredQuickPopup(this)
         tapToMoveOverlay = TapToMoveOverlay(this)
         pageManagerOverlay = PageManagerOverlay(this)
+        widgetPickerOverlay = WidgetPickerOverlay(this)
 
         rootFrame.addView(pager, FrameLayout.LayoutParams(MATCH, MATCH))
         rootFrame.addView(
@@ -218,6 +256,7 @@ class LauncherActivity : AppCompatActivity() {
         rootFrame.addView(mindfulPauseOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
         rootFrame.addView(tapToMoveOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
         rootFrame.addView(pageManagerOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
+        rootFrame.addView(widgetPickerOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
         rootFrame.addView(anchoredQuickPopup, FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(rootFrame)
 
@@ -234,6 +273,14 @@ class LauncherActivity : AppCompatActivity() {
                 pager.post { afterScroll() }
             },
             obtainHomePageView = { page, idx -> obtainHomePageView(page, idx) },
+            openWidgetPicker = { filterPkg, onDragOut, onPicked ->
+                anchoredQuickPopup.dismissImmediate()
+                widgetPickerOverlay.open(
+                    filterPackage = filterPkg,
+                    onBeginDragOut = onDragOut,
+                    onPicked = onPicked
+                )
+            },
             onBeginWidgetDragOut = { info, previewBmp, colSpan, rowSpan, rawX, rawY ->
                 anchoredQuickPopup.dismissImmediate()
                 dragController.beginNewWidgetDrag(
@@ -245,6 +292,11 @@ class LauncherActivity : AppCompatActivity() {
                     touchWindowX = rawX,
                     touchWindowY = rawY
                 )
+            },
+            onWidgetDeletedPermanently = {
+                // Destroyed AppWidgetIds cannot be resurrected via Undo; clear Edit Mode history.
+                editModeUndoStack.clear()
+                refreshUndoButtons()
             }
         )
 
@@ -275,7 +327,7 @@ class LauncherActivity : AppCompatActivity() {
         gestureDispatcher = HomeGestureDispatcher(
             context = this,
             prefsProvider = { graph.store.prefs.value },
-            onOpenDrawer = { drawerSheet.open() },
+            onOpenDrawer = { openDrawerSheet() },
             onOpenCommandPalette = { paletteOverlay.open() },
             onToggleEditMode = { toggleCurrentHomeEditMode() },
             onCycleFocusMode = { cycleFocusMode() },
@@ -291,6 +343,9 @@ class LauncherActivity : AppCompatActivity() {
         dragController = createDragController()
         rootFrame.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                if (hasActiveEditMode()) {
+                    applyEditCarouselMode(true)
+                }
                 updateHomeGestureExclusion()
             }
         }
@@ -331,7 +386,10 @@ class LauncherActivity : AppCompatActivity() {
                 false
             } else {
                 if (createTrailing) {
-                    graph.store.updateLayout { it.addHomePage("page_${UUID.randomUUID()}") }
+                    val newPageId = "page_${UUID.randomUUID()}"
+                    transientDragPageIds += newPageId
+                    graph.store.protectEmptyPage(newPageId)
+                    graph.store.updateLayout { it.addHomePage(newPageId) }
                     setupPager(
                         showFeed = graph.store.prefs.value.showFeedPage,
                         pages = graph.store.layout.value.effectivePages(),
@@ -350,9 +408,8 @@ class LauncherActivity : AppCompatActivity() {
         },
         onCommitMove = { srcPageIdx, itemId, dstPageIdx, dstSlotIdx ->
             val prefs = graph.store.prefs.value
-            var resolvedPage = dstPageIdx
             updateLayoutWithEditUndo { cur ->
-                val (nextLayout, actualDest) = cur.moveItemToPageSlot(
+                cur.moveItemToPageSlot(
                     fromPageIndex = srcPageIdx,
                     itemId = itemId,
                     toPageIndex = dstPageIdx,
@@ -360,11 +417,12 @@ class LauncherActivity : AppCompatActivity() {
                     gridColumns = prefs.gridColumns,
                     gridRows = prefs.gridRows,
                     newPageIdProvider = { "page_${UUID.randomUUID()}" }
-                )
-                resolvedPage = actualDest
-                nextLayout
+                ).first
             }
-            if (resolvedPage != dstPageIdx) {
+            val resolvedPage = graph.store.layout.value.effectivePages().indexOfFirst { p ->
+                p.items.any { it.id == itemId }
+            }
+            if (resolvedPage >= 0 && resolvedPage != currentHomePageIndex()) {
                 pager.post {
                     val homeStart = if (feedPageEnabled) 1 else 0
                     val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
@@ -522,6 +580,10 @@ class LauncherActivity : AppCompatActivity() {
             activeDragAllowsDock = dragging && allowsDock
             if (dragging) {
                 anchoredQuickPopup.dismissImmediate()
+            } else if (transientDragPageIds.isNotEmpty()) {
+                val toRelease = transientDragPageIds.toSet()
+                transientDragPageIds.clear()
+                graph.store.releaseProtectedEmptyPages(toRelease)
             }
             updateBottomChromeForEditMode()
             updateHomeGestureExclusion()
@@ -594,9 +656,9 @@ class LauncherActivity : AppCompatActivity() {
         }
         onCommitBatchMove = { srcPageIdx, itemIds, dstPageIdx, dstSlotIdx ->
             val prefs = graph.store.prefs.value
-            var resolvedPage = dstPageIdx
+            val idSet = itemIds.toSet()
             updateLayoutWithEditUndo { cur ->
-                val (next, actualDest) = cur.batchMoveItemsToPage(
+                cur.batchMoveItemsToPage(
                     sourcePageIndex = srcPageIdx,
                     itemIds = itemIds,
                     targetPageIndex = dstPageIdx,
@@ -604,12 +666,13 @@ class LauncherActivity : AppCompatActivity() {
                     gridColumns = prefs.gridColumns,
                     gridRows = prefs.gridRows,
                     newPageIdProvider = { "page_${UUID.randomUUID()}" }
-                )
-                resolvedPage = actualDest
-                next
+                ).first
             }
             clearAllBatchSelections()
-            if (resolvedPage != dstPageIdx) {
+            val resolvedPage = graph.store.layout.value.effectivePages().indexOfFirst { p ->
+                p.items.any { it.id in idSet }
+            }
+            if (resolvedPage >= 0 && resolvedPage != currentHomePageIndex()) {
                 pager.post {
                     val homeStart = if (feedPageEnabled) 1 else 0
                     val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
@@ -666,9 +729,8 @@ class LauncherActivity : AppCompatActivity() {
         }
         onCommitWidgetMove = { srcPageIdx, widgetId, dstPageIdx, dstRow, dstCol ->
             val prefs = graph.store.prefs.value
-            var resolvedPage = dstPageIdx
             updateLayoutWithEditUndo { cur ->
-                val (next, actualDest) = cur.moveWidgetBetweenPages(
+                cur.moveWidgetBetweenPages(
                     fromPageIndex = srcPageIdx,
                     widgetItemId = widgetId,
                     toPageIndex = dstPageIdx,
@@ -677,11 +739,12 @@ class LauncherActivity : AppCompatActivity() {
                     gridColumns = prefs.gridColumns,
                     gridRows = prefs.gridRows,
                     newPageIdProvider = { "page_${UUID.randomUUID()}" }
-                )
-                resolvedPage = actualDest
-                next
+                ).first
             }
-            if (resolvedPage != dstPageIdx) {
+            val resolvedPage = graph.store.layout.value.effectivePages().indexOfFirst { p ->
+                p.widgets.any { it.id == widgetId }
+            }
+            if (resolvedPage >= 0 && resolvedPage != currentHomePageIndex()) {
                 pager.post {
                     val homeStart = if (feedPageEnabled) 1 else 0
                     val safe = resolvedPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
@@ -732,15 +795,27 @@ class LauncherActivity : AppCompatActivity() {
             drawerSheet.applySystemInsets(bars.top, bars.bottom)
             tapToMoveOverlay.applyInsets(bars.top, bars.bottom)
             pageManagerOverlay.applyInsets(bars.top, bars.bottom)
+            widgetPickerOverlay.applyInsets(bars.top, bars.bottom)
             if (::dragController.isInitialized) dragController.applyTopInset(bars.top)
             applyHomeInsetsToAll()
             insets
         }
     }
 
-    private fun applyHomeInsetsToAll() {
+    private fun applyHomeInsetsToAll(force: Boolean = false) {
         val reservedBottom = maxOf(bottomChromeHeight, lastBottomInset + dp(164)) + dp(22)
+        if (!force &&
+            lastTopInset == lastAppliedHomeTopInset &&
+            reservedBottom == lastAppliedHomeReservedBottom
+        ) {
+            return
+        }
+        lastAppliedHomeTopInset = lastTopInset
+        lastAppliedHomeReservedBottom = reservedBottom
         homePageViews.values.forEach { it.applySystemInsets(lastTopInset, reservedBottom) }
+        if (::editAddPageCard.isInitialized) {
+            editAddPageCard.applyCardInsets(lastTopInset, reservedBottom)
+        }
     }
 
     override fun onPause() {
@@ -768,6 +843,8 @@ class LauncherActivity : AppCompatActivity() {
         graph.smartspace.onActive()
         graph.screenshotWatcher.checkLatestIfFresh()
         if (feedPageEnabled && pager.currentItem == 0) {
+            flushFeedDataIfNeeded()
+            graph.smartspace.audioOutputSource.setUiDiscoveryActive(true)
             feedPane.onFeedVisible()
         }
     }
@@ -775,12 +852,14 @@ class LauncherActivity : AppCompatActivity() {
     override fun onStop() {
         if (::dragController.isInitialized) dragController.cancelDrag()
         if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.dismissImmediate()
+        if (::widgetPickerOverlay.isInitialized) widgetPickerOverlay.dismissImmediate()
         if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {
             tapToMoveOverlay.dismiss()
             pendingTapToMove = null
         }
         exitAllEditModes()
         feedPane.onFeedHidden()
+        graph.smartspace.audioOutputSource.setUiDiscoveryActive(false)
         graph.smartspace.onInactive()
         runCatching { graph.widgetHost.stopListening() }
         blurEngine.clear()
@@ -835,6 +914,12 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.attachWidgetHost(graph.widgetHost, graph.widgetManager)
         popupWidgetOverlay.attach(graph.widgetHost, graph.widgetManager)
         drawerSheet.attach(graph.iconPipeline)
+        drawerSheet.attachSearch(
+            engine = graph.commandPaletteEngine,
+            appLauncher = graph.appLauncher,
+            quickCaptureStore = graph.quickCapture,
+            appCatalog = graph.catalog
+        )
         paletteOverlay.attach(
             graph.commandPaletteEngine,
             graph.appLauncher,
@@ -863,7 +948,18 @@ class LauncherActivity : AppCompatActivity() {
             updateHomeGestureExclusion()
         }
 
-        drawerSheet.onBlurProgress = onProgress
+        val onDrawerBlurProgress: (Float) -> Unit = { p ->
+            val otherOpen = hasAnyOverlayOpen(excludeDrawer = true)
+            setOverlaysOpenState(p > 0f || otherOpen)
+            val resolved = HomeDragMath.resolveOverlayBlurProgress(
+                requestedProgress = p,
+                otherNonClosingOverlayOpen = otherOpen
+            )
+            blurEngine.setProgress(resolved)
+            updateHomeGestureExclusion()
+        }
+
+        drawerSheet.onBlurProgress = onDrawerBlurProgress
         drawerSheet.onClosed = updateBlur
         paletteOverlay.onBlurProgress = onProgress
         paletteOverlay.onClosed = updateBlur
@@ -874,6 +970,8 @@ class LauncherActivity : AppCompatActivity() {
         mindfulPauseOverlay.onBlurProgress = onProgress
         mindfulPauseOverlay.onClosed = updateBlur
         pageManagerOverlay.onDismissed = updateBlur
+        widgetPickerOverlay.onBlurProgress = onProgress
+        widgetPickerOverlay.onClosed = updateBlur
         pageManagerOverlay.onSelectPage = { idx ->
             val homeStart = if (feedPageEnabled) 1 else 0
             val safe = idx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
@@ -889,7 +987,9 @@ class LauncherActivity : AppCompatActivity() {
             }
         }
         pageManagerOverlay.onAddPage = {
-            updateLayoutWithEditUndo { it.addHomePage("page_${UUID.randomUUID()}") }
+            val newPageId = "page_${UUID.randomUUID()}"
+            graph.store.protectEmptyPage(newPageId)
+            updateLayoutWithEditUndo { it.addHomePage(newPageId) }
         }
         pageManagerOverlay.onDeletePage = { pageIdx ->
             deleteHomePageSafely(pageIdx)
@@ -906,6 +1006,7 @@ class LauncherActivity : AppCompatActivity() {
         }
         tapToMoveOverlay.onCancel = {
             pendingTapToMove = null
+            releaseTransientTapToMovePages()
             updateBottomChromeForEditMode()
             updateHomeGestureExclusion()
         }
@@ -939,12 +1040,27 @@ class LauncherActivity : AppCompatActivity() {
             pager.setCurrentItem(homeStart + safe, true)
         }
         paletteOverlay.onOpenFeed = { openFeedPage() }
-        paletteOverlay.onOpenDrawer = { drawerSheet.open() }
+        paletteOverlay.onOpenDrawer = { openDrawerSheet() }
         paletteOverlay.onPinShortcut = { shortcutInfo -> workspaceActions.pinShortcutToHome(shortcutInfo) }
         paletteOverlay.onSaveClipToNote = { text ->
             graph.store.addQuickNote(text, isTask = false)
         }
         paletteOverlay.onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) }
+
+        drawerSheet.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
+        drawerSheet.onSelectFocusMode = { mode ->
+            graph.store.updatePrefs { it.copy(focusMode = mode) }
+            Toast.makeText(this, "Focus: ${FocusModeFilter.label(mode)}", Toast.LENGTH_SHORT).show()
+        }
+        drawerSheet.onCycleFocusMode = { cycleFocusMode() }
+        drawerSheet.onToggleEditMode = { toggleCurrentHomeEditMode() }
+        drawerSheet.onJumpToPage = { pageIdx ->
+            val homeStart = if (feedPageEnabled) 1 else 0
+            val safe = pageIdx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+            pager.setCurrentItem(homeStart + safe, true)
+        }
+        drawerSheet.onOpenFeed = { openFeedPage() }
+        drawerSheet.onPinShortcut = { shortcutInfo -> workspaceActions.pinShortcutToHome(shortcutInfo) }
 
         feedPane.onAddQuickNote = { text, isTask -> graph.store.addQuickNote(text, isTask) }
         feedPane.onToggleNoteDone = { id -> graph.store.toggleNoteDone(id) }
@@ -971,11 +1087,28 @@ class LauncherActivity : AppCompatActivity() {
                 view.getGlobalVisibleRect(rect)
                 popupWidgetOverlay.open(entry.label, binding, rect)
             } else {
-                drawerSheet.open()
+                openDrawerSheet()
             }
         }
         val openAppMenu: (AppEntry, WorkspaceItem?, View) -> Unit = { entry, _, _ ->
             workspaceActions.showAppActionMenu(entry)
+        }
+        val launchVoiceSearch: () -> Unit = {
+            GoogleSearchHelper.openVoiceSearch(
+                context = this,
+                onLaunchSpeechRecognizer = {
+                    val speechIntent = GoogleSearchHelper.createSpeechRecognizerIntent()
+                    if (GoogleSearchHelper.canResolve(this, speechIntent)) {
+                        runCatching {
+                            speechRecognizerLauncher.launch(speechIntent)
+                            true
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                },
+                onFallbackOpenPalette = { paletteOverlay.open("") }
+            )
         }
 
         dockView.onAppClick = launchApp
@@ -995,12 +1128,12 @@ class LauncherActivity : AppCompatActivity() {
         dockView.isExternalDragActive = { ::dragController.isInitialized && dragController.isDragging }
         dockView.onOpenPalette = { initial -> paletteOverlay.open(initial) }
         dockView.onOpenGoogleSearch = { GoogleSearchHelper.openGoogleSearchBox(this) }
-        dockView.onOpenVoiceSearch = { GoogleSearchHelper.openVoiceSearch(this) }
+        dockView.onOpenVoiceSearch = launchVoiceSearch
         dockView.onOpenGoogleLens = { GoogleSearchHelper.openGoogleLens(this) }
         dockView.onQuickActionClick = { action ->
             when (action) {
                 DockSearchAction.LENS -> GoogleSearchHelper.openGoogleLens(this)
-                DockSearchAction.VOICE -> GoogleSearchHelper.openVoiceSearch(this)
+                DockSearchAction.VOICE -> launchVoiceSearch()
                 DockSearchAction.SONG_SEARCH -> GoogleSearchHelper.openSongSearch(this)
                 DockSearchAction.TRANSLATE -> GoogleSearchHelper.openTranslate(this)
                 DockSearchAction.FLASHLIGHT -> SystemCommands.execute(this, "flashlight")
@@ -1057,8 +1190,9 @@ class LauncherActivity : AppCompatActivity() {
             val prefs = graph.store.prefs.value
             updateLayoutWithEditUndo { cur ->
                 val cols = prefs.gridColumns.coerceIn(3, 6)
+                val primaryIdx = cur.primaryPageIndex()
                 val updatedPages = cur.effectivePages().mapIndexed { idx, p ->
-                    val rows = p.gridRows(idx == 0, prefs.gridRows)
+                    val rows = p.gridRows(idx == primaryIdx, prefs.gridRows)
                     p.removeAppFromFolder(
                         folderId = folderId,
                         key = app.key,
@@ -1153,13 +1287,18 @@ class LauncherActivity : AppCompatActivity() {
             override fun onPageSelected(position: Int) {
                 val homeStart = if (feedPageEnabled) 1 else 0
                 if (feedPageEnabled && position == 0) {
+                    flushFeedDataIfNeeded()
+                    graph.smartspace.audioOutputSource.setUiDiscoveryActive(true)
                     feedPane.onFeedVisible()
                 } else {
+                    graph.smartspace.audioOutputSource.setUiDiscoveryActive(false)
                     feedPane.onFeedHidden()
                 }
                 if (position >= homeStart) {
-                    pageIndicatorView.setState(currentHomePageCount, position - homeStart)
+                    val indicatorIdx = EditCarouselSlotMath.clampHomeIndex(position, feedPageEnabled, currentHomePageCount)
+                    pageIndicatorView.setState(currentHomePageCount, indicatorIdx)
                 }
+                syncEditCardMetadata()
                 updateHomeGestureExclusion()
             }
 
@@ -1218,6 +1357,7 @@ class LauncherActivity : AppCompatActivity() {
         }
         view.onWidgetPlacementChanged = { placing ->
             pager.isUserInputEnabled = !placing && (!::dragController.isInitialized || !dragController.isDragging)
+            applyEditCarouselMode(!placing && hasActiveEditMode())
             updateBottomChromeForEditMode()
             updateHomeGestureExclusion()
         }
@@ -1263,7 +1403,7 @@ class LauncherActivity : AppCompatActivity() {
                 source.getGlobalVisibleRect(rect)
                 popupWidgetOverlay.open(entry.label, binding, rect)
             } else {
-                drawerSheet.open()
+                openDrawerSheet()
             }
         }
         view.onAppSwipeDown = { entry, source -> workspaceActions.executeSwipeDownShortcut(entry, source) }
@@ -1335,10 +1475,32 @@ class LauncherActivity : AppCompatActivity() {
         view.onRedoClick = { redoLastEdit() }
         view.onManagePagesClick = { openPageManager() }
         view.onExitEditMode = { exitAllEditModes() }
+        view.onSetMainPageClick = {
+            val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
+            if (pIdx >= 0) {
+                updateLayoutWithEditUndo { cur -> cur.setPrimaryHomePage(pIdx) }
+                syncEditCardMetadata()
+            }
+        }
+        view.onDeletePageClick = {
+            val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
+            if (pIdx >= 0) deleteHomePageSafely(pIdx)
+        }
+        view.onTapInactiveEditCard = {
+            val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
+            if (pIdx >= 0) {
+                val homeStart = EditCarouselSlotMath.homeStartIndex(feedPageEnabled)
+                pager.setCurrentItem(homeStart + pIdx, true)
+            }
+        }
         view.onEditModeChanged = { enabled ->
             if (enabled) {
                 homePageViews.values.forEach { other ->
                     if (other !== view && !other.isEditMode()) other.setEditMode(true)
+                }
+                if (homePageViews.values.none { it.isInWidgetPlacementMode() }) {
+                    applyEditCarouselMode(true)
+                    syncEditCardMetadata()
                 }
             }
             pager.isUserInputEnabled = !::dragController.isInitialized || !dragController.isDragging
@@ -1375,46 +1537,140 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun setupPager(showFeed: Boolean, pages: List<HomePage>, jumpToHome: Boolean = false) {
         val pageIds = pages.map { it.id }
-        if (showFeed == feedPageEnabled && pageIds == currentPagerPageIds && pagerAdapter.itemCount > 0) {
+        val wantTrailingAdd = EditCarouselSlotMath.shouldShowTrailingAddCard(
+            inEditMode = hasActiveEditMode(),
+            homePageCount = pages.size,
+            maxHomePages = OrbitLayout.MAX_HOME_PAGES
+        )
+        if (showFeed == feedPageEnabled &&
+            pageIds == currentPagerPageIds &&
+            wantTrailingAdd == trailingAddCardActive &&
+            pagerAdapter.itemCount > 0
+        ) {
+            syncEditCardMetadata()
             return
         }
 
         val prevItem = pager.currentItem
         val wasFeedEnabled = feedPageEnabled
+        val prevPageIds = currentPagerPageIds
+        val wasOnFeed = wasFeedEnabled && prevItem == 0
+        val prevPageId = if (!wasOnFeed) {
+            prevPageIds.getOrNull(prevItem - if (wasFeedEnabled) 1 else 0)
+        } else {
+            null
+        }
         feedPageEnabled = showFeed
+        trailingAddCardActive = wantTrailingAdd
         currentPagerPageIds = pageIds
         currentHomePageCount = pages.size
 
         val activeSet = pageIds.toSet()
         homePageViews.keys.retainAll(activeSet)
 
-        val nextSlots = ArrayList<PagerSlot>(pages.size + 1)
-        if (showFeed) nextSlots += PagerSlot("__feed__", feedPane)
+        val nextSlots = ArrayList<PagerSlot>(pages.size + 2)
+        if (showFeed) nextSlots += PagerSlot(EditCarouselSlotMath.FEED_SLOT_ID, feedPane)
         pages.forEachIndexed { idx, p -> nextSlots += PagerSlot(p.id, obtainHomePageView(p, idx)) }
+        if (wantTrailingAdd && ::editAddPageCard.isInitialized) {
+            nextSlots += PagerSlot(EditCarouselSlotMath.ADD_PAGE_SLOT_ID, editAddPageCard)
+        }
 
         pagerAdapter.submitPages(nextSlots)
 
-        val homeStart = if (showFeed) 1 else 0
+        val homeStart = EditCarouselSlotMath.homeStartIndex(showFeed)
         val primaryIdx = graph.store.layout.value.primaryPageIndex().coerceIn(0, pages.lastIndex.coerceAtLeast(0))
-        val targetPos = if (jumpToHome) {
-            homeStart + primaryIdx
-        } else {
-            val prevHomeIdx = (prevItem - if (wasFeedEnabled) 1 else 0).coerceIn(0, pages.lastIndex)
-            homeStart + prevHomeIdx
+        val targetPos = when {
+            jumpToHome -> homeStart + primaryIdx
+            wasOnFeed && showFeed -> 0
+            else -> {
+                val anchoredIdx = prevPageId?.let { id -> pageIds.indexOf(id).takeIf { it >= 0 } }
+                val prevHomeIdx = anchoredIdx
+                    ?: (prevItem - if (wasFeedEnabled) 1 else 0).coerceIn(0, pages.lastIndex)
+                homeStart + prevHomeIdx
+            }
         }
         if (pager.currentItem != targetPos) {
             pager.setCurrentItem(targetPos, false)
         }
-        pageIndicatorView.setState(pages.size, (targetPos - homeStart).coerceAtLeast(0))
+        pageIndicatorView.setState(pages.size, (targetPos - homeStart).coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
         applyHomeInsetsToAll()
         feedPane.applySystemInsets(lastTopInset, lastBottomInset)
         drawerSheet.applySystemInsets(lastTopInset, lastBottomInset)
+        syncEditCardMetadata()
         updateHomeGestureExclusion()
     }
 
     private fun currentHomePageIndex(): Int {
         val homeStart = if (feedPageEnabled) 1 else 0
         return (pager.currentItem - homeStart).coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+    }
+
+    private fun openDrawerSheet(velocityY: Float = 0f, focusSearch: Boolean = false) {
+        flushDrawerDataIfNeeded(force = false)
+        drawerSheet.open(velocityY = velocityY, focusSearch = focusSearch)
+    }
+
+    private fun flushDrawerDataIfNeeded(force: Boolean) {
+        if (!force && !drawerDataDirty) return
+        val payload = latestRenderPayload ?: return
+        drawerDataDirty = false
+        val filteredBadges = filteredBadgesFor(payload)
+        val audioSnap = graph.smartspace.audioOutputSource.snapshot.value
+        val btConnected = audioSnap.devices.any {
+            it.isConnected && it.supportsMediaAudio &&
+                (it.kind == AudioRouteKind.BLUETOOTH_AUDIO || it.kind == AudioRouteKind.WIRED || it.kind == AudioRouteKind.CAST)
+        }
+        val audioPkgs = payload.catalog.apps
+            .asSequence()
+            .filter { it.isAudioApp }
+            .mapTo(HashSet()) { it.key.packageName }
+        drawerSheet.submitData(
+            snapshot = payload.catalog,
+            layout = payload.layout,
+            prefs = payload.prefs,
+            launchCounts = payload.counts,
+            badgeCounts = filteredBadges,
+            recentLaunches = payload.recentLaunches,
+            routineStats = payload.routineStats,
+            audioConnected = btConnected,
+            audioAppPackages = audioPkgs
+        )
+    }
+
+    private fun flushFeedDataIfNeeded() {
+        if (!feedDataDirty) return
+        val payload = latestRenderPayload ?: return
+        feedDataDirty = false
+        feedPane.updateFocusMode(payload.prefs.focusMode)
+        feedPane.updateFeedWidget(payload.layout.feedWidgetId)
+    }
+
+    private fun scheduleIdleDrawerIconPrewarm(payload: RenderPayload) {
+        if (drawerIconsPrewarmed || payload.catalog.apps.isEmpty()) return
+        drawerIconsPrewarmed = true
+        Looper.myQueue().addIdleHandler {
+            val predicted = com.orbit.launcher.core.SmartAppPredictor.predict(
+                candidates = payload.catalog.apps.filter {
+                    it.key.storageKey !in payload.prefs.hiddenApps && it.profile == ProfileKind.PERSONAL
+                },
+                launchCounts = payload.counts,
+                recentLaunches = payload.recentLaunches,
+                routineStats = payload.routineStats,
+                context = com.orbit.launcher.core.SmartAppPredictor.resolveContext(
+                    nowMs = System.currentTimeMillis(),
+                    audioConnected = false
+                ),
+                limit = 5
+            ).apps
+            val firstViewport = payload.catalog.apps
+                .asSequence()
+                .filter { it.key.storageKey !in payload.prefs.hiddenApps && it.profile == ProfileKind.PERSONAL }
+                .take(16)
+                .toList()
+            val combined = (predicted + firstViewport).distinctBy { it.key.storageKey }
+            graph.iconPipeline.prewarm(combined, dp(54))
+            false
+        }
     }
 
     private fun observeState() {
@@ -1435,11 +1691,16 @@ class LauncherActivity : AppCompatActivity() {
                             graph.store.launchCounts,
                             graph.store.recentLaunches,
                             ::Triple
-                        )
-                    ) { (prefs, layout, catalogSnap), (badgeCounts, counts, recents) ->
-                        RenderPayload(prefs, layout, catalogSnap, badgeCounts, counts, recents)
+                        ),
+                        graph.store.routineStats
+                    ) { (prefs, layout, catalogSnap), (badgeCounts, counts, recents), routineStats ->
+                        RenderPayload(prefs, layout, catalogSnap, badgeCounts, counts, recents, routineStats)
                     }.distinctUntilChanged().collect { payload ->
                         latestRenderPayload = payload
+                        if (lastScreenshotPrefEnabled != payload.prefs.screenshotActionsEnabled) {
+                            lastScreenshotPrefEnabled = payload.prefs.screenshotActionsEnabled
+                            graph.screenshotWatcher.syncRegistration()
+                        }
                         val currentPalette = OrbitTheme.resolve(this@LauncherActivity)
                         val iconStyleChanged = graph.iconPipeline.updateStyle(
                             IconRenderStyle.from(payload.prefs, currentPalette)
@@ -1454,7 +1715,6 @@ class LauncherActivity : AppCompatActivity() {
                             paletteOverlay.applyTheme(currentPalette, payload.prefs)
                             dockView.applyPalette(currentPalette)
                         }
-                        feedPane.updateFocusMode(payload.prefs.focusMode)
                         val pages = payload.layout.effectivePages()
                         currentHomePageCount = pages.size
                         setupPager(payload.prefs.showFeedPage, pages, jumpToHome = false)
@@ -1478,18 +1738,22 @@ class LauncherActivity : AppCompatActivity() {
                             )
                         }
                         pageIndicatorView.setState(pages.size, currentHomePageIndex())
-                        pageManagerOverlay.refresh(payload.layout, currentHomePageIndex())
-                        bottomChrome.post { applyHomeInsetsToAll() }
+                        if (pageManagerOverlay.isOpen) {
+                            pageManagerDirty = false
+                            pageManagerOverlay.refresh(payload.layout, currentHomePageIndex())
+                        } else {
+                            pageManagerDirty = true
+                        }
                         updateHomeGestureExclusion()
 
-                        drawerSheet.submitData(
-                            snapshot = payload.catalog,
-                            layout = payload.layout,
-                            prefs = payload.prefs,
-                            launchCounts = payload.counts,
-                            badgeCounts = filteredBadges
-                        )
-                        feedPane.updateFeedWidget(payload.layout.feedWidgetId)
+                        drawerDataDirty = true
+                        if (drawerSheet.isOpen) {
+                            flushDrawerDataIfNeeded(force = true)
+                        }
+                        feedDataDirty = true
+                        if (feedPageEnabled && pager.currentItem == 0) {
+                            flushFeedDataIfNeeded()
+                        }
 
                         if (!iconsPrewarmed && payload.catalog.apps.isNotEmpty()) {
                             iconsPrewarmed = true
@@ -1497,6 +1761,7 @@ class LauncherActivity : AppCompatActivity() {
                             val pageKeys = pages.firstOrNull()?.items?.filterIsInstance<WorkspaceItem.App>()?.map { it.key }.orEmpty()
                             val entries = (dockKeys + pageKeys).distinct().mapNotNull { graph.catalog.find(it) }
                             graph.iconPipeline.prewarm(entries, dp(59))
+                            scheduleIdleDrawerIconPrewarm(payload)
                         }
                     }
                 }
@@ -1537,6 +1802,10 @@ class LauncherActivity : AppCompatActivity() {
                         feedPane.updateAudioOutput(audio)
                         latestRenderPayload?.let { payload ->
                             renderDock(payload, filteredBadgesFor(payload))
+                            drawerDataDirty = true
+                            if (drawerSheet.isOpen) {
+                                flushDrawerDataIfNeeded(force = true)
+                            }
                         }
                     }
                 }
@@ -1555,6 +1824,7 @@ class LauncherActivity : AppCompatActivity() {
         val prefs = graph.store.prefs.value
         val iconStyleChanged = graph.iconPipeline.updateStyle(IconRenderStyle.from(prefs, palette))
         homePageViews.values.forEach { it.applyPalette(palette) }
+        if (::editAddPageCard.isInitialized) editAddPageCard.applyPalette(palette)
         dockView.applyPalette(palette)
         if (::editBottomBar.isInitialized) editBottomBar.applyPalette(palette)
         pageIndicatorView.applyPalette(palette)
@@ -1567,6 +1837,7 @@ class LauncherActivity : AppCompatActivity() {
         if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.applyPalette(palette)
         if (::tapToMoveOverlay.isInitialized) tapToMoveOverlay.applyPalette(palette)
         if (::pageManagerOverlay.isInitialized) pageManagerOverlay.applyPalette(palette)
+        if (::widgetPickerOverlay.isInitialized) widgetPickerOverlay.applyPalette(palette)
         if (::dragController.isInitialized) {
             dragController.applyPalette(palette)
         }
@@ -1633,6 +1904,7 @@ class LauncherActivity : AppCompatActivity() {
             badges = badges,
             recentLaunches = payload.recentLaunches,
             launchCounts = payload.counts,
+            routineStats = payload.routineStats,
             bluetoothAudioConnected = btConnected,
             activeMediaPackage = activeMediaPkg,
             audioAppPackages = audioPkgs
@@ -1654,19 +1926,21 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun hasActiveEditMode(): Boolean = homePageViews.values.any { it.isEditMode() }
 
-    private fun hasAnyOverlayOpen(): Boolean =
-        drawerSheet.isOpen || paletteOverlay.isOpen || folderOverlay.isOpen ||
+    private fun hasAnyOverlayOpen(excludeDrawer: Boolean = false): Boolean =
+        (!excludeDrawer && drawerSheet.isOpen) || paletteOverlay.isOpen || folderOverlay.isOpen ||
             popupWidgetOverlay.isOpen || mindfulPauseOverlay.isOpen ||
             (::pageManagerOverlay.isInitialized && pageManagerOverlay.isOpen) ||
+            (::widgetPickerOverlay.isInitialized && widgetPickerOverlay.isOpen) ||
             (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive)
 
     private fun updateHomeGestureExclusion() {
         val w = rootFrame.width
         val h = rootFrame.height
         if (w <= 0 || h <= 0) return
-        val homeIndex = if (feedPageEnabled) 1 else 0
+        val homeIndex = (if (feedPageEnabled) 1 else 0) + graph.store.layout.value.primaryPageIndex()
         val placingPage = homePageViews.values.firstOrNull { it.isInWidgetPlacementMode() }
         val inDrag = ::dragController.isInitialized && dragController.isDragging
+        val inEdit = hasActiveEditMode()
         if (placingPage != null && !hasAnyOverlayOpen()) {
             val band = placingPage.placementVerticalBandInWindow()
             val bandH = dp(196).coerceAtMost(h)
@@ -1683,22 +1957,23 @@ class LauncherActivity : AppCompatActivity() {
             )
             return
         }
-        val suppressRightEdgeBack = (inDrag || (currentHomePageCount == 1 &&
-            pager.currentItem == homeIndex &&
-            !hasActiveEditMode())) &&
+        val suppressEdges = (inDrag || inEdit || (currentHomePageCount == 1 && pager.currentItem == homeIndex)) &&
             !hasAnyOverlayOpen()
-        if (suppressRightEdgeBack) {
+        if (suppressEdges) {
             val bandHeight = dp(200).coerceAtMost(h)
-            val bandTop = ((h * 0.58f) - bandHeight * 0.5f).roundToInt().coerceIn(0, (h - bandHeight).coerceAtLeast(0))
+            val centerRatio = if (inEdit) 0.50f else 0.58f
+            val bandTop = ((h * centerRatio) - bandHeight * 0.5f).roundToInt().coerceIn(0, (h - bandHeight).coerceAtLeast(0))
+            val bandBottom = (bandTop + bandHeight).coerceAtMost(h)
+            val edgeW = dp(48).coerceAtMost(w / 3)
             val rightEdgeRect = Rect(
-                (w - dp(48)).coerceAtLeast(0),
+                (w - edgeW).coerceAtLeast(0),
                 bandTop,
                 w,
-                (bandTop + bandHeight).coerceAtMost(h)
+                bandBottom
             )
-            val rects = if (inDrag) {
+            val rects = if (inDrag || inEdit) {
                 listOf(
-                    Rect(0, bandTop, dp(48).coerceAtMost(w), (bandTop + bandHeight).coerceAtMost(h)),
+                    Rect(0, bandTop, edgeW, bandBottom),
                     rightEdgeRect
                 )
             } else {
@@ -1735,10 +2010,86 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyEditCarouselMode(enabled: Boolean) {
+        val rv = pager.getChildAt(0) as? RecyclerView
+        if (enabled) {
+            val availW = pager.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            val peekPadding = (availW * 0.11f).roundToInt().coerceIn(dp(34), dp(58))
+            pager.offscreenPageLimit = 2
+            pager.clipToPadding = false
+            pager.clipChildren = false
+            rv?.apply {
+                clipToPadding = false
+                clipChildren = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                setPadding(peekPadding, 0, peekPadding, 0)
+            }
+            val gapShiftPx = dp(8).toFloat()
+            pager.setPageTransformer { page, position ->
+                val absPos = kotlin.math.abs(position).coerceIn(0f, 1.5f)
+                val clamped = absPos.coerceAtMost(1f)
+                val scale = 1f - 0.08f * clamped
+                page.scaleX = scale
+                page.scaleY = scale
+                page.alpha = (1f - 0.28f * clamped).coerceIn(0.65f, 1f)
+                page.translationX = -position * gapShiftPx
+            }
+        } else {
+            pager.setPageTransformer(null)
+            pager.clipToPadding = true
+            pager.clipChildren = true
+            rv?.apply {
+                setPadding(0, 0, 0, 0)
+                clipToPadding = true
+                clipChildren = true
+                for (i in 0 until childCount) {
+                    val child = getChildAt(i)
+                    child.scaleX = 1f
+                    child.scaleY = 1f
+                    child.alpha = 1f
+                    child.translationX = 0f
+                }
+            }
+        }
+    }
+
+    private fun syncEditCardMetadata() {
+        val pages = graph.store.layout.value.effectivePages()
+        val total = pages.size.coerceAtLeast(1)
+        val homeStart = EditCarouselSlotMath.homeStartIndex(feedPageEnabled)
+        val activeSlot = pager.currentItem
+        pages.forEachIndexed { idx, p ->
+            val focused = (homeStart + idx == activeSlot)
+            homePageViews[p.id]?.setEditCardMeta(pageIndex = idx, totalPages = total, focused = focused)
+        }
+    }
+
+    private fun appendNewHomePageFromEditMode() {
+        val current = graph.store.layout.value
+        if (current.effectivePages().size >= OrbitLayout.MAX_HOME_PAGES) return
+        val newPageId = "page_${UUID.randomUUID()}"
+        graph.store.protectEmptyPage(newPageId)
+        updateLayoutWithEditUndo { cur ->
+            cur.withPages(cur.effectivePages() + HomePage(id = newPageId))
+        }
+        val nextPages = graph.store.layout.value.effectivePages()
+        setupPager(feedPageEnabled, nextPages, jumpToHome = false)
+        val newIdx = nextPages.indexOfFirst { it.id == newPageId }.takeIf { it >= 0 } ?: nextPages.lastIndex
+        homePageViews[newPageId]?.setEditMode(true)
+        val targetSlot = EditCarouselSlotMath.homeStartIndex(feedPageEnabled) + newIdx
+        pager.post {
+            pager.setCurrentItem(targetSlot, true)
+            syncEditCardMetadata()
+        }
+    }
+
     private fun setHomeEditMode(pageId: String, enabled: Boolean) {
         if (enabled) {
             homePageViews.values.forEach { it.setEditMode(true) }
+            applyEditCarouselMode(true)
+            setupPager(feedPageEnabled, graph.store.layout.value.effectivePages(), jumpToHome = false)
             refreshUndoButtons()
+            syncEditCardMetadata()
         } else {
             exitAllEditModes()
         }
@@ -1765,8 +2116,14 @@ class LauncherActivity : AppCompatActivity() {
                 exited = true
             }
         }
+        transientDragPageIds.clear()
+        transientTapToMovePageIds.clear()
+        graph.store.releaseProtectedEmptyPages()
+        applyEditCarouselMode(false)
+        setupPager(feedPageEnabled, graph.store.layout.value.effectivePages(), jumpToHome = false)
         editModeUndoStack.clear()
         refreshUndoButtons()
+        syncEditCardMetadata()
         updateBottomChromeForEditMode()
         pager.isUserInputEnabled = true
         updateHomeGestureExclusion()
@@ -1775,7 +2132,7 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun updateLayoutWithEditUndo(transform: (OrbitLayout) -> OrbitLayout) {
         val prev = graph.store.layout.value
-        graph.store.updateLayout(transform)
+        graph.store.updateLayout(transform = transform)
         val next = graph.store.layout.value
         if (hasActiveEditMode() && next != prev) {
             editModeUndoStack.push(prev)
@@ -1786,14 +2143,14 @@ class LauncherActivity : AppCompatActivity() {
     private fun undoLastEdit() {
         val current = graph.store.layout.value
         val prev = editModeUndoStack.undo(current) ?: return
-        graph.store.updateLayout { prev }
+        graph.store.updateLayout(pruneEmpty = !hasActiveEditMode()) { prev }
         refreshUndoButtons()
     }
 
     private fun redoLastEdit() {
         val current = graph.store.layout.value
         val next = editModeUndoStack.redo(current) ?: return
-        graph.store.updateLayout { next }
+        graph.store.updateLayout(pruneEmpty = !hasActiveEditMode()) { next }
         refreshUndoButtons()
     }
 
@@ -1805,6 +2162,7 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun openPageManager() {
         anchoredQuickPopup.dismissImmediate()
+        pageManagerDirty = false
         pageManagerOverlay.show(graph.store.layout.value, currentHomePageIndex())
         updateHomeGestureExclusion()
     }
@@ -2088,7 +2446,10 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun switchTapToMovePage(targetIdx: Int, createNew: Boolean) {
         if (createNew) {
-            updateLayoutWithEditUndo { it.addHomePage("page_${UUID.randomUUID()}") }
+            val newPageId = "page_${UUID.randomUUID()}"
+            transientTapToMovePageIds += newPageId
+            graph.store.protectEmptyPage(newPageId)
+            updateLayoutWithEditUndo { it.addHomePage(newPageId) }
             setupPager(
                 showFeed = graph.store.prefs.value.showFeedPage,
                 pages = graph.store.layout.value.effectivePages(),
@@ -2103,6 +2464,14 @@ class LauncherActivity : AppCompatActivity() {
             val view = pages.getOrNull(safeIdx)?.id?.let { homePageViews[it] } ?: return@post
             val (openSlots, allSlots) = view.getTapToMoveCellRects()
             tapToMoveOverlay.updateGridSlots(safeIdx, pages.size, openSlots, allSlots)
+        }
+    }
+
+    private fun releaseTransientTapToMovePages() {
+        if (transientTapToMovePageIds.isNotEmpty()) {
+            val toRelease = transientTapToMovePageIds.toSet()
+            transientTapToMovePageIds.clear()
+            graph.store.releaseProtectedEmptyPages(toRelease)
         }
     }
 
@@ -2150,6 +2519,7 @@ class LauncherActivity : AppCompatActivity() {
                 clearAllBatchSelections()
             }
         }
+        releaseTransientTapToMovePages()
         updateBottomChromeForEditMode()
         updateHomeGestureExclusion()
     }
@@ -2165,6 +2535,7 @@ class LauncherActivity : AppCompatActivity() {
                 cur.moveHomeItemToDock(req.sourcePageIndex, req.itemId, cur.dock.size, maxPinned)
             }
         }
+        releaseTransientTapToMovePages()
         updateBottomChromeForEditMode()
         updateHomeGestureExclusion()
     }
@@ -2178,11 +2549,16 @@ class LauncherActivity : AppCompatActivity() {
         if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {
             tapToMoveOverlay.dismiss()
             pendingTapToMove = null
+            releaseTransientTapToMovePages()
             updateBottomChromeForEditMode()
             closed = true
         }
         if (::pageManagerOverlay.isInitialized && pageManagerOverlay.isOpen) {
             pageManagerOverlay.dismiss()
+            closed = true
+        }
+        if (::widgetPickerOverlay.isInitialized && widgetPickerOverlay.isOpen) {
+            widgetPickerOverlay.dismiss()
             closed = true
         }
         if (mindfulPauseOverlay.isOpen) { mindfulPauseOverlay.close(); closed = true }
@@ -2238,7 +2614,8 @@ class LauncherActivity : AppCompatActivity() {
         val catalog: CatalogSnapshot,
         val badges: Map<String, Int>,
         val counts: Map<String, Int>,
-        val recentLaunches: List<String>
+        val recentLaunches: List<String>,
+        val routineStats: Map<String, AppRoutineHistogram>
     )
 
     private companion object {

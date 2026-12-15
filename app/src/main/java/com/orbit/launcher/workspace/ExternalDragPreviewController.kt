@@ -1,10 +1,14 @@
 package com.orbit.launcher.workspace
 
-import android.graphics.drawable.GradientDrawable
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
@@ -29,13 +33,13 @@ data class WidgetDragDropTarget(
 )
 
 /**
- * Encapsulates external drag hover highlights, folder-merge arming dwell timer,
- * delayed neighbor displacement previews, live widget auto-parting, widget-stack halos,
- * and spring-back cleanup for HomeCockpitView.
+ * Encapsulates external drag hover silhouettes, strict 220ms hold-to-group folder ring
+ * commitment, snappy neighbor displacement previews, live widget auto-parting, widget-stack halos,
+ * and retargetable 120Hz spring motion inside the Home card's exact coordinate space.
  */
 internal class ExternalDragPreviewController(
     private val hostView: View,
-    val dropHighlightView: View,
+    val dropHighlightView: DropLandingView,
     private val unifiedGrid: HomeCellGrid,
     private val currentColsProvider: () -> Int,
     private val currentRowsProvider: () -> Int,
@@ -46,6 +50,7 @@ internal class ExternalDragPreviewController(
     private val renderedTilesProvider: () -> List<IconTileView>,
     private val slotToRenderedIndexProvider: () -> Map<Int, Int>,
     private val widgetsProvider: () -> List<HomeWidgetItem>,
+    private val largeFoldersProvider: () -> List<WorkspaceItem.Folder>,
     private val widgetViewsProvider: () -> Map<String, WidgetStackView>,
     private val itemDisplayNameProvider: (WorkspaceItem) -> String,
     private val paletteProvider: () -> OrbitPalette,
@@ -56,7 +61,7 @@ internal class ExternalDragPreviewController(
     private val onMergePreviewChanged: (Boolean) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val winLoc = IntArray(2)
+    private val localPt = FloatArray(2)
 
     private var extCellRects: List<DragSlotRect> = emptyList()
     private var extHoveredCell = -1
@@ -68,20 +73,23 @@ internal class ExternalDragPreviewController(
     private var hoveredStackWidgetId: String? = null
     private var pendingDisplaceSlot = -1
     private var pendingDisplaceIsSamePage = false
+    private var lastHighlightKey: String? = null
 
-    private val extMergeArmRunnable = Runnable { armExternalMergeIfValid() }
+    private var mergeRingAnimator: ValueAnimator? = null
+    private var mergeRingTile: IconTileView? = null
+
     private val extDisplaceDwellRunnable = Runnable { applyPendingDisplacePreview() }
 
     fun applyPalette(palette: OrbitPalette) {
-        dropHighlightView.background = GradientDrawable().apply {
-            cornerRadius = dp(22).toFloat()
-            setColor((0x1E shl 24) or (palette.primary and 0x00FFFFFF))
-            setStroke(dp(2), (0xAA shl 24) or (palette.primary and 0x00FFFFFF))
-        }
+        dropHighlightView.applyPalette(palette)
+    }
+
+    fun setDragSilhouette(bitmap: Bitmap?, isMultiCell: Boolean) {
+        dropHighlightView.setSilhouette(bitmap, isMultiCell)
     }
 
     private fun buildAllCellRects(): List<DragSlotRect> {
-        val fallbackGridW = (hostView.width - dp(32)).coerceAtLeast(dp(220)).toFloat()
+        val fallbackGridW = (hostView.width - dp(20)).coerceAtLeast(dp(200)).toFloat()
         val cols = currentColsProvider()
         val capacity = currentCapacityProvider()
         val out = ArrayList<DragSlotRect>(capacity)
@@ -95,8 +103,7 @@ internal class ExternalDragPreviewController(
 
     fun getCellWindowTopLeft(slotIndex: Int): Pair<Float, Float>? {
         val rect = extCellRects.getOrNull(slotIndex) ?: buildAllCellRects().getOrNull(slotIndex) ?: return null
-        hostView.getLocationInWindow(winLoc)
-        return (winLoc[0] + rect.left) to (winLoc[1] + rect.top)
+        return HomeCellGrid.mapLocalPointToWindow(hostView, rect.left, rect.top)
     }
 
     fun getSpanWindowTopLeft(row: Int, col: Int): Pair<Float, Float>? {
@@ -111,6 +118,7 @@ internal class ExternalDragPreviewController(
 
     fun hideDropHighlightOnly() {
         dropHighlightView.visibility = View.GONE
+        lastHighlightKey = null
     }
 
     /**
@@ -122,7 +130,8 @@ internal class ExternalDragPreviewController(
         col: Int,
         colSpan: Int,
         rowSpan: Int,
-        excludeWidgetId: String? = null
+        excludeWidgetId: String? = null,
+        excludeFolderId: String? = null
     ) {
         val cols = currentColsProvider().coerceAtLeast(1)
         val rows = currentRowsProvider().coerceAtLeast(1)
@@ -144,6 +153,10 @@ internal class ExternalDragPreviewController(
                     otherBlocked += r * cols + c
                 }
             }
+        }
+        for (f in largeFoldersProvider()) {
+            if (f.id == excludeFolderId || !f.isLargeFolder || f.slot < 0) continue
+            otherBlocked += SpatialReflowEngine.folderOccupiedSlots(f.slot, f.spanCols, f.spanRows, cols, rows)
         }
         val renderedItems = renderedItemsProvider()
         val renderedSlots = renderedSlotsProvider()
@@ -167,11 +180,12 @@ internal class ExternalDragPreviewController(
         rowSpan: Int,
         sourceWidgetId: String?,
         allowStacking: Boolean = true,
-        statusText: String? = null
+        statusText: String? = null,
+        excludeFolderId: String? = null
     ): WidgetDragDropTarget? {
-        hostView.getLocationInWindow(winLoc)
-        val localX = probeWindowX - winLoc[0]
-        val localY = probeWindowY - winLoc[1]
+        HomeCellGrid.mapWindowPointToLocal(hostView, probeWindowX, probeWindowY, localPt)
+        val localX = localPt[0]
+        val localY = localPt[1]
 
         val cols = currentColsProvider().coerceAtLeast(1)
         val rows = currentRowsProvider().coerceAtLeast(1)
@@ -233,7 +247,7 @@ internal class ExternalDragPreviewController(
                 wViews[bestStackTarget.id]?.setStackDropHighlight(true, palette)
                 OrbitUi.haptic(hostView, HapticFeedbackConstants.LONG_PRESS)
             }
-            dropHighlightView.visibility = View.GONE
+            hideDropHighlightOnly()
             resetTilePreviewPositions()
             setDragStatusText("Release to stack widgets")
             val target = WidgetDragDropTarget(
@@ -255,17 +269,21 @@ internal class ExternalDragPreviewController(
         var resolvedRow = targetRow
         var resolvedCol = targetCol
         if (!allowStacking) {
-            val widgetBlocked = HashSet<Int>()
+            val hardBlocked = HashSet<Int>()
             for (w in widgetsProvider()) {
                 for (r in w.row until (w.row + w.rowSpan).coerceAtMost(rows)) {
                     for (c in w.col until (w.col + w.colSpan).coerceAtMost(cols)) {
-                        widgetBlocked += r * cols + c
+                        hardBlocked += r * cols + c
                     }
                 }
             }
+            for (f in largeFoldersProvider()) {
+                if (f.id == excludeFolderId || !f.isLargeFolder || f.slot < 0) continue
+                hardBlocked += SpatialReflowEngine.folderOccupiedSlots(f.slot, f.spanCols, f.spanRows, cols, rows)
+            }
             val anchorSlot = SpatialReflowEngine.findBestLargeFolderAnchor(
                 preferredSlot = targetRow * cols + targetCol,
-                widgetBlockedSlots = widgetBlocked,
+                widgetBlockedSlots = hardBlocked,
                 occupiedItemSlots = emptySet(),
                 cols = cols,
                 rows = rows,
@@ -273,7 +291,7 @@ internal class ExternalDragPreviewController(
                 spanRows = safeRowSpan
             )
             if (anchorSlot == null) {
-                dropHighlightView.visibility = View.GONE
+                hideDropHighlightOnly()
                 resetTilePreviewPositions()
                 setDragStatusText("No ${safeColSpan}×${safeRowSpan} space free")
                 lastWidgetDropTarget = null
@@ -297,7 +315,14 @@ internal class ExternalDragPreviewController(
             OrbitUi.haptic(hostView, HapticFeedbackConstants.CLOCK_TICK)
         }
         showDropHighlight(spanRect)
-        applyPartingForSpan(resolvedRow, resolvedCol, safeColSpan, safeRowSpan, excludeWidgetId = sourceWidgetId)
+        applyPartingForSpan(
+            row = resolvedRow,
+            col = resolvedCol,
+            colSpan = safeColSpan,
+            rowSpan = safeRowSpan,
+            excludeWidgetId = sourceWidgetId,
+            excludeFolderId = excludeFolderId
+        )
         setDragStatusText(statusText ?: "Release to place ${safeColSpan}×${safeRowSpan} widget")
         val target = WidgetDragDropTarget(
             row = resolvedRow,
@@ -319,9 +344,9 @@ internal class ExternalDragPreviewController(
         isFinalDrop: Boolean = false,
         allowMerge: Boolean = true
     ) {
-        hostView.getLocationInWindow(winLoc)
-        val localX = probeWindowX - winLoc[0]
-        val localY = probeWindowY - winLoc[1]
+        HomeCellGrid.mapWindowPointToLocal(hostView, probeWindowX, probeWindowY, localPt)
+        val localX = localPt[0]
+        val localY = localPt[1]
 
         val cells = buildAllCellRects()
         extCellRects = cells
@@ -341,7 +366,7 @@ internal class ExternalDragPreviewController(
             mainHandler.removeCallbacks(extDisplaceDwellRunnable)
             pendingDisplaceSlot = -1
             disarmExternalMerge()
-            dropHighlightView.visibility = View.GONE
+            hideDropHighlightOnly()
             extHoveredCell = -1
             resetTilePreviewPositions()
             extDropTarget = if (!isSamePage) {
@@ -361,12 +386,13 @@ internal class ExternalDragPreviewController(
         val occItem = if (occRenderedIdx != null) renderedItems.getOrNull(occRenderedIdx) else null
         val isOccupiedByOther = occItem != null && occItem.id != sourceItemId
         val canMergeWithOcc = allowMerge && isOccupiedByOther && occItem !is WorkspaceItem.Shortcut
+        val activelyTrackingMergeOnCell = (extHoveredMerge || extMergeCandidateCell == nearestCell) && extHoveredCell == nearestCell
         val rawZone = HomeDragMath.classifyCellZone(
             x = localX,
             y = localY,
             slot = cellRect,
             isOccupiedByOther = isOccupiedByOther,
-            currentlyMergingSameCell = (extHoveredMerge && extHoveredCell == nearestCell)
+            currentlyMergingSameCell = activelyTrackingMergeOnCell
         )
         val zone = if (rawZone == DragCellZone.MERGE_CORE && !canMergeWithOcc) {
             DragCellZone.DISPLACE_EDGE
@@ -374,21 +400,22 @@ internal class ExternalDragPreviewController(
             rawZone
         }
 
+        // During rapid flick-across movement, keep the instant silhouette tracking smoothly
+        // without triggering neighbor thrashing or accidental folder merges.
         if (!isFinalDrop &&
             HomeDragMath.shouldDeferReflowForSpeed(pointerSpeedDpPerSec) &&
             zone != DragCellZone.EMPTY_SLOT
         ) {
-            mainHandler.removeCallbacks(extMergeArmRunnable)
             mainHandler.removeCallbacks(extDisplaceDwellRunnable)
-            extMergeCandidateCell = -1
             pendingDisplaceSlot = -1
-            if (extHoveredMerge && extHoveredCell != nearestCell) {
+            if (extHoveredCell != nearestCell || !extHoveredMerge) {
                 disarmExternalMerge()
             }
             extHoveredCell = nearestCell
             showDropHighlight(cellRect)
-            extDropTarget = if (zone == DragCellZone.MERGE_CORE && canMergeWithOcc) {
-                ExternalDropTarget(slotIndex = nearestCell, isMerge = true, targetItemId = occItem!!.id)
+            // Strict gate: never commit isMerge during a fast pass unless already armed on this cell
+            extDropTarget = if (extHoveredMerge && extHoveredCell == nearestCell && canMergeWithOcc && occItem != null) {
+                ExternalDropTarget(slotIndex = nearestCell, isMerge = true, targetItemId = occItem.id)
             } else {
                 ExternalDropTarget(slotIndex = nearestCell, isMerge = false, targetItemId = null)
             }
@@ -397,11 +424,9 @@ internal class ExternalDragPreviewController(
 
         when (zone) {
             DragCellZone.EMPTY_SLOT, DragCellZone.NONE -> {
-                mainHandler.removeCallbacks(extMergeArmRunnable)
                 mainHandler.removeCallbacks(extDisplaceDwellRunnable)
-                extMergeCandidateCell = -1
                 pendingDisplaceSlot = -1
-                if (extHoveredMerge) disarmExternalMerge()
+                if (extHoveredMerge || extMergeCandidateCell >= 0) disarmExternalMerge()
 
                 if (nearestCell != extHoveredCell || extDropTarget?.isMerge != false) {
                     OrbitUi.haptic(hostView, HapticFeedbackConstants.CLOCK_TICK)
@@ -420,40 +445,56 @@ internal class ExternalDragPreviewController(
             DragCellZone.MERGE_CORE -> {
                 mainHandler.removeCallbacks(extDisplaceDwellRunnable)
                 pendingDisplaceSlot = -1
-                if (extHoveredMerge && extHoveredCell == nearestCell && !isFinalDrop) {
+                if (extHoveredMerge && extHoveredCell == nearestCell) {
+                    // Already committed after the 220ms ring filled
+                    extDropTarget = ExternalDropTarget(
+                        slotIndex = nearestCell,
+                        isMerge = true,
+                        targetItemId = occItem!!.id
+                    )
                     return
                 }
-                if (extHoveredMerge && extHoveredCell != nearestCell) {
+                if (extHoveredCell != nearestCell && (extHoveredMerge || extMergeCandidateCell >= 0)) {
                     disarmExternalMerge()
                 }
                 extHoveredCell = nearestCell
-                dropHighlightView.visibility = View.GONE
                 val targetItem = occItem!!
-                setDragStatusText("Group with ${itemDisplayHint(targetItem)}")
+
+                if (isFinalDrop) {
+                    // Strict gate: if the user released BEFORE the 220ms hold-to-group ring finished,
+                    // NEVER silently merge into a folder—safely displace & place instead!
+                    cancelMergeRingAnimator()
+                    extMergeCandidateCell = -1
+                    extDropTarget = ExternalDropTarget(
+                        slotIndex = nearestCell,
+                        isMerge = false,
+                        targetItemId = null
+                    )
+                    pendingDisplaceSlot = nearestCell
+                    pendingDisplaceIsSamePage = isSamePage
+                    applyPendingDisplacePreview()
+                    return
+                }
+
+                // Ring is filling: keep drop target safely set to non-merge displace until ring finishes
                 extDropTarget = ExternalDropTarget(
                     slotIndex = nearestCell,
-                    isMerge = true,
-                    targetItemId = targetItem.id
+                    isMerge = false,
+                    targetItemId = null
                 )
-                if (isFinalDrop) {
-                    mainHandler.removeCallbacks(extMergeArmRunnable)
-                    extMergeCandidateCell = nearestCell
-                    armExternalMergeIfValid()
-                } else if (extMergeCandidateCell != nearestCell) {
-                    mainHandler.removeCallbacks(extMergeArmRunnable)
-                    extMergeCandidateCell = nearestCell
-                    mainHandler.postDelayed(extMergeArmRunnable, 80L)
+                hideDropHighlightOnly()
+                setDragStatusText("Hold to group with ${itemDisplayHint(targetItem)}…")
+                if (extMergeCandidateCell != nearestCell) {
+                    startMergeHoldRing(nearestCell)
                 }
             }
 
             DragCellZone.DISPLACE_EDGE -> {
-                mainHandler.removeCallbacks(extMergeArmRunnable)
-                extMergeCandidateCell = -1
-                if (extHoveredMerge) disarmExternalMerge()
+                if (extHoveredMerge || extMergeCandidateCell >= 0) disarmExternalMerge()
 
                 extHoveredCell = nearestCell
                 showDropHighlight(cellRect)
-                setDragStatusText("Release to shift & place here")
+                setDragStatusText("Release to place here")
                 extDropTarget = ExternalDropTarget(
                     slotIndex = nearestCell,
                     isMerge = false,
@@ -468,10 +509,50 @@ internal class ExternalDragPreviewController(
                     mainHandler.removeCallbacks(extDisplaceDwellRunnable)
                     pendingDisplaceSlot = nearestCell
                     pendingDisplaceIsSamePage = isSamePage
-                    mainHandler.postDelayed(extDisplaceDwellRunnable, 130L)
+                    mainHandler.postDelayed(extDisplaceDwellRunnable, HomeDragMath.DISPLACE_DWELL_MS)
                 }
             }
         }
+    }
+
+    private fun startMergeHoldRing(cellIndex: Int) {
+        cancelMergeRingAnimator()
+        val rIdx = slotToRenderedIndexProvider()[cellIndex] ?: return
+        val tile = renderedTilesProvider().getOrNull(rIdx) ?: return
+        extMergeCandidateCell = cellIndex
+        mergeRingTile = tile
+        val palette = paletteProvider()
+        tile.setMergeHoldProgress(0.04f, palette)
+
+        val anim = ValueAnimator.ofFloat(0.04f, 1f).apply {
+            duration = HomeDragMath.MERGE_HOLD_RING_MS
+            interpolator = LinearInterpolator()
+            addUpdateListener { va ->
+                if (extMergeCandidateCell != cellIndex) return@addUpdateListener
+                val p = va.animatedValue as Float
+                tile.setMergeHoldProgress(p, paletteProvider())
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                private var wasCanceled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    wasCanceled = true
+                }
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!wasCanceled && extMergeCandidateCell == cellIndex) {
+                        armExternalMergeIfValid()
+                    }
+                }
+            })
+        }
+        mergeRingAnimator = anim
+        anim.start()
+    }
+
+    private fun cancelMergeRingAnimator() {
+        mergeRingAnimator?.cancel()
+        mergeRingAnimator = null
+        mergeRingTile?.setMergeHoldProgress(0f, paletteProvider())
+        mergeRingTile = null
     }
 
     private fun applyPendingDisplacePreview() {
@@ -507,35 +588,45 @@ internal class ExternalDragPreviewController(
     }
 
     private fun showDropHighlight(cellRect: DragSlotRect) {
-        val inset = dp(4).toFloat()
+        val inset = dp(2).toFloat()
         val w = (cellRect.width - inset * 2).roundToInt().coerceAtLeast(1)
         val h = (cellRect.height - inset * 2).roundToInt().coerceAtLeast(1)
+        val targetX = cellRect.left + inset
+        val targetY = cellRect.top + inset
+        val nextKey = "${targetX.roundToInt()}|${targetY.roundToInt()}|$w|$h"
+
+        if (dropHighlightView.visibility == View.VISIBLE && lastHighlightKey == nextKey) {
+            return
+        }
+        lastHighlightKey = nextKey
+
         val lp = dropHighlightView.layoutParams as FrameLayout.LayoutParams
         if (lp.width != w || lp.height != h) {
             lp.width = w
             lp.height = h
             dropHighlightView.layoutParams = lp
         }
-        val targetX = cellRect.left + inset
-        val targetY = cellRect.top + inset
+
         if (dropHighlightView.visibility != View.VISIBLE) {
+            SpringPhysics.cancel(dropHighlightView, DynamicAnimation.TRANSLATION_X)
+            SpringPhysics.cancel(dropHighlightView, DynamicAnimation.TRANSLATION_Y)
             dropHighlightView.translationX = targetX
             dropHighlightView.translationY = targetY
             dropHighlightView.visibility = View.VISIBLE
         } else {
-            SpringPhysics.animate(
-                dropHighlightView,
-                DynamicAnimation.TRANSLATION_X,
-                targetX,
+            SpringPhysics.animateRetargetable(
+                view = dropHighlightView,
+                property = DynamicAnimation.TRANSLATION_X,
+                target = targetX,
                 dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-                stiffness = 750f
+                stiffness = 1650f
             )
-            SpringPhysics.animate(
-                dropHighlightView,
-                DynamicAnimation.TRANSLATION_Y,
-                targetY,
+            SpringPhysics.animateRetargetable(
+                view = dropHighlightView,
+                property = DynamicAnimation.TRANSLATION_Y,
+                target = targetY,
                 dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-                stiffness = 750f
+                stiffness = 1650f
             )
         }
     }
@@ -547,10 +638,11 @@ internal class ExternalDragPreviewController(
     }
 
     fun clearPreview() {
-        mainHandler.removeCallbacks(extMergeArmRunnable)
+        cancelMergeRingAnimator()
         mainHandler.removeCallbacks(extDisplaceDwellRunnable)
         pendingDisplaceSlot = -1
-        dropHighlightView.visibility = View.GONE
+        hideDropHighlightOnly()
+        dropHighlightView.clearSilhouette()
         onMergePreviewChanged(false)
         val palette = paletteProvider()
         hoveredStackWidgetId?.let { id ->
@@ -598,7 +690,7 @@ internal class ExternalDragPreviewController(
 
         extHoveredMerge = true
         extHoveredCell = candCell
-        dropHighlightView.visibility = View.GONE
+        hideDropHighlightOnly()
         resetTilePreviewPositions()
         targetTile.setMergeHighlight(true, paletteProvider())
         onMergePreviewChanged(true)
@@ -612,6 +704,7 @@ internal class ExternalDragPreviewController(
     }
 
     private fun disarmExternalMerge() {
+        cancelMergeRingAnimator()
         val prevIdx = slotToRenderedIndexProvider()[extHoveredCell]
         if (prevIdx != null) {
             renderedTilesProvider().getOrNull(prevIdx)?.setMergeHighlight(false, paletteProvider())
@@ -621,7 +714,6 @@ internal class ExternalDragPreviewController(
         }
         extHoveredMerge = false
         extMergeCandidateCell = -1
-        mainHandler.removeCallbacks(extMergeArmRunnable)
         if (isEditModeProvider()) {
             setDragStatusText(null)
         }
@@ -636,19 +728,19 @@ internal class ExternalDragPreviewController(
         for (i in renderedTiles.indices) {
             val child = renderedTiles[i]
             if (child.translationX != 0f || child.translationY != 0f) {
-                SpringPhysics.animate(
-                    child,
-                    DynamicAnimation.TRANSLATION_X,
-                    0f,
+                SpringPhysics.animateRetargetable(
+                    view = child,
+                    property = DynamicAnimation.TRANSLATION_X,
+                    target = 0f,
                     dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-                    stiffness = 700f
+                    stiffness = 1100f
                 )
-                SpringPhysics.animate(
-                    child,
-                    DynamicAnimation.TRANSLATION_Y,
-                    0f,
+                SpringPhysics.animateRetargetable(
+                    view = child,
+                    property = DynamicAnimation.TRANSLATION_Y,
+                    target = 0f,
                     dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-                    stiffness = 700f
+                    stiffness = 1100f
                 )
             }
         }
@@ -673,26 +765,26 @@ internal class ExternalDragPreviewController(
             val ty = targetRect.top - origRect.top
             val child = renderedTiles[i]
             if (child.translationX != tx || child.translationY != ty) {
-                SpringPhysics.animate(
-                    child,
-                    DynamicAnimation.TRANSLATION_X,
-                    tx,
+                SpringPhysics.animateRetargetable(
+                    view = child,
+                    property = DynamicAnimation.TRANSLATION_X,
+                    target = tx,
                     dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-                    stiffness = 700f
+                    stiffness = 1100f
                 )
-                SpringPhysics.animate(
-                    child,
-                    DynamicAnimation.TRANSLATION_Y,
-                    ty,
+                SpringPhysics.animateRetargetable(
+                    view = child,
+                    property = DynamicAnimation.TRANSLATION_Y,
+                    target = ty,
                     dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-                    stiffness = 700f
+                    stiffness = 1100f
                 )
             }
         }
     }
 
     fun detach() {
-        mainHandler.removeCallbacks(extMergeArmRunnable)
+        cancelMergeRingAnimator()
         mainHandler.removeCallbacks(extDisplaceDwellRunnable)
     }
 

@@ -1,19 +1,78 @@
 package com.orbit.launcher.search
 
 import android.app.SearchManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.speech.RecognizerIntent
 import android.widget.Toast
 
 /**
- * Integrates Pixel's Google App (Search, Voice Search, Google Lens) via Android Intents
- * while keeping Orbit strictly free of any INTERNET permission.
+ * Pure JVM-testable candidate descriptor & priority selector for Google Search, Voice, Lens,
+ * Song Search, and Translate smart intent chains.
+ */
+enum class SearchLaunchStep {
+    STANDALONE_LENS_APP,
+    GOOGLE_EXPORTED_LENS_ACTIVITY,
+    GOOGLE_LEGACY_LENS_ACTIVITY,
+    GOOGLE_LENS_URI,
+    WEB_LENS_FALLBACK,
+    CAMERA_FALLBACK,
+
+    GOOGLE_VOICE_ACTIVITY,
+    GOOGLE_VOICE_WEB_SEARCH,
+    SYSTEM_VOICE_COMMAND,
+    SPEECH_RECOGNIZER_TO_PALETTE,
+    GENERIC_VOICE_WEB_SEARCH,
+    ORBIT_PALETTE_FALLBACK
+}
+
+object SearchIntentChainPlanner {
+    val LENS_CHAIN: List<SearchLaunchStep> = listOf(
+        SearchLaunchStep.STANDALONE_LENS_APP,
+        SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY,
+        SearchLaunchStep.GOOGLE_LEGACY_LENS_ACTIVITY,
+        SearchLaunchStep.GOOGLE_LENS_URI,
+        SearchLaunchStep.WEB_LENS_FALLBACK,
+        SearchLaunchStep.CAMERA_FALLBACK
+    )
+
+    val VOICE_CHAIN: List<SearchLaunchStep> = listOf(
+        SearchLaunchStep.GOOGLE_VOICE_ACTIVITY,
+        SearchLaunchStep.GOOGLE_VOICE_WEB_SEARCH,
+        SearchLaunchStep.SYSTEM_VOICE_COMMAND,
+        SearchLaunchStep.SPEECH_RECOGNIZER_TO_PALETTE,
+        SearchLaunchStep.GENERIC_VOICE_WEB_SEARCH,
+        SearchLaunchStep.ORBIT_PALETTE_FALLBACK
+    )
+
+    fun selectFirstAvailable(
+        chain: List<SearchLaunchStep>,
+        isAvailable: (SearchLaunchStep) -> Boolean
+    ): SearchLaunchStep? = chain.firstOrNull(isAvailable)
+}
+
+/**
+ * Integrates Google Search, Voice Search, Google Lens, Song Search, and Translate via
+ * verified Android Intent chains with reliable fallbacks while keeping Orbit strictly
+ * free of any INTERNET permission.
  */
 object GoogleSearchHelper {
 
-    private const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
+    internal const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
+    internal const val GOOGLE_LENS_PACKAGE = "com.google.ar.lens"
+    internal const val GOOGLE_TRANSLATE_PACKAGE = "com.google.android.apps.translate"
+
+    private const val LENS_EXPORTED_ACTIVITY =
+        "com.google.android.apps.search.lens.LensExportedActivity"
+    private const val LENS_LEGACY_ACTIVITY =
+        "com.google.vr.apps.ornament.app.lens.LensLauncherActivity"
+    private const val VOICE_SEARCH_ACTIVITY =
+        "com.google.android.googlequicksearchbox.VoiceSearchActivity"
 
     fun searchQuery(context: Context, query: String): Boolean {
         val trimmed = query.trim()
@@ -24,7 +83,7 @@ object GoogleSearchHelper {
             putExtra(SearchManager.QUERY, trimmed)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (tryStart(context, googleIntent)) return true
+        if (tryStartVerified(context, googleIntent)) return true
 
         val browserIntent = Intent(
             Intent.ACTION_VIEW,
@@ -32,7 +91,7 @@ object GoogleSearchHelper {
         ).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return tryStart(context, browserIntent)
+        return tryStartVerified(context, browserIntent)
     }
 
     fun openGoogleSearchBox(context: Context): Boolean {
@@ -40,14 +99,14 @@ object GoogleSearchHelper {
             setPackage(GOOGLE_APP_PACKAGE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (tryStart(context, globalSearch)) return true
+        if (tryStartVerified(context, globalSearch)) return true
 
         val webSearch = Intent(Intent.ACTION_WEB_SEARCH).apply {
             setPackage(GOOGLE_APP_PACKAGE)
             putExtra(SearchManager.QUERY, "")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (tryStart(context, webSearch)) return true
+        if (tryStartVerified(context, webSearch)) return true
 
         val fallbackApp = context.packageManager.getLaunchIntentForPackage(GOOGLE_APP_PACKAGE)
         if (fallbackApp != null) {
@@ -58,30 +117,161 @@ object GoogleSearchHelper {
         val browser = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return tryStart(context, browser)
+        return tryStartVerified(context, browser)
     }
 
-    fun openVoiceSearch(context: Context): Boolean {
-        val voice = Intent(RecognizerIntent.ACTION_WEB_SEARCH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /**
+     * Runs Orbit's verified Voice Search chain:
+     * 1. Google App VoiceSearchActivity (direct exported activity)
+     * 2. Google App RecognizerIntent.ACTION_WEB_SEARCH
+     * 3. System ACTION_VOICE_COMMAND (Gemini / Assistant / OEM voice)
+     * 4. In-app Speech Recognizer -> Orbit Command Palette (when [onLaunchSpeechRecognizer] is wired)
+     * 5. Generic ACTION_WEB_SEARCH speech handler
+     * 6. Guaranteed fallback ([onFallbackOpenPalette]) so tapping Mic never dead-ends.
+     */
+    fun openVoiceSearch(
+        context: Context,
+        onLaunchSpeechRecognizer: (() -> Boolean)? = null,
+        onFallbackOpenPalette: (() -> Unit)? = null
+    ): Boolean {
+        for (step in SearchIntentChainPlanner.VOICE_CHAIN) {
+            val handled = when (step) {
+                SearchLaunchStep.GOOGLE_VOICE_ACTIVITY -> {
+                    val intent = Intent(RecognizerIntent.ACTION_WEB_SEARCH).apply {
+                        component = ComponentName(GOOGLE_APP_PACKAGE, VOICE_SEARCH_ACTIVITY)
+                        putExtra(
+                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                            RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH
+                        )
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, intent)
+                }
+
+                SearchLaunchStep.GOOGLE_VOICE_WEB_SEARCH -> {
+                    val intent = Intent(RecognizerIntent.ACTION_WEB_SEARCH).apply {
+                        setPackage(GOOGLE_APP_PACKAGE)
+                        putExtra(
+                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                            RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH
+                        )
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, intent)
+                }
+
+                SearchLaunchStep.SYSTEM_VOICE_COMMAND -> {
+                    val intent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, intent)
+                }
+
+                SearchLaunchStep.SPEECH_RECOGNIZER_TO_PALETTE -> {
+                    onLaunchSpeechRecognizer?.invoke() == true
+                }
+
+                SearchLaunchStep.GENERIC_VOICE_WEB_SEARCH -> {
+                    val intent = Intent(RecognizerIntent.ACTION_WEB_SEARCH).apply {
+                        putExtra(
+                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                            RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH
+                        )
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, intent)
+                }
+
+                SearchLaunchStep.ORBIT_PALETTE_FALLBACK -> {
+                    if (onFallbackOpenPalette != null) {
+                        onFallbackOpenPalette.invoke()
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                else -> false
+            }
+            if (handled) return true
         }
-        if (tryStart(context, voice)) return true
         Toast.makeText(context, "Voice search unavailable", Toast.LENGTH_SHORT).show()
         return false
     }
 
-    fun openGoogleLens(context: Context): Boolean {
-        val lens = Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens")).apply {
-            setPackage(GOOGLE_APP_PACKAGE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /**
+     * Builds an [Intent] for Android's speech recognizer to feed spoken queries straight into
+     * Orbit's Command Palette when standalone voice search is unavailable.
+     */
+    fun createSpeechRecognizerIntent(prompt: String = "Speak to search Orbit"): Intent =
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
-        if (tryStart(context, lens)) return true
 
-        val webLens = Intent(Intent.ACTION_VIEW, Uri.parse("https://lens.google.com")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /**
+     * Runs Orbit's verified Google Lens chain (avoiding deprecated `googleapp://lens` links that
+     * modern Google App builds silently swallow without opening Lens):
+     * 1. Standalone Google Lens package (`com.google.ar.lens`)
+     * 2. Google App exported Lens activity (`LensExportedActivity`)
+     * 3. Google App legacy Lens launcher (`LensLauncherActivity`)
+     * 4. `google://lens` verified URI
+     * 5. Browser fallback (`https://lens.google.com`)
+     * 6. Camera app fallback so the Lens tap always responds meaningfully.
+     */
+    fun openGoogleLens(context: Context): Boolean {
+        for (step in SearchIntentChainPlanner.LENS_CHAIN) {
+            val handled = when (step) {
+                SearchLaunchStep.STANDALONE_LENS_APP -> {
+                    val launch = context.packageManager
+                        .getLaunchIntentForPackage(GOOGLE_LENS_PACKAGE)
+                        ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    launch != null && tryStart(context, launch)
+                }
+
+                SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY -> {
+                    val intent = Intent(Intent.ACTION_MAIN).apply {
+                        component = ComponentName(GOOGLE_APP_PACKAGE, LENS_EXPORTED_ACTIVITY)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, intent)
+                }
+
+                SearchLaunchStep.GOOGLE_LEGACY_LENS_ACTIVITY -> {
+                    val intent = Intent(Intent.ACTION_MAIN).apply {
+                        component = ComponentName(GOOGLE_APP_PACKAGE, LENS_LEGACY_ACTIVITY)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, intent)
+                }
+
+                SearchLaunchStep.GOOGLE_LENS_URI -> {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("google://lens")).apply {
+                        setPackage(GOOGLE_APP_PACKAGE)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, intent)
+                }
+
+                SearchLaunchStep.WEB_LENS_FALLBACK -> {
+                    val webLens = Intent(Intent.ACTION_VIEW, Uri.parse("https://lens.google.com")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, webLens)
+                }
+
+                SearchLaunchStep.CAMERA_FALLBACK -> {
+                    val camera = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, camera)
+                }
+
+                else -> false
+            }
+            if (handled) return true
         }
-        if (tryStart(context, webLens)) return true
         Toast.makeText(context, "Google Lens unavailable", Toast.LENGTH_SHORT).show()
         return false
     }
@@ -91,30 +281,46 @@ object GoogleSearchHelper {
             setPackage(GOOGLE_APP_PACKAGE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (tryStart(context, googleMusic)) return true
+        if (tryStartVerified(context, googleMusic)) return true
 
         val genericMusic = Intent("android.intent.action.MUSIC_SEARCH").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (tryStart(context, genericMusic)) return true
+        if (tryStartVerified(context, genericMusic)) return true
 
         return openVoiceSearch(context)
     }
 
     fun openTranslate(context: Context): Boolean {
         val translateLaunch = context.packageManager
-            .getLaunchIntentForPackage("com.google.android.apps.translate")
+            .getLaunchIntentForPackage(GOOGLE_TRANSLATE_PACKAGE)
             ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
         if (translateLaunch != null && tryStart(context, translateLaunch)) return true
 
-        val lensTranslate = Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens")).apply {
-            setPackage(GOOGLE_APP_PACKAGE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (tryStart(context, lensTranslate)) return true
+        if (openGoogleLens(context)) return true
 
         Toast.makeText(context, "Google Translate not installed", Toast.LENGTH_SHORT).show()
         return false
+    }
+
+    fun canResolve(context: Context, intent: Intent): Boolean {
+        val pm = context.packageManager
+        val resolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+                    ?: pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                    ?: pm.resolveActivity(intent, 0)
+            }
+        }.getOrNull() ?: return false
+        return resolved.activityInfo?.exported != false
+    }
+
+    private fun tryStartVerified(context: Context, intent: Intent): Boolean {
+        if (!canResolve(context, intent)) return false
+        return tryStart(context, intent)
     }
 
     private fun tryStart(context: Context, intent: Intent): Boolean =

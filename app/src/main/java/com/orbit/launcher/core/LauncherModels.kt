@@ -147,6 +147,11 @@ data class HomePage(
     val widgetStack: WidgetStackConfig = WidgetStackConfig(),
     val widgets: List<HomeWidgetItem> = emptyList()
 ) {
+    val isEmpty: Boolean
+        get() = items.isEmpty() &&
+            widgets.none { it.widgetIds.isNotEmpty() } &&
+            widgetStack.widgetIds.isEmpty()
+
     fun moveItem(fromIndex: Int, toIndex: Int): HomePage =
         HomePageEngine.moveItem(this, fromIndex, toIndex)
 
@@ -204,15 +209,17 @@ data class HomePage(
         itemId: String,
         targetSlot: Int,
         capacity: Int,
-        blockedSlots: Set<Int> = emptySet()
-    ): HomePage = HomePageEngine.placeItemAtSlot(this, itemId, targetSlot, capacity, blockedSlots)
+        blockedSlots: Set<Int> = emptySet(),
+        cols: Int = 4
+    ): HomePage = HomePageEngine.placeItemAtSlot(this, itemId, targetSlot, capacity, blockedSlots, cols)
 
     fun insertItemAtSlot(
         item: WorkspaceItem,
         targetSlot: Int,
         capacity: Int,
-        blockedSlots: Set<Int> = emptySet()
-    ): HomePage = HomePageEngine.insertItemAtSlot(this, item, targetSlot, capacity, blockedSlots)
+        blockedSlots: Set<Int> = emptySet(),
+        cols: Int = 4
+    ): HomePage = HomePageEngine.insertItemAtSlot(this, item, targetSlot, capacity, blockedSlots, cols)
 
     fun gridRows(isPrimaryPage: Boolean, gridRows: Int): Int =
         HomePageEngine.gridRows(isPrimaryPage, gridRows)
@@ -306,6 +313,9 @@ data class OrbitLayout(
         val next = current.toMutableList().apply { removeAt(index) }
         return withPages(next) to removedWidgets.distinct()
     }
+
+    fun pruneEmptyPages(keepPageIds: Set<String> = emptySet()): OrbitLayout =
+        OrbitLayoutEngine.pruneEmptyPages(this, keepPageIds)
 
     fun moveDockItem(fromIndex: Int, toIndex: Int): OrbitLayout {
         if (fromIndex == toIndex || fromIndex !in dock.indices || toIndex !in dock.indices) return this

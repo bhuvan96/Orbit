@@ -71,7 +71,13 @@ internal class LauncherWidgetCoordinator(
     private val launchBindIntent: (Intent) -> Unit,
     private val onNavigateToHomePage: (pageIndex: Int, afterScroll: () -> Unit) -> Unit,
     private val obtainHomePageView: (HomePage, Int) -> HomeCockpitView,
-    private val onBeginWidgetDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Unit)? = null
+    private val openWidgetPicker: (
+        filterPackage: String?,
+        onBeginDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Unit)?,
+        onPicked: (AppWidgetProviderInfo) -> Unit
+    ) -> Unit,
+    private val onBeginWidgetDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Unit)? = null,
+    private val onWidgetDeletedPermanently: (() -> Unit)? = null
 ) {
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingWidgetProvider: AppWidgetProviderInfo? = null
@@ -100,14 +106,12 @@ internal class LauncherWidgetCoordinator(
         if (target == WidgetTarget.POPUP_APP) {
             pendingPopupApp = popupApp
         }
-        // Keep WidgetPickerSheet tap-to-place in its own BottomSheetDialog window: Android's InputDispatcher
-        // cannot transfer an active touch stream across windows after sheet.dismiss() into DragRootFrameLayout.
-        // Tapping any widget hands straight off into the in-window WidgetPlacementOverlay with live auto-parting.
-        WidgetPickerSheet.show(
-            context = activity,
-            filterPackage = filterPackage,
-            onBeginDragOut = null
-        ) { info ->
+        val dragOutCallback = if (target == WidgetTarget.STACK && stackTargetWidgetId == null) {
+            onBeginWidgetDragOut
+        } else {
+            null
+        }
+        openWidgetPicker(filterPackage, dragOutCallback) { info ->
             allocateAndBind(
                 info = info,
                 target = target,
@@ -358,7 +362,10 @@ internal class LauncherWidgetCoordinator(
                 nextPage
             }
         }
-        removedId?.let { runCatching { graph.widgetHost.deleteAppWidgetId(it) } }
+        removedId?.let {
+            runCatching { graph.widgetHost.deleteAppWidgetId(it) }
+            onWidgetDeletedPermanently?.invoke()
+        }
     }
 
     fun reconfigureWidget(widgetId: Int) {
@@ -451,22 +458,7 @@ internal class LauncherWidgetCoordinator(
             }
             quickBtn(R.drawable.ic_delete, "Remove", accent = false, isLast = true) {
                 sheet.dismiss()
-                val prefs = graph.store.prefs.value
-                var removedId: Int? = null
-                graph.store.updateLayout { cur ->
-                    cur.withUpdatedPage(pageIndex) { p ->
-                        val rows = p.gridRows(pageIndex == 0, prefs.gridRows)
-                        val (nextPage, popped) = p.removeWidgetFromItem(
-                            widgetItemId = widgetItem.id,
-                            removeIndex = widgetItem.activeIndex,
-                            cols = prefs.gridColumns.coerceIn(3, 6),
-                            rows = rows
-                        )
-                        removedId = popped
-                        nextPage
-                    }
-                }
-                removedId?.let { runCatching { graph.widgetHost.deleteAppWidgetId(it) } }
+                removeWidgetItem(pageIndex, widgetItem)
             }
 
             col.addView(
@@ -500,8 +492,9 @@ internal class LauncherWidgetCoordinator(
                     val prefs = graph.store.prefs.value
                     val next = (curIdx + 1) % widgetItem.widgetIds.size
                     graph.store.updateLayout { cur ->
+                        val isPrimary = pageIndex == cur.primaryPageIndex()
                         cur.withUpdatedPage(pageIndex) { p ->
-                            val rows = p.gridRows(pageIndex == 0, prefs.gridRows)
+                            val rows = p.gridRows(isPrimary, prefs.gridRows)
                             p.cycleWidgetInItem(widgetItem.id, next, prefs.gridColumns.coerceIn(3, 6), rows)
                         }
                     }

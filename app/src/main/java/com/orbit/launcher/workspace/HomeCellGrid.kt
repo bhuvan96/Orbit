@@ -145,4 +145,55 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
 
     fun cellRectInAncestor(row: Int, col: Int, ancestor: View, fallbackGridWidth: Float): DragSlotRect =
         spanRectInAncestor(row, col, 1, 1, ancestor, fallbackGridWidth)
+
+    companion object {
+        /**
+         * Maps a window-space coordinate (windowX, windowY) accurately into [targetView]'s
+         * local unscaled coordinate space, accounting for any scaleX/scaleY transforms applied
+         * by Edit Mode cards or ViewPager2 page transformers.
+         */
+        fun mapWindowPointToLocal(
+            targetView: View,
+            windowX: Float,
+            windowY: Float,
+            outPair: FloatArray
+        ) {
+            val loc = IntArray(2)
+            targetView.getLocationInWindow(loc)
+            var accumScaleX = 1f
+            var accumScaleY = 1f
+            var cur: View? = targetView
+            while (cur != null) {
+                accumScaleX *= cur.scaleX
+                accumScaleY *= cur.scaleY
+                cur = cur.parent as? View
+            }
+            val safeSx = if (accumScaleX > 0.05f) accumScaleX else 1f
+            val safeSy = if (accumScaleY > 0.05f) accumScaleY else 1f
+            outPair[0] = (windowX - loc[0]) / safeSx
+            outPair[1] = (windowY - loc[1]) / safeSy
+        }
+
+        /**
+         * Maps a local unscaled point (localX, localY) inside [sourceView] into window coordinates,
+         * accounting for any scaleX/scaleY transforms on [sourceView] or its ancestors.
+         */
+        fun mapLocalPointToWindow(
+            sourceView: View,
+            localX: Float,
+            localY: Float
+        ): Pair<Float, Float> {
+            val loc = IntArray(2)
+            sourceView.getLocationInWindow(loc)
+            var accumScaleX = 1f
+            var accumScaleY = 1f
+            var cur: View? = sourceView
+            while (cur != null) {
+                accumScaleX *= cur.scaleX
+                accumScaleY *= cur.scaleY
+                cur = cur.parent as? View
+            }
+            return (loc[0] + localX * accumScaleX) to (loc[1] + localY * accumScaleY)
+        }
+    }
 }

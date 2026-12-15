@@ -4,6 +4,9 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.GestureDetector
@@ -14,16 +17,21 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
+import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.apps.ProfileKind
 import com.orbit.launcher.core.DragSlotRect
+import com.orbit.launcher.core.EditGestureIntent
 import com.orbit.launcher.core.FocusModeFilter
+import com.orbit.launcher.core.HomeDragMath
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitLayout
@@ -68,6 +76,7 @@ class HomeCockpitView @JvmOverloads constructor(
         DRAG_ARMED
     }
 
+    private val cardFrame = FrameLayout(context)
     private val contentCol = LinearLayout(context)
     private val editModeBar = LinearLayout(context)
     private val editModeLabel = TextView(context)
@@ -76,7 +85,12 @@ class HomeCockpitView @JvmOverloads constructor(
     private val editRedoBtn = TextView(context)
     private val editDoneBtn = TextView(context)
 
-    private val dropHighlightView = View(context)
+    private val cardHeaderRow = LinearLayout(context)
+    private val cardMainPill = TextView(context)
+    private val cardPageBadge = TextView(context)
+    private val cardDeleteBtn = ImageView(context)
+
+    private val dropHighlightView = DropLandingView(context)
     val smartspaceView = SmartspaceView(context)
     private val spacer = View(context)
     private val unifiedGrid = HomeCellGrid(context)
@@ -87,6 +101,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private var appWidgetManager: AppWidgetManager? = null
     private var palette = OrbitTheme.resolve(context)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var lastTopInset = 0
     private var lastBottomReservedPx = dp(184)
 
@@ -98,6 +113,9 @@ class HomeCockpitView @JvmOverloads constructor(
     private var touchMode = TouchMode.IDLE
 
     private var editMode = false
+    private var editCardFocused = true
+    private var editPageIndex = 0
+    private var editTotalPages = 1
     private var canUndoState = false
     private var canRedoState = false
     private var armedDragIndex = -1
@@ -107,8 +125,16 @@ class HomeCockpitView @JvmOverloads constructor(
     private var dragSourceWidget: HomeWidgetItem? = null
     private var dragDownX = 0f
     private var dragDownY = 0f
+    private var dragDownRawX = 0f
+    private var dragDownRawY = 0f
+    private var dragDownTimeMs = 0L
     private var dragTouchOffsetX = 0f
     private var dragTouchOffsetY = 0f
+    private var peekingTapCandidate = false
+
+    private val editHoldLiftRunnable = Runnable {
+        triggerEditModeShortHoldLift()
+    }
 
     private var currentCols = 4
     private var currentRows = 4
@@ -172,6 +198,9 @@ class HomeCockpitView @JvmOverloads constructor(
     var onEditModeChanged: ((Boolean) -> Unit)? = null
     var onRemoveItem: ((WorkspaceItem) -> Unit)? = null
     var onExitEditMode: (() -> Unit)? = null
+    var onSetMainPageClick: (() -> Unit)? = null
+    var onDeletePageClick: (() -> Unit)? = null
+    var onTapInactiveEditCard: (() -> Unit)? = null
 
     private val placementOverlay = WidgetPlacementOverlay(
         context = context,
@@ -208,7 +237,7 @@ class HomeCockpitView @JvmOverloads constructor(
     )
 
     private val externalDragController = ExternalDragPreviewController(
-        hostView = this,
+        hostView = cardFrame,
         dropHighlightView = dropHighlightView,
         unifiedGrid = unifiedGrid,
         currentColsProvider = { currentCols },
@@ -220,6 +249,12 @@ class HomeCockpitView @JvmOverloads constructor(
         renderedTilesProvider = { renderedTiles },
         slotToRenderedIndexProvider = { slotToRenderedIndex },
         widgetsProvider = { lastRenderedPage?.effectiveWidgets(currentCols, currentRows).orEmpty() },
+        largeFoldersProvider = {
+            lastRenderedPage?.items
+                ?.filterIsInstance<WorkspaceItem.Folder>()
+                ?.filter { it.isLargeFolder }
+                .orEmpty()
+        },
         widgetViewsProvider = { widgetViews },
         itemDisplayNameProvider = { item ->
             when (item) {
@@ -328,13 +363,72 @@ class HomeCockpitView @JvmOverloads constructor(
             }
         }
 
+        cardFrame.apply {
+            clipChildren = false
+            clipToPadding = false
+        }
         dropHighlightView.visibility = GONE
-        addView(dropHighlightView, LayoutParams(0, 0))
-        addView(contentCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        cardFrame.addView(dropHighlightView, LayoutParams(0, 0))
+        cardFrame.addView(contentCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(cardFrame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         buildEditModeBar()
+        buildCardHeaderRow()
         addView(placementOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         applyPalette(palette)
+    }
+
+    private fun buildCardHeaderRow() {
+        cardHeaderRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            elevation = dp(12).toFloat()
+            visibility = GONE
+        }
+        cardMainPill.apply {
+            textSize = 11.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (!isPrimaryPage) {
+                    OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
+                    onSetMainPageClick?.invoke()
+                }
+            }
+        }
+        cardPageBadge.apply {
+            textSize = 11.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        cardDeleteBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_delete))
+            contentDescription = "Delete screen"
+            setPadding(dp(7), dp(6), dp(7), dp(6))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
+                onDeletePageClick?.invoke()
+            }
+        }
+        cardHeaderRow.addView(cardMainPill, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        cardHeaderRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        cardHeaderRow.addView(cardPageBadge, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        cardHeaderRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        cardHeaderRow.addView(cardDeleteBtn, LinearLayout.LayoutParams(dp(32), dp(30)))
+
+        addView(
+            cardHeaderRow,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+                marginStart = dp(6)
+                marginEnd = dp(6)
+                topMargin = dp(48)
+            }
+        )
     }
 
     private fun buildEditModeBar() {
@@ -347,17 +441,18 @@ class HomeCockpitView @JvmOverloads constructor(
         }
         editModeLabel.apply {
             text = DEFAULT_EDIT_HINT
-            textSize = 12.5f
+            textSize = 12f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
         }
         editPagesBtn.apply {
             text = "Pages"
             textSize = 12f
+            visibility = GONE
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             setOnClickListener { onManagePagesClick?.invoke() }
         }
         editUndoBtn.apply {
@@ -365,7 +460,7 @@ class HomeCockpitView @JvmOverloads constructor(
             textSize = 12f
             visibility = GONE
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             setOnClickListener { onUndoClick?.invoke() }
         }
         editRedoBtn.apply {
@@ -373,14 +468,14 @@ class HomeCockpitView @JvmOverloads constructor(
             textSize = 12f
             visibility = GONE
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             setOnClickListener { onRedoClick?.invoke() }
         }
         editDoneBtn.apply {
             text = "Done"
-            textSize = 12.5f
+            textSize = 12f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(16), dp(7), dp(16), dp(7))
+            setPadding(dp(14), dp(6), dp(14), dp(6))
             setOnClickListener {
                 setEditMode(false)
                 onExitEditMode?.invoke()
@@ -390,33 +485,49 @@ class HomeCockpitView @JvmOverloads constructor(
         editModeBar.addView(editModeLabel, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         editModeBar.addView(midSpacer, LinearLayout.LayoutParams(0, 1, 1f))
         editModeBar.addView(editPagesBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(6)
+            marginEnd = dp(4)
         })
         editModeBar.addView(editUndoBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(6)
+            marginEnd = dp(4)
         })
         editModeBar.addView(editRedoBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(6)
+            marginEnd = dp(4)
         })
         editModeBar.addView(editDoneBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(
             editModeBar,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
-                marginStart = dp(16)
-                marginEnd = dp(16)
+                marginStart = dp(4)
+                marginEnd = dp(4)
                 topMargin = dp(8)
             }
         )
     }
 
+    fun setEditCardMeta(pageIndex: Int, totalPages: Int, focused: Boolean) {
+        val changed = editPageIndex != pageIndex || editTotalPages != totalPages || editCardFocused != focused
+        editPageIndex = pageIndex.coerceAtLeast(0)
+        editTotalPages = totalPages.coerceAtLeast(1)
+        editCardFocused = focused
+        if (changed) {
+            refreshCardHeaderChrome()
+        }
+    }
+
+    private fun refreshCardHeaderChrome() {
+        editModeBar.visibility = if (editMode && editCardFocused) VISIBLE else GONE
+        cardHeaderRow.visibility = if (editMode) VISIBLE else GONE
+        cardMainPill.text = if (isPrimaryPage) "★ Main" else "☆ Set Main"
+        cardPageBadge.text = "${editPageIndex + 1} / $editTotalPages"
+        cardDeleteBtn.visibility = if (!isPrimaryPage && editTotalPages > 1) VISIBLE else INVISIBLE
+        applyCardFrameVisual()
+    }
+
     fun setPrimaryPage(primary: Boolean) {
         if (isPrimaryPage == primary) return
         isPrimaryPage = primary
-        smartspaceView.visibility = if (isPrimaryPage) {
-            if (editMode || isInWidgetPlacementMode()) INVISIBLE else VISIBLE
-        } else {
-            GONE
-        }
+        syncSmartspaceVisibility()
+        refreshCardHeaderChrome()
         syncContentPaddingAndGrid(forceRelayoutGrid = true)
     }
 
@@ -426,25 +537,54 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     private fun topHeaderReservePx(): Int =
-        if (!isPrimaryPage && (editMode || isInWidgetPlacementMode())) dp(56) else 0
+        if (!isPrimaryPage && isInWidgetPlacementMode()) dp(56) else 0
+
+    private fun editCardTopMarginPx(): Int = lastTopInset + dp(92)
+
+    private fun editCardBottomMarginPx(): Int = (lastBottomReservedPx - dp(12)).coerceAtLeast(dp(108))
 
     private fun effectiveBottomReservePx(): Int =
-        if (editMode || isInWidgetPlacementMode()) (lastBottomReservedPx - dp(66)).coerceAtLeast(dp(116))
+        if (isInWidgetPlacementMode()) (lastBottomReservedPx - dp(66)).coerceAtLeast(dp(116))
         else lastBottomReservedPx
 
     fun placementVerticalBandInWindow(): Pair<Int, Int>? = placementOverlay.verticalBandInWindow()
 
     private fun syncSmartspaceVisibility() {
         if (isPrimaryPage) {
-            smartspaceView.visibility = if (editMode || isInWidgetPlacementMode()) INVISIBLE else VISIBLE
+            if (isInWidgetPlacementMode()) {
+                smartspaceView.visibility = INVISIBLE
+            } else {
+                smartspaceView.visibility = VISIBLE
+                smartspaceView.alpha = if (editMode) 0.45f else 1f
+            }
+        } else {
+            smartspaceView.visibility = GONE
         }
     }
 
     private fun syncContentPaddingAndGrid(forceRelayoutGrid: Boolean = true) {
-        val topPad = lastTopInset + dp(12) + topHeaderReservePx()
-        contentCol.setPadding(dp(16), topPad, dp(16), effectiveBottomReservePx())
+        val cardLp = cardFrame.layoutParams as LayoutParams
+        if (editMode && !isInWidgetPlacementMode()) {
+            cardLp.topMargin = editCardTopMarginPx()
+            cardLp.bottomMargin = editCardBottomMarginPx()
+            cardLp.marginStart = dp(4)
+            cardLp.marginEnd = dp(4)
+            contentCol.setPadding(dp(8), dp(10), dp(8), dp(10))
+        } else {
+            cardLp.topMargin = 0
+            cardLp.bottomMargin = 0
+            cardLp.marginStart = 0
+            cardLp.marginEnd = 0
+            val topPad = lastTopInset + dp(12) + topHeaderReservePx()
+            contentCol.setPadding(dp(16), topPad, dp(16), effectiveBottomReservePx())
+        }
+        cardFrame.layoutParams = cardLp
+
         editModeBar.layoutParams = (editModeBar.layoutParams as LayoutParams).apply {
             topMargin = lastTopInset + dp(6)
+        }
+        cardHeaderRow.layoutParams = (cardHeaderRow.layoutParams as LayoutParams).apply {
+            topMargin = lastTopInset + dp(48)
         }
         placementOverlay.setBarTopMargin(lastTopInset + dp(6))
         if (forceRelayoutGrid) {
@@ -473,6 +613,51 @@ class HomeCockpitView @JvmOverloads constructor(
         widgetViews.values.forEach { it.attach(host, manager) }
     }
 
+    private fun applyCardFrameVisual() {
+        val pillAlpha = if (palette.isNightMode) 0xCC else 0xE6
+        val pillBg = (pillAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
+        val pillStroke = (0x38 shl 24) or (palette.outlineVariant and 0x00FFFFFF)
+
+        cardMainPill.background = if (isPrimaryPage) {
+            GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(palette.primaryContainer)
+            }
+        } else {
+            OrbitUi.rippleCard(pillBg, dp(16).toFloat(), palette)
+        }
+        cardMainPill.setTextColor(if (isPrimaryPage) palette.onPrimaryContainer else palette.onSurface)
+
+        cardPageBadge.background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(pillBg)
+            setStroke(dp(1), pillStroke)
+        }
+        cardPageBadge.setTextColor(palette.onSurfaceVariant)
+
+        cardDeleteBtn.background = OrbitUi.rippleCard(palette.errorContainer, dp(15).toFloat(), palette)
+        cardDeleteBtn.setColorFilter(palette.onErrorContainer)
+
+        if (editMode && !isInWidgetPlacementMode()) {
+            val cardAlpha = if (palette.isNightMode) 0x30 else 0x3C
+            val strokeColor = if (editCardFocused) {
+                (0x99 shl 24) or (palette.primary and 0x00FFFFFF)
+            } else {
+                (0x44 shl 24) or (palette.outlineVariant and 0x00FFFFFF)
+            }
+            cardFrame.background = GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                setColor((cardAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF))
+                setStroke(if (editCardFocused) dp(2) else dp(1), strokeColor)
+            }
+            cardFrame.elevation = dp(if (editCardFocused) 6 else 2).toFloat()
+        } else {
+            cardFrame.background = null
+            cardFrame.elevation = 0f
+        }
+        unifiedGrid.background = null
+    }
+
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
         smartspaceView.applyPalette(palette)
@@ -497,16 +682,7 @@ class HomeCockpitView @JvmOverloads constructor(
         editDoneBtn.background = OrbitUi.rippleCard(palette.primary, dp(20).toFloat(), palette)
         editDoneBtn.setTextColor(palette.onPrimary)
 
-        unifiedGrid.background = if (editMode) {
-            GradientDrawable().apply {
-                cornerRadius = dp(28).toFloat()
-                setColor(if (palette.isNightMode) 0x16FFFFFF else 0x14000000)
-                setStroke(dp(1), (0x44 shl 24) or (palette.primary and 0x00FFFFFF))
-            }
-        } else {
-            null
-        }
-
+        applyCardFrameVisual()
         externalDragController.applyPalette(palette)
         placementOverlay.applyPalette(palette)
     }
@@ -549,9 +725,11 @@ class HomeCockpitView @JvmOverloads constructor(
     fun setEditMode(enabled: Boolean) {
         if (editMode == enabled) return
         editMode = enabled
+        mainHandler.removeCallbacks(editHoldLiftRunnable)
         armedDragIndex = -1
         dragSourceRenderedIdx = -1
         dragSourceWidget = null
+        peekingTapCandidate = false
         if (!enabled) {
             externalHiddenItemIds.clear()
             if (selectedBatchIds.isNotEmpty()) {
@@ -560,17 +738,17 @@ class HomeCockpitView @JvmOverloads constructor(
             }
         }
         clearExternalDragPreview()
-        editModeBar.visibility = if (enabled) VISIBLE else GONE
         editUndoBtn.visibility = if (enabled && canUndoState) VISIBLE else GONE
         editRedoBtn.visibility = if (enabled && canRedoState) VISIBLE else GONE
         editModeLabel.text = DEFAULT_EDIT_HINT
         syncSmartspaceVisibility()
-        animateContentScale(if (enabled && !isInWidgetPlacementMode()) 0.88f else 1f)
+        animateContentScale(1f)
+        refreshCardHeaderChrome()
 
         widgetViews.values.forEach { applyWidgetEditVisual(it, enabled) }
         largeFolderViews.values.forEach { it.setEditMode(enabled) }
         applyPalette(palette)
-        syncContentPaddingAndGrid(forceRelayoutGrid = !isPrimaryPage)
+        syncContentPaddingAndGrid(forceRelayoutGrid = true)
 
         for (i in renderedTiles.indices) {
             val tile = renderedTiles[i]
@@ -650,6 +828,18 @@ class HomeCockpitView @JvmOverloads constructor(
 
     private fun computeSharedCellHeightPx(totalRows: Int): Int {
         val containerH = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        if (editMode && !isInWidgetPlacementMode()) {
+            val cardAvailH = (containerH - editCardTopMarginPx() - editCardBottomMarginPx() - dp(24))
+                .coerceAtLeast(dp(260))
+            val smartspaceReserve = if (isPrimaryPage) {
+                (smartspaceView.height.takeIf { it > 0 } ?: dp(84)) + dp(8)
+            } else {
+                0
+            }
+            val gridAvailH = (cardAvailH - smartspaceReserve).coerceAtLeast(dp(200))
+            val maxFitH = (gridAvailH / totalRows.coerceAtLeast(1)).coerceIn(dp(64), dp(92))
+            return maxFitH
+        }
         val baseAvailH = (containerH - lastTopInset - effectiveBottomReservePx() - dp(16)).coerceAtLeast(dp(360))
         val smartspaceReserve = if (isPrimaryPage) {
             (smartspaceView.height.takeIf { it > 0 } ?: dp(92)) + dp(8)
@@ -1028,6 +1218,7 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     fun cancelAllPendingTouches() {
+        mainHandler.removeCallbacks(editHoldLiftRunnable)
         widgetViews.values.forEach { it.cancelAllPendingTouch() }
         largeFolderViews.values.forEach { it.cancelPendingLongPress() }
         for (i in renderedTiles.indices) {
@@ -1036,6 +1227,7 @@ class HomeCockpitView @JvmOverloads constructor(
         armedDragIndex = -1
         dragSourceRenderedIdx = -1
         dragSourceWidget = null
+        peekingTapCandidate = false
         touchMode = TouchMode.IDLE
         swipeDownTriggered = false
     }
@@ -1245,14 +1437,95 @@ class HomeCockpitView @JvmOverloads constructor(
         return false
     }
 
+    private fun triggerEditModeShortHoldLift() {
+        if (!editMode || !editCardFocused || isExternalDragActive?.invoke() == true) return
+        val srcIdx = dragSourceRenderedIdx
+        if (srcIdx >= 0) {
+            dragSourceRenderedIdx = -1
+            val child = renderedTiles.getOrNull(srcIdx) ?: return
+            val item = renderedItems.getOrNull(srcIdx) ?: return
+            parent?.requestDisallowInterceptTouchEvent(true)
+            OrbitUi.haptic(child, HapticFeedbackConstants.LONG_PRESS)
+            if (selectedBatchIds.size > 1 && item.id in selectedBatchIds) {
+                onBeginBatchDrag?.invoke(
+                    selectedBatchIds.toList(),
+                    child,
+                    dragDownRawX,
+                    dragDownRawY,
+                    dragTouchOffsetX,
+                    dragTouchOffsetY
+                )
+            } else {
+                onBeginExternalDrag?.invoke(
+                    item,
+                    child,
+                    dragDownRawX,
+                    dragDownRawY,
+                    dragTouchOffsetX,
+                    dragTouchOffsetY
+                )
+            }
+            return
+        }
+        val widget = dragSourceWidget
+        if (widget != null) {
+            dragSourceWidget = null
+            val wv = widgetViews[widget.id] ?: return
+            parent?.requestDisallowInterceptTouchEvent(true)
+            OrbitUi.haptic(wv, HapticFeedbackConstants.LONG_PRESS)
+            val loc = IntArray(2)
+            wv.getLocationInWindow(loc)
+            val offX = (dragDownRawX - loc[0]).coerceIn(0f, wv.width.toFloat())
+            val offY = (dragDownRawY - loc[1]).coerceIn(0f, wv.height.toFloat())
+            onBeginWidgetDrag?.invoke(widget, wv, dragDownRawX, dragDownRawY, offX, offY)
+        }
+    }
+
     private fun handleEditModeIntercept(ev: MotionEvent): Boolean {
         if (isExternalDragActive?.invoke() == true) {
+            mainHandler.removeCallbacks(editHoldLiftRunnable)
             return false
         }
+        // Tapping a peeking neighbor card smoothly centers it without starting a drag
+        if (!editCardFocused) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    peekingTapCandidate = true
+                    dragDownX = ev.x
+                    dragDownY = ev.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (abs(ev.x - dragDownX) > touchSlop || abs(ev.y - dragDownY) > touchSlop) {
+                        peekingTapCandidate = false
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val wasTap = peekingTapCandidate
+                    peekingTapCandidate = false
+                    if (wasTap) {
+                        onTapInactiveEditCard?.invoke()
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    peekingTapCandidate = false
+                }
+            }
+            return false
+        }
+
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                mainHandler.removeCallbacks(editHoldLiftRunnable)
                 dragSourceRenderedIdx = -1
                 dragSourceWidget = null
+                dragDownX = ev.x
+                dragDownY = ev.y
+                dragDownRawX = ev.rawX
+                dragDownRawY = ev.rawY
+                dragDownTimeMs = SystemClock.uptimeMillis()
+
+                // Never block ViewPager2 on ACTION_DOWN: immediate horizontal swipes always turn pages!
                 val hitIdx = findRenderedTileAt(ev.x, ev.y)
                 if (hitIdx >= 0) {
                     val child = renderedTiles.getOrNull(hitIdx) ?: return false
@@ -1261,73 +1534,56 @@ class HomeCockpitView @JvmOverloads constructor(
                         return false
                     }
                     dragSourceRenderedIdx = hitIdx
-                    dragDownX = ev.x
-                    dragDownY = ev.y
                     dragTouchOffsetX = ev.x - rect.left
                     dragTouchOffsetY = ev.y - rect.top
-                    parent?.requestDisallowInterceptTouchEvent(true)
+                    mainHandler.postDelayed(editHoldLiftRunnable, HomeDragMath.EDIT_HOLD_LIFT_MS)
                 } else {
                     val hitWidget = findWidgetAt(ev.x, ev.y)
                     if (hitWidget != null) {
                         dragSourceWidget = hitWidget
-                        dragDownX = ev.x
-                        dragDownY = ev.y
-                        parent?.requestDisallowInterceptTouchEvent(true)
-                        return true
+                        mainHandler.postDelayed(editHoldLiftRunnable, HomeDragMath.EDIT_HOLD_LIFT_MS)
                     }
                 }
                 return false
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (dragSourceRenderedIdx >= 0) {
+                if (dragSourceRenderedIdx >= 0 || dragSourceWidget != null) {
                     val dx = ev.x - dragDownX
                     val dy = ev.y - dragDownY
-                    if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
-                        val src = dragSourceRenderedIdx
+                    val elapsed = SystemClock.uptimeMillis() - dragDownTimeMs
+                    val intent = HomeDragMath.classifyEditSwipeVsHold(
+                        dxPx = dx,
+                        dyPx = dy,
+                        elapsedMs = elapsed,
+                        touchSlopPx = touchSlop.toFloat()
+                    )
+                    if (intent == EditGestureIntent.PAGING_SWIPE ||
+                        abs(dx) > touchSlop * 0.65f ||
+                        abs(dy) > touchSlop * 0.65f
+                    ) {
+                        // User is swiping immediately -> cancel pending short-hold lift so ViewPager2 glides cleanly
+                        mainHandler.removeCallbacks(editHoldLiftRunnable)
                         dragSourceRenderedIdx = -1
-                        val child = renderedTiles.getOrNull(src)
-                        val item = renderedItems.getOrNull(src)
-                        if (child != null && item != null) {
-                            val started = if (selectedBatchIds.size > 1 && item.id in selectedBatchIds) {
-                                onBeginBatchDrag?.invoke(
-                                    selectedBatchIds.toList(),
-                                    child,
-                                    ev.rawX,
-                                    ev.rawY,
-                                    dragTouchOffsetX,
-                                    dragTouchOffsetY
-                                ) == true
-                            } else {
-                                onBeginExternalDrag?.invoke(
-                                    item,
-                                    child,
-                                    ev.rawX,
-                                    ev.rawY,
-                                    dragTouchOffsetX,
-                                    dragTouchOffsetY
-                                ) == true
-                            }
-                            if (started) {
-                                return true
-                            }
-                        }
+                        dragSourceWidget = null
                     }
                 }
             }
 
             MotionEvent.ACTION_UP -> {
+                mainHandler.removeCallbacks(editHoldLiftRunnable)
                 val src = dragSourceRenderedIdx
+                val widget = dragSourceWidget
                 dragSourceRenderedIdx = -1
+                dragSourceWidget = null
                 parent?.requestDisallowInterceptTouchEvent(false)
-                if (src >= 0) {
-                    val dx = ev.x - dragDownX
-                    val dy = ev.y - dragDownY
-                    if (abs(dx) <= touchSlop * 0.45f && abs(dy) <= touchSlop * 0.45f) {
+                val dx = ev.x - dragDownX
+                val dy = ev.y - dragDownY
+                if (abs(dx) <= touchSlop * 0.75f && abs(dy) <= touchSlop * 0.75f) {
+                    if (src >= 0) {
                         val item = renderedItems.getOrNull(src)
                         val tile = renderedTiles.getOrNull(src)
                         if (item != null && tile != null) {
-                            // Toggle multi-select batch membership in Edit Mode
                             if (item.id in selectedBatchIds) {
                                 selectedBatchIds.remove(item.id)
                                 tile.setBatchSelected(false, palette)
@@ -1340,12 +1596,21 @@ class HomeCockpitView @JvmOverloads constructor(
                             onBatchSelectionChanged?.invoke(selectedBatchIds.toSet())
                             return true
                         }
+                    } else if (widget != null) {
+                        beginWidgetPlacement(
+                            initialWidget = widget,
+                            isNew = false,
+                            returnToEditMode = true
+                        )
+                        return true
                     }
                 }
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                mainHandler.removeCallbacks(editHoldLiftRunnable)
                 dragSourceRenderedIdx = -1
+                dragSourceWidget = null
                 if (isExternalDragActive?.invoke() != true) {
                     parent?.requestDisallowInterceptTouchEvent(false)
                 }
@@ -1364,42 +1629,14 @@ class HomeCockpitView @JvmOverloads constructor(
         if (isExternalDragActive?.invoke() == true) {
             return true
         }
-        val activeWidget = dragSourceWidget
-        if (editMode && activeWidget != null) {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.x - dragDownX
-                    val dy = event.y - dragDownY
-                    if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
-                        dragSourceWidget = null
-                        beginWidgetPlacement(
-                            initialWidget = activeWidget,
-                            isNew = false,
-                            returnToEditMode = true,
-                            startDragRawX = event.rawX,
-                            startDragRawY = event.rawY
-                        )
-                        placementOverlay.handleBoxTouch(event)
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_UP -> {
-                    dragSourceWidget = null
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    beginWidgetPlacement(
-                        initialWidget = activeWidget,
-                        isNew = false,
-                        returnToEditMode = true
-                    )
-                    return true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    dragSourceWidget = null
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    return true
-                }
+        if (editMode) {
+            // In Edit Mode, empty-card touches release cleanly to ViewPager2 unless tapping an inactive card
+            if (!editCardFocused && event.actionMasked == MotionEvent.ACTION_UP && peekingTapCandidate) {
+                peekingTapCandidate = false
+                onTapInactiveEditCard?.invoke()
+                return true
             }
-            return true
+            return super.onTouchEvent(event)
         }
         if (touchMode == TouchMode.SWIPE_DOWN) {
             when (event.actionMasked) {
@@ -1477,7 +1714,8 @@ class HomeCockpitView @JvmOverloads constructor(
         rowSpan: Int,
         sourceWidgetId: String?,
         allowStacking: Boolean = true,
-        statusText: String? = null
+        statusText: String? = null,
+        excludeFolderId: String? = null
     ): WidgetDragDropTarget? = externalDragController.updateWidgetDragPreview(
         probeWindowX = probeWindowX,
         probeWindowY = probeWindowY,
@@ -1485,7 +1723,8 @@ class HomeCockpitView @JvmOverloads constructor(
         rowSpan = rowSpan,
         sourceWidgetId = sourceWidgetId,
         allowStacking = allowStacking,
-        statusText = statusText
+        statusText = statusText,
+        excludeFolderId = excludeFolderId
     )
 
     fun getTapToMoveCellRects(): Pair<List<Pair<Int, DragSlotRect>>, List<Pair<Int, DragSlotRect>>> {
@@ -1511,6 +1750,10 @@ class HomeCockpitView @JvmOverloads constructor(
             }
         }
         return openList to allList
+    }
+
+    fun setExternalDragSilhouette(bitmap: Bitmap?, isMultiCell: Boolean) {
+        externalDragController.setDragSilhouette(bitmap, isMultiCell)
     }
 
     fun updateExternalDrag(
@@ -1572,6 +1815,7 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        mainHandler.removeCallbacks(editHoldLiftRunnable)
         externalDragController.detach()
         super.onDetachedFromWindow()
     }

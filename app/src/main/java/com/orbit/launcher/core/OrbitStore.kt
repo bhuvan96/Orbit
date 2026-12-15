@@ -89,8 +89,9 @@ class OrbitStore internal constructor(
         const val KEY_COUNTS = "orbit_launch_counts_v1"
         const val KEY_RECENTS = "orbit_recent_launches_v1"
         const val KEY_NOTES = "orbit_quick_notes_v1"
+        const val KEY_ROUTINE_STATS = "orbit_routine_stats_v1"
 
-        val ALL_KEY_NAMES = listOf(KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES)
+        val ALL_KEY_NAMES = listOf(KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS)
     }
 
     private sealed interface WriteCommand {
@@ -99,6 +100,7 @@ class OrbitStore internal constructor(
     }
 
     private val stateLock = Any()
+    private val protectedEmptyPageIds = HashSet<String>()
     private val loadStarted = AtomicBoolean(false)
     private val hydrated = CompletableDeferred<Unit>()
     private val writeQueue = Channel<WriteCommand>(Channel.UNLIMITED)
@@ -117,6 +119,9 @@ class OrbitStore internal constructor(
 
     private val _notes = MutableStateFlow<List<QuickNote>>(emptyList())
     val notes: StateFlow<List<QuickNote>> = _notes.asStateFlow()
+
+    private val _routineStats = MutableStateFlow<Map<String, AppRoutineHistogram>>(emptyMap())
+    val routineStats: StateFlow<Map<String, AppRoutineHistogram>> = _routineStats.asStateFlow()
 
     @Volatile
     private var isHydrated: Boolean = false
@@ -148,9 +153,11 @@ class OrbitStore internal constructor(
                 val existingLayout = snapshot[KEY_LAYOUT]?.let {
                     runCatching { json.decodeFromString<OrbitLayout>(it) }.getOrNull()
                 }
-                val decodedLayout = existingLayout ?: defaultLayoutProvider().also { initial ->
+                val rawLoadedLayout = existingLayout ?: defaultLayoutProvider()
+                val decodedLayout = rawLoadedLayout.pruneEmptyPages()
+                if (existingLayout == null || decodedLayout != existingLayout) {
                     runCatching {
-                        backend.write(mapOf(KEY_LAYOUT to json.encodeToString(initial)))
+                        backend.write(mapOf(KEY_LAYOUT to json.encodeToString(decodedLayout)))
                     }
                 }
 
@@ -166,6 +173,10 @@ class OrbitStore internal constructor(
                     runCatching { json.decodeFromString<List<QuickNote>>(it) }.getOrNull()
                 } ?: emptyList()
 
+                val decodedRoutineStats = snapshot[KEY_ROUTINE_STATS]?.let {
+                    runCatching { json.decodeFromString<Map<String, AppRoutineHistogram>>(it) }.getOrNull()
+                } ?: emptyMap()
+
                 synchronized(stateLock) {
                     _prefs.value = decodedPrefs
                     OrbitUi.hapticsEnabled = decodedPrefs.hapticsEnabled
@@ -174,6 +185,7 @@ class OrbitStore internal constructor(
                     _launchCounts.value = decodedCounts
                     _recentLaunches.value = decodedRecents
                     _notes.value = decodedNotes
+                    _routineStats.value = decodedRoutineStats
                     isHydrated = true
                 }
             } finally {
@@ -198,15 +210,61 @@ class OrbitStore internal constructor(
         }
     }
 
-    fun updateLayout(transform: (OrbitLayout) -> OrbitLayout) {
-        mutateAndPersist {
-            val updated = transform(_layout.value)
-            _layout.value = updated
-            mapOf(KEY_LAYOUT to json.encodeToString(updated))
+    /**
+     * Temporarily shields a newly created empty home screen from auto-pruning while the user
+     * is dragging onto it or actively editing; protection automatically expires as soon as an
+     * item or widget is placed on that screen or [releaseProtectedEmptyPages] is called.
+     */
+    fun protectEmptyPage(pageId: String) {
+        synchronized(stateLock) {
+            protectedEmptyPageIds += pageId
         }
     }
 
-    fun recordLaunch(key: AppKey) {
+    /**
+     * Releases temporary empty-page protection for [pageIds] (or all protected pages when null)
+     * and immediately prunes any now-unprotected empty screens.
+     */
+    fun releaseProtectedEmptyPages(pageIds: Set<String>? = null) {
+        val shouldPrune = synchronized(stateLock) {
+            if (pageIds == null) {
+                protectedEmptyPageIds.clear()
+                true
+            } else {
+                protectedEmptyPageIds.removeAll(pageIds)
+            }
+        }
+        if (shouldPrune) {
+            updateLayout(pruneEmpty = true) { it }
+        }
+    }
+
+    fun updateLayout(pruneEmpty: Boolean = true, transform: (OrbitLayout) -> OrbitLayout) {
+        mutateAndPersist {
+            val prev = _layout.value
+            val raw = transform(prev)
+            if (protectedEmptyPageIds.isNotEmpty()) {
+                val pagesById = raw.effectivePages().associateBy { it.id }
+                protectedEmptyPageIds.removeAll { id ->
+                    val page = pagesById[id]
+                    page == null || !page.isEmpty
+                }
+            }
+            val updated = if (pruneEmpty) raw.pruneEmptyPages(protectedEmptyPageIds) else raw
+            if (updated == prev) {
+                emptyMap()
+            } else {
+                _layout.value = updated
+                mapOf(KEY_LAYOUT to json.encodeToString(updated))
+            }
+        }
+    }
+
+    fun recordLaunch(
+        key: AppKey,
+        audioConnected: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
         val id = key.storageKey
         mutateAndPersist {
             val nextCounts = _launchCounts.value.toMutableMap()
@@ -221,9 +279,14 @@ class OrbitStore internal constructor(
             }
             _recentLaunches.value = nextRecents
 
+            val ctx = SmartAppPredictor.resolveContext(nowMs = nowMs, audioConnected = audioConnected)
+            val nextRoutine = SmartAppPredictor.recordLaunch(_routineStats.value, id, ctx)
+            _routineStats.value = nextRoutine
+
             mapOf(
                 KEY_COUNTS to json.encodeToString(nextCounts),
-                KEY_RECENTS to json.encodeToString(nextRecents)
+                KEY_RECENTS to json.encodeToString(nextRecents),
+                KEY_ROUTINE_STATS to json.encodeToString(nextRoutine)
             )
         }
     }
@@ -275,14 +338,16 @@ class OrbitStore internal constructor(
 
     fun restoreFromBackup(payload: OrbitBackupPayload) {
         mutateAndPersist {
+            protectedEmptyPageIds.clear()
+            val sanitizedLayout = payload.layout.pruneEmptyPages()
             _prefs.value = payload.prefs
             OrbitUi.hapticsEnabled = payload.prefs.hapticsEnabled
             OrbitUi.blurEnabled = payload.prefs.blurEnabled
-            _layout.value = payload.layout
+            _layout.value = sanitizedLayout
             _notes.value = payload.notes
             mapOf(
                 KEY_PREFS to json.encodeToString(payload.prefs),
-                KEY_LAYOUT to json.encodeToString(payload.layout),
+                KEY_LAYOUT to json.encodeToString(sanitizedLayout),
                 KEY_NOTES to json.encodeToString(payload.notes)
             )
         }
