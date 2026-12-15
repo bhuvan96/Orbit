@@ -737,6 +737,7 @@ class SettingsActivity : AppCompatActivity() {
             pos = OrbitUi.SegmentPos.BOTTOM
         ) { on ->
             graph.store.updatePrefs { it.copy(screenshotActionsEnabled = on) }
+            graph.screenshotWatcher.syncRegistration()
         }
     }
 

@@ -637,12 +637,14 @@ internal class ExternalDragPreviewController(
         return target
     }
 
-    fun clearPreview() {
+    fun clearPreview(keepSilhouette: Boolean = false) {
         cancelMergeRingAnimator()
         mainHandler.removeCallbacks(extDisplaceDwellRunnable)
         pendingDisplaceSlot = -1
         hideDropHighlightOnly()
-        dropHighlightView.clearSilhouette()
+        if (!keepSilhouette) {
+            dropHighlightView.clearSilhouette()
+        }
         onMergePreviewChanged(false)
         val palette = paletteProvider()
         hoveredStackWidgetId?.let { id ->

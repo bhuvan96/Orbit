@@ -79,6 +79,7 @@ internal class OrbitPagerAdapter : RecyclerView.Adapter<OrbitPagerAdapter.PageVH
     }
 
     override fun onBindViewHolder(holder: PageVH, position: Int) {
+        resetContainerTransforms(holder.container)
         val pageView = slots[position].view
         if (pageView.parent !== holder.container) {
             (pageView.parent as? ViewGroup)?.removeView(pageView)
@@ -94,7 +95,17 @@ internal class OrbitPagerAdapter : RecyclerView.Adapter<OrbitPagerAdapter.PageVH
     }
 
     override fun onViewRecycled(holder: PageVH) {
+        resetContainerTransforms(holder.container)
         holder.container.removeAllViews()
         super.onViewRecycled(holder)
+    }
+
+    private fun resetContainerTransforms(container: FrameLayout) {
+        container.animate().cancel()
+        container.scaleX = 1f
+        container.scaleY = 1f
+        container.alpha = 1f
+        container.translationX = 0f
+        container.translationY = 0f
     }
 }

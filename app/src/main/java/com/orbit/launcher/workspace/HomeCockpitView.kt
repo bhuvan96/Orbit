@@ -1481,6 +1481,92 @@ class HomeCockpitView @JvmOverloads constructor(
         }
     }
 
+    private fun handleEditModeMove(ev: MotionEvent) {
+        if (!editCardFocused) {
+            if (abs(ev.x - dragDownX) > touchSlop || abs(ev.y - dragDownY) > touchSlop) {
+                peekingTapCandidate = false
+            }
+            return
+        }
+        if (dragSourceRenderedIdx >= 0 || dragSourceWidget != null) {
+            val dx = ev.x - dragDownX
+            val dy = ev.y - dragDownY
+            val elapsed = SystemClock.uptimeMillis() - dragDownTimeMs
+            val intent = HomeDragMath.classifyEditSwipeVsHold(
+                dxPx = dx,
+                dyPx = dy,
+                elapsedMs = elapsed,
+                touchSlopPx = touchSlop.toFloat()
+            )
+            if (intent == EditGestureIntent.PAGING_SWIPE ||
+                abs(dx) > touchSlop * 0.65f ||
+                abs(dy) > touchSlop * 0.65f
+            ) {
+                // User is swiping immediately -> cancel pending short-hold lift so ViewPager2 glides cleanly
+                mainHandler.removeCallbacks(editHoldLiftRunnable)
+                dragSourceRenderedIdx = -1
+                dragSourceWidget = null
+            }
+        }
+    }
+
+    private fun handleEditModeUp(ev: MotionEvent): Boolean {
+        if (!editCardFocused) {
+            val wasTap = peekingTapCandidate
+            peekingTapCandidate = false
+            if (wasTap) {
+                onTapInactiveEditCard?.invoke()
+                return true
+            }
+            return false
+        }
+        mainHandler.removeCallbacks(editHoldLiftRunnable)
+        val src = dragSourceRenderedIdx
+        val widget = dragSourceWidget
+        dragSourceRenderedIdx = -1
+        dragSourceWidget = null
+        parent?.requestDisallowInterceptTouchEvent(false)
+        val dx = ev.x - dragDownX
+        val dy = ev.y - dragDownY
+        if (abs(dx) <= touchSlop * 0.75f && abs(dy) <= touchSlop * 0.75f) {
+            if (src >= 0) {
+                val item = renderedItems.getOrNull(src)
+                val tile = renderedTiles.getOrNull(src)
+                if (item != null && tile != null) {
+                    if (item.id in selectedBatchIds) {
+                        selectedBatchIds.remove(item.id)
+                        tile.setBatchSelected(false, palette)
+                    } else {
+                        selectedBatchIds.add(item.id)
+                        tile.setBatchSelected(true, palette)
+                    }
+                    OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
+                    setDragStatusText(null)
+                    onBatchSelectionChanged?.invoke(selectedBatchIds.toSet())
+                    return true
+                }
+            } else if (widget != null) {
+                beginWidgetPlacement(
+                    initialWidget = widget,
+                    isNew = false,
+                    returnToEditMode = true
+                )
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun handleEditModeCancel() {
+        peekingTapCandidate = false
+        mainHandler.removeCallbacks(editHoldLiftRunnable)
+        dragSourceRenderedIdx = -1
+        dragSourceWidget = null
+        if (isExternalDragActive?.invoke() != true) {
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+    }
+
     private fun handleEditModeIntercept(ev: MotionEvent): Boolean {
         if (isExternalDragActive?.invoke() == true) {
             mainHandler.removeCallbacks(editHoldLiftRunnable)
@@ -1494,22 +1580,9 @@ class HomeCockpitView @JvmOverloads constructor(
                     dragDownX = ev.x
                     dragDownY = ev.y
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    if (abs(ev.x - dragDownX) > touchSlop || abs(ev.y - dragDownY) > touchSlop) {
-                        peekingTapCandidate = false
-                    }
-                }
-                MotionEvent.ACTION_UP -> {
-                    val wasTap = peekingTapCandidate
-                    peekingTapCandidate = false
-                    if (wasTap) {
-                        onTapInactiveEditCard?.invoke()
-                        return true
-                    }
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    peekingTapCandidate = false
-                }
+                MotionEvent.ACTION_MOVE -> handleEditModeMove(ev)
+                MotionEvent.ACTION_UP -> return handleEditModeUp(ev)
+                MotionEvent.ACTION_CANCEL -> handleEditModeCancel()
             }
             return false
         }
@@ -1547,74 +1620,9 @@ class HomeCockpitView @JvmOverloads constructor(
                 return false
             }
 
-            MotionEvent.ACTION_MOVE -> {
-                if (dragSourceRenderedIdx >= 0 || dragSourceWidget != null) {
-                    val dx = ev.x - dragDownX
-                    val dy = ev.y - dragDownY
-                    val elapsed = SystemClock.uptimeMillis() - dragDownTimeMs
-                    val intent = HomeDragMath.classifyEditSwipeVsHold(
-                        dxPx = dx,
-                        dyPx = dy,
-                        elapsedMs = elapsed,
-                        touchSlopPx = touchSlop.toFloat()
-                    )
-                    if (intent == EditGestureIntent.PAGING_SWIPE ||
-                        abs(dx) > touchSlop * 0.65f ||
-                        abs(dy) > touchSlop * 0.65f
-                    ) {
-                        // User is swiping immediately -> cancel pending short-hold lift so ViewPager2 glides cleanly
-                        mainHandler.removeCallbacks(editHoldLiftRunnable)
-                        dragSourceRenderedIdx = -1
-                        dragSourceWidget = null
-                    }
-                }
-            }
-
-            MotionEvent.ACTION_UP -> {
-                mainHandler.removeCallbacks(editHoldLiftRunnable)
-                val src = dragSourceRenderedIdx
-                val widget = dragSourceWidget
-                dragSourceRenderedIdx = -1
-                dragSourceWidget = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                val dx = ev.x - dragDownX
-                val dy = ev.y - dragDownY
-                if (abs(dx) <= touchSlop * 0.75f && abs(dy) <= touchSlop * 0.75f) {
-                    if (src >= 0) {
-                        val item = renderedItems.getOrNull(src)
-                        val tile = renderedTiles.getOrNull(src)
-                        if (item != null && tile != null) {
-                            if (item.id in selectedBatchIds) {
-                                selectedBatchIds.remove(item.id)
-                                tile.setBatchSelected(false, palette)
-                            } else {
-                                selectedBatchIds.add(item.id)
-                                tile.setBatchSelected(true, palette)
-                            }
-                            OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
-                            setDragStatusText(null)
-                            onBatchSelectionChanged?.invoke(selectedBatchIds.toSet())
-                            return true
-                        }
-                    } else if (widget != null) {
-                        beginWidgetPlacement(
-                            initialWidget = widget,
-                            isNew = false,
-                            returnToEditMode = true
-                        )
-                        return true
-                    }
-                }
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                mainHandler.removeCallbacks(editHoldLiftRunnable)
-                dragSourceRenderedIdx = -1
-                dragSourceWidget = null
-                if (isExternalDragActive?.invoke() != true) {
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                }
-            }
+            MotionEvent.ACTION_MOVE -> handleEditModeMove(ev)
+            MotionEvent.ACTION_UP -> return handleEditModeUp(ev)
+            MotionEvent.ACTION_CANCEL -> handleEditModeCancel()
         }
         return false
     }
@@ -1630,11 +1638,25 @@ class HomeCockpitView @JvmOverloads constructor(
             return true
         }
         if (editMode) {
-            // In Edit Mode, empty-card touches release cleanly to ViewPager2 unless tapping an inactive card
-            if (!editCardFocused && event.actionMasked == MotionEvent.ACTION_UP && peekingTapCandidate) {
-                peekingTapCandidate = false
-                onTapInactiveEditCard?.invoke()
-                return true
+            // If no child consumed ACTION_DOWN (e.g. single-widget area or peeking card),
+            // claim the stream so ACTION_MOVE/UP/CANCEL always arrive to cancel editHoldLiftRunnable
+            // or center the peeking card. ViewPager2 still intercepts horizontal swipes above us.
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    return !editCardFocused || dragSourceRenderedIdx >= 0 || dragSourceWidget != null
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    handleEditModeMove(event)
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    handleEditModeUp(event)
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    handleEditModeCancel()
+                    return true
+                }
             }
             return super.onTouchEvent(event)
         }
@@ -1779,8 +1801,12 @@ class HomeCockpitView @JvmOverloads constructor(
     fun consumeExternalDropTarget(): ExternalDropTarget? =
         externalDragController.consumeDropTarget()
 
+    fun hideExternalDragPreview() {
+        externalDragController.clearPreview(keepSilhouette = true)
+    }
+
     fun clearExternalDragPreview() {
-        externalDragController.clearPreview()
+        externalDragController.clearPreview(keepSilhouette = false)
     }
 
     private fun rectInSelf(child: View): DragSlotRect {

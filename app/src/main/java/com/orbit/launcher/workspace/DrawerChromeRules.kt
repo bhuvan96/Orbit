@@ -49,8 +49,8 @@ object DrawerChromeRules {
         )
     }
 
-    fun resolveBackAction(query: String, searchInputFocused: Boolean): DrawerBackAction =
-        if (query.isNotEmpty() || searchInputFocused) {
+    fun resolveBackAction(query: String, searchInputFocused: Boolean = false): DrawerBackAction =
+        if (query.isNotEmpty()) {
             DrawerBackAction.CLEAR_SEARCH
         } else {
             DrawerBackAction.CLOSE_DRAWER

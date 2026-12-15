@@ -772,7 +772,7 @@ class WorkspaceDragController(
         val topAction = topDropBar.updateHover(fingerWindowX, fingerWindowY)
         if (topAction != null) {
             if (hoveredTopAction == null) {
-                pageProvider(activePageIdx)?.clearExternalDragPreview()
+                pageProvider(activePageIdx)?.hideExternalDragPreview()
                 if (hoveringDock) {
                     hoveringDock = false
                     dockView?.setDropHighlight(false)
@@ -827,7 +827,7 @@ class WorkspaceDragController(
         if (allowsDockForDrag && dv != null && onCommitDropToDock != null && dv.isWindowPointInDock(probeWindowX, probeWindowY)) {
             if (!hoveringDock) {
                 hoveringDock = true
-                pageProvider(activePageIdx)?.clearExternalDragPreview()
+                pageProvider(activePageIdx)?.hideExternalDragPreview()
                 dv.setDropHighlight(true)
                 OrbitUi.haptic(rootOverlay, HapticFeedbackConstants.CLOCK_TICK)
             }
@@ -992,7 +992,7 @@ class WorkspaceDragController(
         // 1. Dropped onto Top Remove / App Info / Uninstall bar
         if (topAction != null) {
             OrbitUi.haptic(rootOverlay, HapticFeedbackConstants.LONG_PRESS)
-            clearVisuals()
+            val notifyEnd = clearVisuals(notifyDragEnd = false)
             when (topAction) {
                 TopDropAction.REMOVE -> {
                     onDropRemove?.invoke(origin, srcPageIdx, movedId, batchIds, wid, folderId, appKey)
@@ -1004,6 +1004,7 @@ class WorkspaceDragController(
                     if (appKey != null) onDropUninstall?.invoke(appKey)
                 }
             }
+            if (notifyEnd) onDragStateChanged?.invoke(false, false)
             return
         }
 
@@ -1041,8 +1042,9 @@ class WorkspaceDragController(
                     onCommit = runWidgetCommit
                 )
             } else {
-                clearVisuals()
+                val notifyEnd = clearVisuals(notifyDragEnd = false)
                 runWidgetCommit()
+                if (notifyEnd) onDragStateChanged?.invoke(false, false)
             }
             return
         }
@@ -1057,8 +1059,9 @@ class WorkspaceDragController(
             if (destWin != null) {
                 animateGhostToWindowThenCommit(destWin, isMerge = false, onCommit = commitDock)
             } else {
-                clearVisuals()
+                val notifyEnd = clearVisuals(notifyDragEnd = false)
                 commitDock()
+                if (notifyEnd) onDragStateChanged?.invoke(false, false)
             }
             return
         }
@@ -1110,7 +1113,7 @@ class WorkspaceDragController(
             return
         }
 
-        clearVisuals()
+        val notifyEnd = clearVisuals(notifyDragEnd = false)
         if (target != null) {
             OrbitUi.haptic(
                 rootOverlay,
@@ -1118,6 +1121,7 @@ class WorkspaceDragController(
             )
             runCommit()
         }
+        if (notifyEnd) onDragStateChanged?.invoke(false, false)
     }
 
     private fun animateGhostToWindowThenCommit(
@@ -1148,8 +1152,9 @@ class WorkspaceDragController(
                 committed = true
                 dropSettleFallback?.let { mainHandler.removeCallbacks(it) }
                 dropSettleFallback = null
-                clearVisuals()
+                val notifyEnd = clearVisuals(notifyDragEnd = false)
                 onCommit()
+                if (notifyEnd) onDragStateChanged?.invoke(false, false)
             }
         }
 
@@ -1194,7 +1199,7 @@ class WorkspaceDragController(
         clearVisuals()
     }
 
-    private fun clearVisuals() {
+    private fun clearVisuals(notifyDragEnd: Boolean = true): Boolean {
         mainHandler.removeCallbacks(edgeFlipRunnable)
         mainHandler.removeCallbacks(idleSettleRunnable)
         dropSettleFallback?.let { mainHandler.removeCallbacks(it) }
@@ -1247,9 +1252,10 @@ class WorkspaceDragController(
         sourceAppKey = null
         allowsDockForDrag = true
         smoothedSpeedDpPerSec = 0f
-        if (wasDragging) {
+        if (wasDragging && notifyDragEnd) {
             onDragStateChanged?.invoke(false, false)
         }
+        return wasDragging
     }
 
     private fun buildBatchStackBitmap(lead: Bitmap, count: Int): Bitmap {

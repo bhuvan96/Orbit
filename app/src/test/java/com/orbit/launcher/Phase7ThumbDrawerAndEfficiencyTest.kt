@@ -13,6 +13,10 @@ import com.orbit.launcher.core.TimeBucket
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.search.SearchIntentChainPlanner
 import com.orbit.launcher.search.SearchLaunchStep
+import com.orbit.launcher.smartspace.AudioOutputDevice
+import com.orbit.launcher.smartspace.AudioOutputSnapshot
+import com.orbit.launcher.smartspace.AudioRouteKind
+import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
 import com.orbit.launcher.workspace.DockResolver
 import com.orbit.launcher.workspace.DrawerBackAction
 import com.orbit.launcher.workspace.DrawerChromeRules
@@ -245,7 +249,13 @@ class Phase7ThumbDrawerAndEfficiencyTest {
         var hotStats = mapOf(
             "com.hot/Main@0" to AppRoutineHistogram(
                 morning = SmartAppPredictor.MAX_BUCKET_COUNT - 1,
+                evening = 1,
                 weekday = SmartAppPredictor.MAX_BUCKET_COUNT - 1,
+                lastLaunchMs = morningMs
+            ),
+            "com.other/Main@0" to AppRoutineHistogram(
+                morning = 10,
+                weekday = 10,
                 lastLaunchMs = morningMs
             )
         )
@@ -258,6 +268,127 @@ class Phase7ThumbDrawerAndEfficiencyTest {
         val decayed = hotStats["com.hot/Main@0"]!!
         assertEquals(SmartAppPredictor.MAX_BUCKET_COUNT / 2, decayed.morning)
         assertEquals(SmartAppPredictor.MAX_BUCKET_COUNT / 2, decayed.weekday)
+        assertEquals(0, decayed.evening)
+        // Other unrelated apps must not be decayed when one app saturates
+        assertEquals(10, hotStats["com.other/Main@0"]!!.morning)
+    }
+
+    @Test
+    fun smartPredictorDerivesContextLabelOnlyFromPickedApps() {
+        val mail = app("com.orbit.mail", "Mail")
+        val chat = app("com.orbit.chat", "Chat")
+        val obscureAudio = app("com.orbit.audio", "Obscure Audio", isAudioApp = true)
+
+        val stats = mapOf(
+            mail.key.storageKey to AppRoutineHistogram(morning = 12, weekday = 12, lastLaunchMs = 20_000L),
+            chat.key.storageKey to AppRoutineHistogram(morning = 10, weekday = 10, lastLaunchMs = 19_000L)
+        )
+        // Limit = 1 picks Mail (morning), leaving obscureAudio unpicked: label must be Morning, not Audio.
+        val pred = SmartAppPredictor.predict(
+            candidates = listOf(mail, chat, obscureAudio),
+            launchCounts = mapOf(mail.key.storageKey to 50, chat.key.storageKey to 40),
+            recentLaunches = listOf(mail.key.storageKey),
+            routineStats = stats,
+            context = PredictionContext(TimeBucket.MORNING, isWeekend = false, audioConnected = true, nowMs = 25_000L),
+            limit = 1,
+            audioAppPackages = setOf(obscureAudio.key.packageName)
+        )
+        assertEquals(listOf(mail.key), pred.apps.map { it.key })
+        assertEquals("Morning", pred.contextLabel)
+        assertTrue(pred.isContextual)
+    }
+
+    @Test
+    fun dockResolverUsesRoutineStatsWhenBluetoothAudioConnectedAndPrioritizesActiveMedia() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val pinned = app("com.orbit.phone", "Phone")
+        val podcasts = app("com.orbit.podcasts", "Podcasts", isAudioApp = true)
+        val music = app("com.orbit.music", "Music", isAudioApp = true)
+        val stats = mapOf(
+            podcasts.key.storageKey to AppRoutineHistogram(morning = 16, audio = 10),
+            music.key.storageKey to AppRoutineHistogram(evening = 16, audio = 10)
+        )
+
+        val morningBt = DockResolver.resolve(
+            dockItems = listOf(WorkspaceItem.App("d1", pinned.key)),
+            catalogApps = listOf(pinned, podcasts, music),
+            recentLaunches = listOf(music.key.storageKey),
+            launchCounts = mapOf(music.key.storageKey to 5, podcasts.key.storageKey to 5),
+            routineStats = stats,
+            hiddenApps = emptySet(),
+            showRecentDockApp = true,
+            maxSlots = 5,
+            bluetoothAudioConnected = true,
+            activeMediaPackage = null,
+            audioAppPackages = setOf(podcasts.key.packageName, music.key.packageName),
+            nowMs = timeAt(2026, Calendar.JUNE, 15, 8, utc)
+        )
+        val morningSlot = morningBt.filterIsInstance<ResolvedDockSlot.RecentSuggestion>().single()
+        assertEquals(podcasts.key, morningSlot.entry.key)
+
+        val activeOverride = DockResolver.resolve(
+            dockItems = listOf(WorkspaceItem.App("d1", pinned.key)),
+            catalogApps = listOf(pinned, podcasts, music),
+            recentLaunches = listOf(podcasts.key.storageKey),
+            launchCounts = mapOf(podcasts.key.storageKey to 10),
+            routineStats = stats,
+            hiddenApps = emptySet(),
+            showRecentDockApp = true,
+            maxSlots = 5,
+            bluetoothAudioConnected = true,
+            activeMediaPackage = music.key.packageName,
+            audioAppPackages = setOf(podcasts.key.packageName, music.key.packageName),
+            nowMs = timeAt(2026, Calendar.JUNE, 15, 8, utc)
+        )
+        val activeSlot = activeOverride.filterIsInstance<ResolvedDockSlot.RecentSuggestion>().single()
+        assertEquals(music.key, activeSlot.entry.key)
+    }
+
+    @Test
+    fun backTargetResolverHandlesWidgetPickerAndDrawerSearchWithoutPagerFallthrough() {
+        val widgetPicker = BackNavigationState(
+            mindfulOpen = false,
+            paletteOpen = false,
+            popupWidgetOpen = false,
+            folderOpen = false,
+            drawerOpen = true,
+            feedPageEnabled = true,
+            currentPagerItem = 2,
+            primaryPageIndex = 0,
+            widgetPickerOpen = true,
+            drawerSearchActive = true
+        )
+        assertEquals(PredictiveBackTarget.WIDGET_PICKER, BackTargetResolver.resolve(widgetPicker))
+
+        val drawerSearchOnSecondaryPage = widgetPicker.copy(widgetPickerOpen = false)
+        assertEquals(PredictiveBackTarget.DRAWER_SEARCH, BackTargetResolver.resolve(drawerSearchOnSecondaryPage))
+
+        val drawerBrowseOnSecondaryPage = drawerSearchOnSecondaryPage.copy(drawerSearchActive = false)
+        assertEquals(PredictiveBackTarget.DRAWER, BackTargetResolver.resolve(drawerBrowseOnSecondaryPage))
+    }
+
+    @Test
+    fun audioOutputSnapshotExternalMediaHelperIgnoresPhoneAndWatchRoutes() {
+        val phoneOnly = AudioOutputSnapshot(
+            devices = listOf(
+                AudioOutputDevice("phone", "Phone speaker", AudioRouteKind.PHONE, isActive = true, isConnected = true, supportsMediaAudio = true)
+            )
+        )
+        assertFalse(phoneOnly.hasExternalMediaAudioConnected())
+
+        val watchOnly = AudioOutputSnapshot(
+            devices = listOf(
+                AudioOutputDevice("watch", "Pixel Watch", AudioRouteKind.WATCH, isActive = false, isConnected = true, supportsMediaAudio = false)
+            )
+        )
+        assertFalse(watchOnly.hasExternalMediaAudioConnected())
+
+        val budsConnected = AudioOutputSnapshot(
+            devices = listOf(
+                AudioOutputDevice("buds", "Pixel Buds", AudioRouteKind.BLUETOOTH_AUDIO, isActive = true, isConnected = true, supportsMediaAudio = true)
+            )
+        )
+        assertTrue(budsConnected.hasExternalMediaAudioConnected())
     }
 
     @Test
@@ -333,7 +464,7 @@ class Phase7ThumbDrawerAndEfficiencyTest {
         assertFalse(lockedPrivate.showScrubber)
 
         assertEquals(DrawerBackAction.CLEAR_SEARCH, DrawerChromeRules.resolveBackAction("cal", false))
-        assertEquals(DrawerBackAction.CLEAR_SEARCH, DrawerChromeRules.resolveBackAction("", true))
+        assertEquals(DrawerBackAction.CLOSE_DRAWER, DrawerChromeRules.resolveBackAction("", true))
         assertEquals(DrawerBackAction.CLOSE_DRAWER, DrawerChromeRules.resolveBackAction("", false))
 
         assertEquals("★ Frequent", DrawerChromeRules.formatSmartStripTitle(null))

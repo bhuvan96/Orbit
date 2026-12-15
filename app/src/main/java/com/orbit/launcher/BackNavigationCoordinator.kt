@@ -9,6 +9,7 @@ import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.search.CommandPaletteOverlay
 import com.orbit.launcher.widgets.PopupWidgetOverlay
+import com.orbit.launcher.widgets.WidgetPickerOverlay
 import com.orbit.launcher.workspace.AppDrawerSheet
 import com.orbit.launcher.workspace.FolderOverlay
 import com.orbit.launcher.workspace.HomeCockpitView
@@ -17,10 +18,12 @@ import kotlin.math.roundToInt
 
 internal enum class PredictiveBackTarget {
     NONE,
+    WIDGET_PICKER,
     MINDFUL,
     PALETTE,
     POPUP_WIDGET,
     FOLDER,
+    DRAWER_SEARCH,
     DRAWER,
     PAGER_RETURN
 }
@@ -33,7 +36,9 @@ internal data class BackNavigationState(
     val drawerOpen: Boolean,
     val feedPageEnabled: Boolean,
     val currentPagerItem: Int,
-    val primaryPageIndex: Int = 0
+    val primaryPageIndex: Int = 0,
+    val widgetPickerOpen: Boolean = false,
+    val drawerSearchActive: Boolean = false
 )
 
 /**
@@ -41,10 +46,12 @@ internal data class BackNavigationState(
  */
 internal object BackTargetResolver {
     fun resolve(state: BackNavigationState): PredictiveBackTarget = when {
+        state.widgetPickerOpen -> PredictiveBackTarget.WIDGET_PICKER
         state.mindfulOpen -> PredictiveBackTarget.MINDFUL
         state.paletteOpen -> PredictiveBackTarget.PALETTE
         state.popupWidgetOpen -> PredictiveBackTarget.POPUP_WIDGET
         state.folderOpen -> PredictiveBackTarget.FOLDER
+        state.drawerOpen && state.drawerSearchActive -> PredictiveBackTarget.DRAWER_SEARCH
         state.drawerOpen -> PredictiveBackTarget.DRAWER
         else -> {
             val homeIndex = (if (state.feedPageEnabled) 1 else 0) + state.primaryPageIndex.coerceAtLeast(0)
@@ -64,9 +71,11 @@ internal class BackNavigationCoordinator(
     private val popupWidgetOverlay: PopupWidgetOverlay,
     private val folderOverlay: FolderOverlay,
     private val drawerSheet: AppDrawerSheet,
+    private val widgetPickerOverlay: WidgetPickerOverlay? = null,
     private val feedPageEnabledProvider: () -> Boolean,
     private val primaryPageIndexProvider: () -> Int = { 0 },
     private val homePagesProvider: () -> Collection<HomeCockpitView>,
+    private val closeOverlaysAboveDrawer: () -> Boolean = { false },
     private val closeAllOverlays: () -> Boolean,
     private val exitAllEditModes: () -> Boolean
 ) {
@@ -80,11 +89,13 @@ internal class BackNavigationCoordinator(
         override fun handleOnBackStarted(backEvent: BackEventCompat) {
             activeTarget = resolveCurrentTarget()
             when (activeTarget) {
+                PredictiveBackTarget.WIDGET_PICKER -> widgetPickerOverlay?.onPredictiveBackStart()
                 PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackStart()
                 PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackStart()
                 PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackStart()
                 PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackStart()
                 PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackStart()
+                PredictiveBackTarget.DRAWER_SEARCH -> Unit
                 PredictiveBackTarget.PAGER_RETURN -> {
                     PlatformCapabilities.requestHighRefreshRate(pager)
                     SpringPhysics.cancel(pager, DynamicAnimation.TRANSLATION_X)
@@ -97,11 +108,13 @@ internal class BackNavigationCoordinator(
             val p = backEvent.progress.coerceIn(0f, 1f)
             val fromLeft = backEvent.swipeEdge == BackEventCompat.EDGE_LEFT
             when (activeTarget) {
+                PredictiveBackTarget.WIDGET_PICKER -> widgetPickerOverlay?.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackProgress(p, fromLeft)
+                PredictiveBackTarget.DRAWER_SEARCH -> Unit
                 PredictiveBackTarget.PAGER_RETURN -> {
                     val homeIndex = homePagerIndex()
                     val towardHome = if (pager.currentItem < homeIndex) -1f else 1f
@@ -114,11 +127,13 @@ internal class BackNavigationCoordinator(
 
         override fun handleOnBackCancelled() {
             when (activeTarget) {
+                PredictiveBackTarget.WIDGET_PICKER -> widgetPickerOverlay?.onPredictiveBackCancel()
                 PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackCancel()
                 PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackCancel()
                 PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackCancel()
                 PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackCancel()
                 PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackCancel()
+                PredictiveBackTarget.DRAWER_SEARCH -> Unit
                 PredictiveBackTarget.PAGER_RETURN -> {
                     SpringPhysics.animate(
                         pager,
@@ -140,6 +155,7 @@ internal class BackNavigationCoordinator(
                 PlatformCapabilities.clearRefreshRateHint(pager)
             }
             activeTarget = PredictiveBackTarget.NONE
+            if (closeOverlaysAboveDrawer()) return
             if (drawerSheet.isOpen && drawerSheet.handleBackPress()) return
             if (closeAllOverlays()) return
             val canceledPlacement = homePagesProvider().any { page ->
@@ -163,10 +179,12 @@ internal class BackNavigationCoordinator(
             paletteOpen = paletteOverlay.isOpen,
             popupWidgetOpen = popupWidgetOverlay.isOpen,
             folderOpen = folderOverlay.isOpen,
-            drawerOpen = drawerSheet.isOpen && !drawerSheet.hasActiveSearch(),
+            drawerOpen = drawerSheet.isOpen,
             feedPageEnabled = feedPageEnabledProvider(),
             currentPagerItem = pager.currentItem,
-            primaryPageIndex = primaryPageIndexProvider()
+            primaryPageIndex = primaryPageIndexProvider(),
+            widgetPickerOpen = widgetPickerOverlay?.isOpen == true,
+            drawerSearchActive = drawerSheet.isOpen && drawerSheet.hasActiveSearch()
         )
     )
 }

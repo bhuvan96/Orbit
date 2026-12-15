@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executor
 
 enum class AudioRouteKind {
@@ -62,6 +63,17 @@ data class AudioOutputSnapshot(
     val activeKind: AudioRouteKind = AudioRouteKind.PHONE,
     val devices: List<AudioOutputDevice> = emptyList()
 )
+
+fun AudioOutputSnapshot.hasExternalMediaAudioConnected(): Boolean =
+    activeKind == AudioRouteKind.BLUETOOTH_AUDIO ||
+        activeKind == AudioRouteKind.WIRED ||
+        activeKind == AudioRouteKind.CAST ||
+        devices.any {
+            it.isConnected &&
+                it.supportsMediaAudio &&
+                it.kind != AudioRouteKind.PHONE &&
+                it.kind != AudioRouteKind.WATCH
+        }
 
 object AudioOutputClassifier {
 
@@ -365,11 +377,10 @@ class AudioOutputSource(private val context: Context) {
     @Volatile
     private var mediaDiscoveryRequested = false
 
-    @Volatile
-    private var uiDiscoveryRequested = false
+    private val uiDiscoveryTokens = CopyOnWriteArraySet<String>()
 
     private val fullDiscoveryActive: Boolean
-        get() = mediaDiscoveryRequested || uiDiscoveryRequested
+        get() = mediaDiscoveryRequested || uiDiscoveryTokens.isNotEmpty()
 
     @Volatile
     private var pendingTransferRouteId: String? = null
@@ -490,10 +501,18 @@ class AudioOutputSource(private val context: Context) {
         if (active) syncDiscoveryState()
     }
 
-    fun setUiDiscoveryActive(enabled: Boolean) {
-        if (uiDiscoveryRequested == enabled) return
-        uiDiscoveryRequested = enabled
+    fun acquireUiDiscovery(token: String) {
+        if (!uiDiscoveryTokens.add(token)) return
         if (active) syncDiscoveryState()
+    }
+
+    fun releaseUiDiscovery(token: String) {
+        if (!uiDiscoveryTokens.remove(token)) return
+        if (active) syncDiscoveryState()
+    }
+
+    fun setUiDiscoveryActive(enabled: Boolean) {
+        if (enabled) acquireUiDiscovery("default") else releaseUiDiscovery("default")
     }
 
     private fun syncDiscoveryState() {
@@ -530,7 +549,7 @@ class AudioOutputSource(private val context: Context) {
         if (!active) return
         active = false
         mediaDiscoveryRequested = false
-        uiDiscoveryRequested = false
+        uiDiscoveryTokens.clear()
         refreshJob?.cancel()
         switchJob?.cancel()
         clearPendingTransfer()
@@ -544,6 +563,13 @@ class AudioOutputSource(private val context: Context) {
         refreshJob?.cancel()
         refreshJob = scope.launch {
             if (!active) return@launch
+            if (fullDiscoveryActive && !routerCallbacksRegistered) {
+                runCatching {
+                    val router = MediaRouter2.getInstance(context)
+                    releaseStaleNonSystemControllers(router)
+                }
+                ensureRouterCallbacksRegistered()
+            }
             refreshNow()
         }
     }
@@ -551,89 +577,95 @@ class AudioOutputSource(private val context: Context) {
     fun switchToDevice(device: AudioOutputDevice, fallbackContext: Context) {
         switchJob?.cancel()
         switchJob = scope.launch {
-            val router = runCatching { MediaRouter2.getInstance(context) }.getOrNull()
-            if (router == null) {
-                openFallbackUi(device, fallbackContext)
-                return@launch
-            }
-
-            releaseStaleNonSystemControllers(router)
-            val sysController = runCatching { router.systemController }.getOrNull()
-            val wasRegistered = routerCallbacksRegistered
-            ensureRouterCallbacksRegistered()
-            var liveRoutes = collectLiveMediaRoutes(router, sysController)
-            if (!wasRegistered && liveRoutes.size <= 1) {
-                delay(150L)
-                liveRoutes = collectLiveMediaRoutes(router, sysController)
-            }
-            val systemCandidates = liveRoutes.values
-                .filter { it.isSystemRoute }
-                .map { route ->
-                    AudioOutputClassifier.RouteCandidate(
-                        id = route.id,
-                        name = route.name.toString().trim(),
-                        isBuiltinSpeaker = route.isSystemRoute && route.type == MediaRoute2Info.TYPE_BUILTIN_SPEAKER,
-                        isSystemRoute = true
-                    )
+            try {
+                val router = runCatching { MediaRouter2.getInstance(context) }.getOrNull()
+                if (router == null) {
+                    openFallbackUi(device, fallbackContext)
+                    return@launch
                 }
-            val matchedId = AudioOutputClassifier.matchRouteId(device, systemCandidates)
-            Log.i(TAG, "switchToDevice(${device.name}): systemRoutes=${systemCandidates.map { it.name }}, matched=$matchedId")
-            val targetRoute = matchedId?.let { liveRoutes[it] }
 
-            if (targetRoute == null) {
-                openFallbackUi(device, fallbackContext)
-                return@launch
-            }
-
-            val alreadySelected = runCatching {
-                sysController?.selectedRoutes?.any { it.id == targetRoute.id } == true
-            }.getOrDefault(false)
-            if (alreadySelected) {
-                syncActiveStreamVolume()
-                refreshNow()
-                return@launch
-            }
-
-            pendingTransferRouteId = targetRoute.id
-            pendingTransferDeviceName = AudioDeviceNameFormatter.clean(device.name)
-            pendingFallbackContext = WeakReference(fallbackContext)
-
-            val transferCall = runCatching { router.transferTo(targetRoute) }
-            if (transferCall.isFailure) {
-                Log.w(TAG, "transferTo threw for ${device.name}: ${transferCall.exceptionOrNull()}")
-                clearPendingTransfer()
-                mainHandler.post { AudioOutputController.openSystemOutputSwitcher(fallbackContext) }
-                return@launch
-            }
-
-            delay(350L)
-            refreshNow()
-            if (isRouteSelected(router, targetRoute.id)) {
-                syncActiveStreamVolume()
-                if (pendingTransferRouteId == targetRoute.id) {
-                    val cleanName = AudioDeviceNameFormatter.clean(device.name)
-                    clearPendingTransfer()
-                    mainHandler.post {
-                        Toast.makeText(context, "Playing on $cleanName", Toast.LENGTH_SHORT).show()
+                releaseStaleNonSystemControllers(router)
+                val sysController = runCatching { router.systemController }.getOrNull()
+                val wasRegistered = routerCallbacksRegistered
+                ensureRouterCallbacksRegistered()
+                var liveRoutes = collectLiveMediaRoutes(router, sysController)
+                if (!wasRegistered && liveRoutes.size <= 1) {
+                    delay(150L)
+                    liveRoutes = collectLiveMediaRoutes(router, sysController)
+                }
+                val systemCandidates = liveRoutes.values
+                    .filter { it.isSystemRoute }
+                    .map { route ->
+                        AudioOutputClassifier.RouteCandidate(
+                            id = route.id,
+                            name = route.name.toString().trim(),
+                            isBuiltinSpeaker = route.isSystemRoute && route.type == MediaRoute2Info.TYPE_BUILTIN_SPEAKER,
+                            isSystemRoute = true
+                        )
                     }
-                }
-                return@launch
-            }
+                val matchedId = AudioOutputClassifier.matchRouteId(device, systemCandidates)
+                Log.i(TAG, "switchToDevice(${device.name}): systemRoutes=${systemCandidates.map { it.name }}, matched=$matchedId")
+                val targetRoute = matchedId?.let { liveRoutes[it] }
 
-            delay(550L)
-            refreshNow()
-            if (pendingTransferRouteId == targetRoute.id) {
-                if (isRouteSelected(router, targetRoute.id)) {
+                if (targetRoute == null) {
+                    openFallbackUi(device, fallbackContext)
+                    return@launch
+                }
+
+                val alreadySelected = runCatching {
+                    sysController?.selectedRoutes?.any { it.id == targetRoute.id } == true
+                }.getOrDefault(false)
+                if (alreadySelected) {
                     syncActiveStreamVolume()
-                    val cleanName = AudioDeviceNameFormatter.clean(device.name)
-                    clearPendingTransfer()
-                    mainHandler.post {
-                        Toast.makeText(context, "Playing on $cleanName", Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    Log.w(TAG, "MediaRouter2 transfer did not select ${targetRoute.id} within 900ms; opening system switcher")
+                    refreshNow()
+                    return@launch
+                }
+
+                pendingTransferRouteId = targetRoute.id
+                pendingTransferDeviceName = AudioDeviceNameFormatter.clean(device.name)
+                pendingFallbackContext = WeakReference(fallbackContext)
+
+                val transferCall = runCatching { router.transferTo(targetRoute) }
+                if (transferCall.isFailure) {
+                    Log.w(TAG, "transferTo threw for ${device.name}: ${transferCall.exceptionOrNull()}")
                     clearPendingTransfer()
                     mainHandler.post { AudioOutputController.openSystemOutputSwitcher(fallbackContext) }
+                    return@launch
+                }
+
+                delay(350L)
+                refreshNow()
+                if (isRouteSelected(router, targetRoute.id)) {
+                    syncActiveStreamVolume()
+                    if (pendingTransferRouteId == targetRoute.id) {
+                        val cleanName = AudioDeviceNameFormatter.clean(device.name)
+                        clearPendingTransfer()
+                        mainHandler.post {
+                            Toast.makeText(context, "Playing on $cleanName", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    return@launch
+                }
+
+                delay(550L)
+                refreshNow()
+                if (pendingTransferRouteId == targetRoute.id) {
+                    if (isRouteSelected(router, targetRoute.id)) {
+                        syncActiveStreamVolume()
+                        val cleanName = AudioDeviceNameFormatter.clean(device.name)
+                        clearPendingTransfer()
+                        mainHandler.post {
+                            Toast.makeText(context, "Playing on $cleanName", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        Log.w(TAG, "MediaRouter2 transfer did not select ${targetRoute.id} within 900ms; opening system switcher")
+                        clearPendingTransfer()
+                        mainHandler.post { AudioOutputController.openSystemOutputSwitcher(fallbackContext) }
+                    }
+                }
+            } finally {
+                if (!fullDiscoveryActive && routerCallbacksRegistered) {
+                    unregisterRouterCallbacksAsync()
                 }
             }
         }

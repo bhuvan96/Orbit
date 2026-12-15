@@ -709,15 +709,15 @@ internal class WorkspaceActionsCoordinator(
     }
 
     fun openAudioSheet() {
-        graph.smartspace.audioOutputSource.setUiDiscoveryActive(true)
+        graph.smartspace.audioOutputSource.acquireUiDiscovery("sheet")
         AudioOutputSheet.show(
             context = context,
-            snapshot = graph.smartspace.audioOutputSource.snapshot.value,
+            snapshotFlow = graph.smartspace.audioOutputSource.snapshot,
+            scope = graph.processScope,
             activeMedia = graph.smartspace.mediaSource.media.value,
             palette = OrbitTheme.resolve(context),
-            onRefresh = { graph.smartspace.audioOutputSource.refresh() },
             onSelectDevice = { device -> switchAudioDevice(device) },
-            onDismiss = { graph.smartspace.audioOutputSource.setUiDiscoveryActive(false) }
+            onDismiss = { graph.smartspace.audioOutputSource.releaseUiDiscovery("sheet") }
         )
     }
 

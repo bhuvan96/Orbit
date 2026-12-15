@@ -430,8 +430,8 @@ class AppDrawerSheet @JvmOverloads constructor(
         searchRow.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-            setPadding(dp(14), dp(4), dp(8), dp(4))
+            minimumHeight = dp(52)
+            setPadding(dp(14), dp(2), dp(4), dp(2))
             setOnClickListener {
                 searchInput.requestFocus()
                 showSoftKeyboard()
@@ -448,7 +448,7 @@ class AppDrawerSheet @JvmOverloads constructor(
             textSize = 15f
             maxLines = 1
             isSingleLine = true
-            minHeight = dp(44)
+            minHeight = dp(48)
             gravity = Gravity.CENTER_VERTICAL
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -489,7 +489,8 @@ class AppDrawerSheet @JvmOverloads constructor(
         clearSearchBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
             contentDescription = "Clear search"
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             visibility = GONE
             setOnClickListener {
                 searchInput.setText("")
@@ -499,14 +500,15 @@ class AppDrawerSheet @JvmOverloads constructor(
         settingsBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_settings))
             contentDescription = "Launcher settings"
-            setPadding(dp(9), dp(9), dp(9), dp(9))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { onOpenSettings?.invoke() }
         }
         searchRow.addView(searchIcon)
         searchRow.addView(searchInput, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        searchRow.addView(slashBtn, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4) })
-        searchRow.addView(clearSearchBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(2) })
-        searchRow.addView(settingsBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        searchRow.addView(slashBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(2) })
+        searchRow.addView(clearSearchBtn, LinearLayout.LayoutParams(dp(44), dp(48)))
+        searchRow.addView(settingsBtn, LinearLayout.LayoutParams(dp(44), dp(48)))
         bottomThumbChrome.addView(
             searchRow,
             LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
@@ -719,25 +721,17 @@ class AppDrawerSheet @JvmOverloads constructor(
     }
 
     /**
-     * Returns the top visible app entries (predicted + first viewport of A-Z grid)
-     * so LauncherActivity can prewarm icons on an idle frame without jank.
+     * Returns separate prewarm lists matching actual tile icon sizes:
+     * (frequentStripEntries at 44dp, firstViewportGridEntries at 54dp).
      */
-    fun topPrewarmCandidates(limit: Int = 20): List<AppEntry> {
-        val out = LinkedHashMap<String, AppEntry>(limit)
-        for (entry in frequentEntries) {
-            out.putIfAbsent(entry.key.storageKey, entry)
-            if (out.size >= limit) return out.values.toList()
-        }
-        for (entry in visibleEntries) {
-            out.putIfAbsent(entry.key.storageKey, entry)
-            if (out.size >= limit) break
-        }
-        return out.values.toList()
-    }
+    fun topPrewarmCandidatesBySize(gridLimit: Int = 16): Pair<List<AppEntry>, List<AppEntry>> =
+        frequentEntries.take(5) to visibleEntries.take(gridLimit)
 
     fun open(velocityY: Float = 0f, focusSearch: Boolean = false) {
         PlatformCapabilities.requestHighRefreshRate(this)
         closing = false
+        imeBottomInset = 0
+        applyContentPadding()
         clearInlineSearch(hideKeyboard = !focusSearch)
         val h = (height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels).toFloat()
         if (visibility != VISIBLE) {
@@ -771,6 +765,7 @@ class AppDrawerSheet @JvmOverloads constructor(
         )
         if (focusSearch) {
             post {
+                if (!isOpen) return@post
                 searchInput.requestFocus()
                 showSoftKeyboard()
             }
@@ -825,6 +820,8 @@ class AppDrawerSheet @JvmOverloads constructor(
         armedEntry = null
         armedTile = null
         pullingToClose = false
+        imeBottomInset = 0
+        applyContentPadding()
         clearInlineSearch(hideKeyboard = true)
         if (visibility != VISIBLE) return
         closing = false
@@ -1078,6 +1075,9 @@ class AppDrawerSheet @JvmOverloads constructor(
         searchAppsRow.removeAllViews()
         apps.forEachIndexed { idx, item ->
             val tile = searchAppTilePool[idx]
+            tile.cancelPendingLongPress()
+            SpringPhysics.resetTransforms(tile)
+            tile.alpha = 1f
             tile.bindApp(
                 entry = item.entry,
                 iconPipeline = pipeline,
@@ -1130,6 +1130,11 @@ class AppDrawerSheet @JvmOverloads constructor(
             selectedProfile = ProfileKind.PERSONAL
             syncChromeVisibility()
             return
+        }
+        if (selectedProfile == ProfileKind.WORK && !snapshot.hasWorkProfile) {
+            selectedProfile = ProfileKind.PERSONAL
+        } else if (selectedProfile == ProfileKind.PRIVATE && !snapshot.hasPrivateSpace) {
+            selectedProfile = ProfileKind.PERSONAL
         }
         val key = (selectedProfile.ordinal * 31) +
             (if (snapshot.hasWorkProfile) 2 else 0) +
@@ -1212,7 +1217,12 @@ class AppDrawerSheet @JvmOverloads constructor(
 
         val rows = ArrayList<DrawerRow>(filtered.size)
         filtered.forEach { app ->
-            rows += DrawerRow.App("all_${app.key.storageKey}", app)
+            rows += DrawerRow.App(
+                id = "all_${app.key.storageKey}",
+                entry = app,
+                badgeCount = badgeCounts[app.key.packageName] ?: 0,
+                hasPopupWidget = layout.popupWidgets.containsKey(app.key.storageKey)
+            )
         }
         adapter.submitList(rows)
         syncChromeVisibility()
@@ -1230,6 +1240,9 @@ class AppDrawerSheet @JvmOverloads constructor(
         frequentRow.removeAllViews()
         frequentEntries.forEachIndexed { idx, entry ->
             val tile = frequentTilePool[idx]
+            tile.cancelPendingLongPress()
+            SpringPhysics.resetTransforms(tile)
+            tile.alpha = 1f
             tile.bindApp(
                 entry = entry,
                 iconPipeline = pipeline,
@@ -1301,7 +1314,12 @@ class AppDrawerSheet @JvmOverloads constructor(
 
     private sealed interface DrawerRow {
         val id: String
-        data class App(override val id: String, val entry: AppEntry) : DrawerRow
+        data class App(
+            override val id: String,
+            val entry: AppEntry,
+            val badgeCount: Int,
+            val hasPopupWidget: Boolean
+        ) : DrawerRow
     }
 
     private inner class DrawerAdapter : ListAdapter<DrawerRow, DrawerVH>(
@@ -1327,20 +1345,20 @@ class AppDrawerSheet @JvmOverloads constructor(
 
         override fun onBindViewHolder(holder: DrawerVH, position: Int) {
             val row = getItem(position) as DrawerRow.App
-            holder.bind(row.entry)
+            holder.bind(row.entry, row.badgeCount, row.hasPopupWidget)
         }
     }
 
     private inner class DrawerVH(private val tile: IconTileView) : RecyclerView.ViewHolder(tile) {
-        fun bind(entry: AppEntry) {
+        fun bind(entry: AppEntry, badgeCount: Int, hasPopupWidget: Boolean) {
             val pipeline = iconPipeline ?: return
             tile.bindApp(
                 entry = entry,
                 iconPipeline = pipeline,
                 palette = palette,
                 prefs = prefs,
-                badgeCount = badgeCounts[entry.key.packageName] ?: 0,
-                hasPopupWidget = layout.popupWidgets.containsKey(entry.key.storageKey),
+                badgeCount = badgeCount,
+                hasPopupWidget = hasPopupWidget,
                 showLabel = true,
                 iconSizeDp = 54,
                 onSurfaceLabel = true

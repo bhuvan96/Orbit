@@ -16,6 +16,7 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.AttributeSet
+import android.util.LruCache
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -32,13 +33,22 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SpringPhysics
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -54,6 +64,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
 ) : FrameLayout(context, attrs) {
 
     private data class WidgetChoice(
+        val providerKey: String,
         val info: AppWidgetProviderInfo,
         val label: String,
         val appName: String,
@@ -72,18 +83,38 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         val widgets: List<WidgetChoice>
     )
 
+    private data class LoadedWidgetCatalog(
+        val featured: List<WidgetChoice>,
+        val groupedAll: List<WidgetAppGroup>,
+        val matchingGroups: List<WidgetAppGroup>
+    )
+
     private sealed interface PickerRow {
-        data class FeaturedCarousel(val choices: List<WidgetChoice>) : PickerRow
+        val id: String
+        val paletteHash: Int
+
+        data class FeaturedCarousel(
+            val choices: List<WidgetChoice>,
+            override val paletteHash: Int
+        ) : PickerRow {
+            override val id: String = "featured"
+        }
 
         data class AppHeader(
             val group: WidgetAppGroup,
             val expanded: Boolean,
-            val segPos: OrbitUi.SegmentPos
-        ) : PickerRow
+            val segPos: OrbitUi.SegmentPos,
+            override val paletteHash: Int
+        ) : PickerRow {
+            override val id: String = "app_${group.packageName}"
+        }
 
         data class WidgetPreviewCard(
-            val choice: WidgetChoice
-        ) : PickerRow
+            val choice: WidgetChoice,
+            override val paletteHash: Int
+        ) : PickerRow {
+            override val id: String = "widget_${choice.providerKey}"
+        }
     }
 
     private val scrimView = View(context)
@@ -101,8 +132,12 @@ class WidgetPickerOverlay @JvmOverloads constructor(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var loadJob: Job? = null
+    private val previewCache = LruCache<String, Bitmap>(32)
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
+    private var previewCacheNightMode: Boolean = palette.isNightMode
     private var topInsetPx: Int = 0
     private var bottomInsetPx: Int = 0
     private var open: Boolean = false
@@ -116,9 +151,8 @@ class WidgetPickerOverlay @JvmOverloads constructor(
     private var showingAll: Boolean = true
     private var selectedCategory: WidgetCategory = WidgetCategory.ALL
     private val expandedPackages = HashSet<String>()
-    private var currentRows: List<PickerRow> = emptyList()
 
-    private var activeOnBeginDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Unit)? = null
+    private var activeOnBeginDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Boolean)? = null
     private var activeOnPicked: ((AppWidgetProviderInfo) -> Unit)? = null
 
     var onBlurProgress: ((Float) -> Unit)? = null
@@ -126,10 +160,32 @@ class WidgetPickerOverlay @JvmOverloads constructor(
 
     val isOpen: Boolean get() = open
 
-    private val pickerAdapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-        override fun getItemCount(): Int = currentRows.size
+    private val pickerDiffCallback = object : DiffUtil.ItemCallback<PickerRow>() {
+        override fun areItemsTheSame(oldItem: PickerRow, newItem: PickerRow): Boolean =
+            oldItem.id == newItem.id
 
-        override fun getItemViewType(position: Int): Int = when (currentRows[position]) {
+        override fun areContentsTheSame(oldItem: PickerRow, newItem: PickerRow): Boolean {
+            if (oldItem.paletteHash != newItem.paletteHash) return false
+            return when {
+                oldItem is PickerRow.FeaturedCarousel && newItem is PickerRow.FeaturedCarousel ->
+                    oldItem.choices.size == newItem.choices.size &&
+                        oldItem.choices.indices.all { oldItem.choices[it].providerKey == newItem.choices[it].providerKey }
+                oldItem is PickerRow.AppHeader && newItem is PickerRow.AppHeader ->
+                    oldItem.group.packageName == newItem.group.packageName &&
+                        oldItem.expanded == newItem.expanded &&
+                        oldItem.segPos == newItem.segPos &&
+                        oldItem.group.widgets.size == newItem.group.widgets.size
+                oldItem is PickerRow.WidgetPreviewCard && newItem is PickerRow.WidgetPreviewCard ->
+                    oldItem.choice.providerKey == newItem.choice.providerKey &&
+                        oldItem.choice.label == newItem.choice.label &&
+                        oldItem.choice.sizeLabel == newItem.choice.sizeLabel
+                else -> false
+            }
+        }
+    }
+
+    private val pickerAdapter = object : ListAdapter<PickerRow, RecyclerView.ViewHolder>(pickerDiffCallback) {
+        override fun getItemViewType(position: Int): Int = when (getItem(position)) {
             is PickerRow.FeaturedCarousel -> TYPE_FEATURED
             is PickerRow.AppHeader -> TYPE_APP_HEADER
             is PickerRow.WidgetPreviewCard -> TYPE_WIDGET_PREVIEW
@@ -257,7 +313,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         }
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-            when (val rowItem = currentRows[position]) {
+            when (val rowItem = getItem(position)) {
                 is PickerRow.FeaturedCarousel -> {
                     val wrap = holder.itemView as LinearLayout
                     val header = wrap.getChildAt(0) as TextView
@@ -287,7 +343,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
                                 setColor(palette.surface)
                             }
                         }
-                        WidgetPickerSheet.populateVisualPreview(context, stage, choice.info)
+                        bindCachedPreview(stage, choice, widthPx = dp(142), heightPx = dp(94))
                         val nameRow = LinearLayout(context).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
@@ -410,7 +466,12 @@ class WidgetPickerOverlay @JvmOverloads constructor(
                         descView.visibility = GONE
                     }
 
-                    WidgetPickerSheet.populateVisualPreview(context, stage, choice.info)
+                    bindCachedPreview(
+                        stage = stage,
+                        choice = choice,
+                        widthPx = dp(280),
+                        heightPx = dp((previewHeightDp - 20).coerceAtLeast(64))
+                    )
                     attachDragOutOrTap(card, stage, choice)
                 }
             }
@@ -601,6 +662,10 @@ class WidgetPickerOverlay @JvmOverloads constructor(
     }
 
     fun applyPalette(newPalette: OrbitPalette) {
+        if (newPalette.isNightMode != previewCacheNightMode) {
+            previewCacheNightMode = newPalette.isNightMode
+            previewCache.evictAll()
+        }
         palette = newPalette
         val surfaceBg = GradientDrawable().apply {
             val topR = dp(28).toFloat()
@@ -636,43 +701,50 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         )
         if (open) {
             renderCategoryChips()
-            pickerAdapter.notifyDataSetChanged()
+            rebuildRows(searchBox.text?.toString().orEmpty())
         }
     }
 
     fun open(
         filterPackage: String? = null,
-        onBeginDragOut: ((info: AppWidgetProviderInfo, previewBitmap: Bitmap?, colSpan: Int, rowSpan: Int, rawX: Float, rawY: Float) -> Unit)? = null,
+        onBeginDragOut: ((info: AppWidgetProviderInfo, previewBitmap: Bitmap?, colSpan: Int, rowSpan: Int, rawX: Float, rawY: Float) -> Boolean)? = null,
         onPicked: (AppWidgetProviderInfo) -> Unit
     ) {
         cancelPendingLongPress()
+        loadJob?.cancel()
+        loadJob = null
         activeOnBeginDragOut = onBeginDragOut
         activeOnPicked = onPicked
         applyPalette(OrbitTheme.resolve(context))
-
-        loadInstalledWidgets(filterPackage)
 
         val token = ++visibilityToken
         open = true
         visibility = VISIBLE
         bringToFront()
 
-        SpringPhysics.cancel(scrimView, DynamicAnimation.ALPHA)
-        SpringPhysics.cancel(sheetContainer, DynamicAnimation.TRANSLATION_Y)
-        SpringPhysics.cancel(sheetContainer, DynamicAnimation.ALPHA)
+        cancelSheetSprings()
+        sheetContainer.scaleX = 1f
+        sheetContainer.scaleY = 1f
+        sheetContainer.translationX = 0f
 
         val startShift = (height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels) * 0.24f
         scrimView.alpha = 0f
         sheetContainer.alpha = 0.2f
         sheetContainer.translationY = startShift
 
-        onBlurProgress?.invoke(1f)
+        loadInstalledWidgetsAsync(filterPackage, token)
+
         SpringPhysics.animate(
             scrimView,
             DynamicAnimation.ALPHA,
             1f,
             dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-            stiffness = SpringForce.STIFFNESS_MEDIUM
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v ->
+                if (open && token == visibilityToken) {
+                    onBlurProgress?.invoke(v.coerceIn(0f, 1f))
+                }
+            }
         )
         SpringPhysics.animate(
             sheetContainer,
@@ -698,12 +770,14 @@ class WidgetPickerOverlay @JvmOverloads constructor(
     fun dismiss() {
         if (!open && visibility != VISIBLE) return
         cancelPendingLongPress()
+        loadJob?.cancel()
+        loadJob = null
         hideKeyboard()
         open = false
         activeOnBeginDragOut = null
         activeOnPicked = null
         val token = ++visibilityToken
-        onBlurProgress?.invoke(0f)
+        cancelSheetSprings()
 
         val exitShift = dp(180).toFloat()
         SpringPhysics.animate(
@@ -711,7 +785,12 @@ class WidgetPickerOverlay @JvmOverloads constructor(
             DynamicAnimation.ALPHA,
             0f,
             dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-            stiffness = SpringForce.STIFFNESS_MEDIUM
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v ->
+                if (token == visibilityToken) {
+                    onBlurProgress?.invoke(v.coerceIn(0f, 1f))
+                }
+            }
         )
         SpringPhysics.animate(
             sheetContainer,
@@ -729,9 +808,13 @@ class WidgetPickerOverlay @JvmOverloads constructor(
             onEnd = { canceled ->
                 if (canceled || token != visibilityToken) return@animate
                 visibility = GONE
+                sheetContainer.translationX = 0f
                 sheetContainer.translationY = 0f
+                sheetContainer.scaleX = 1f
+                sheetContainer.scaleY = 1f
                 sheetContainer.alpha = 1f
                 scrimView.alpha = 1f
+                onBlurProgress?.invoke(0f)
                 onClosed?.invoke()
             }
         )
@@ -740,16 +823,19 @@ class WidgetPickerOverlay @JvmOverloads constructor(
     fun dismissImmediate() {
         val wasOpen = open || visibility == VISIBLE
         cancelPendingLongPress()
+        loadJob?.cancel()
+        loadJob = null
         hideKeyboard()
         open = false
         visibilityToken++
         activeOnBeginDragOut = null
         activeOnPicked = null
-        SpringPhysics.cancel(scrimView, DynamicAnimation.ALPHA)
-        SpringPhysics.cancel(sheetContainer, DynamicAnimation.TRANSLATION_Y)
-        SpringPhysics.cancel(sheetContainer, DynamicAnimation.ALPHA)
+        cancelSheetSprings()
         visibility = GONE
+        sheetContainer.translationX = 0f
         sheetContainer.translationY = 0f
+        sheetContainer.scaleX = 1f
+        sheetContainer.scaleY = 1f
         sheetContainer.alpha = 1f
         scrimView.alpha = 1f
         if (wasOpen) {
@@ -758,7 +844,146 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         }
     }
 
-    private fun loadInstalledWidgets(filterPackage: String?) {
+    fun onPredictiveBackStart() {
+        if (!open) return
+        PlatformCapabilities.requestHighRefreshRate(this)
+        cancelPendingLongPress()
+        cancelSheetSprings()
+    }
+
+    fun onPredictiveBackProgress(progress: Float, fromLeftEdge: Boolean) {
+        if (!open) return
+        val p = progress.coerceIn(0f, 1f)
+        val scale = 1f - 0.06f * p
+        val dir = if (fromLeftEdge) 1f else -1f
+        sheetContainer.scaleX = scale
+        sheetContainer.scaleY = scale
+        sheetContainer.translationX = dir * dp(22) * p
+        sheetContainer.translationY = dp(36) * p
+        sheetContainer.alpha = (1f - 0.25f * p).coerceIn(0.5f, 1f)
+        scrimView.alpha = (1f - 0.55f * p).coerceIn(0.25f, 1f)
+        onBlurProgress?.invoke(scrimView.alpha)
+    }
+
+    fun onPredictiveBackCancel() {
+        if (!open) return
+        val token = visibilityToken
+        SpringPhysics.animate(sheetContainer, DynamicAnimation.SCALE_X, 1f, stiffness = 520f)
+        SpringPhysics.animate(sheetContainer, DynamicAnimation.SCALE_Y, 1f, stiffness = 520f)
+        SpringPhysics.animate(sheetContainer, DynamicAnimation.TRANSLATION_X, 0f, stiffness = 520f)
+        SpringPhysics.animate(sheetContainer, DynamicAnimation.TRANSLATION_Y, 0f, stiffness = 520f)
+        SpringPhysics.animate(sheetContainer, DynamicAnimation.ALPHA, 1f, stiffness = 520f)
+        SpringPhysics.animate(
+            scrimView,
+            DynamicAnimation.ALPHA,
+            1f,
+            stiffness = 520f,
+            onUpdate = { v ->
+                if (open && token == visibilityToken) {
+                    onBlurProgress?.invoke(v.coerceIn(0f, 1f))
+                }
+            },
+            onEnd = { _ -> PlatformCapabilities.clearRefreshRateHint(this) }
+        )
+    }
+
+    private fun cancelSheetSprings() {
+        SpringPhysics.cancel(scrimView, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(sheetContainer, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(sheetContainer, DynamicAnimation.TRANSLATION_Y)
+        SpringPhysics.cancel(sheetContainer, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(sheetContainer, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(sheetContainer, DynamicAnimation.ALPHA)
+    }
+
+    private fun bindCachedPreview(
+        stage: FrameLayout,
+        choice: WidgetChoice,
+        widthPx: Int,
+        heightPx: Int
+    ) {
+        val key = "${choice.providerKey}_${widthPx}x${heightPx}"
+        val cached = previewCache.get(key)
+        val bmp = cached ?: WidgetPickerSheet.renderPreviewBitmap(context, choice.info, widthPx, heightPx)?.also {
+            previewCache.put(key, it)
+        }
+        if (bmp != null) {
+            val existingImg = if (stage.childCount == 1) stage.getChildAt(0) as? ImageView else null
+            if (existingImg != null) {
+                existingImg.setImageBitmap(bmp)
+            } else {
+                stage.removeAllViews()
+                val img = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageBitmap(bmp)
+                }
+                stage.addView(img, LayoutParams(MATCH, MATCH, Gravity.CENTER))
+            }
+        } else {
+            WidgetPickerSheet.populateVisualPreview(context, stage, choice.info)
+        }
+    }
+
+    private fun loadInstalledWidgetsAsync(filterPackage: String?, token: Int) {
+        featuredChoices = emptyList()
+        groupedAll = emptyList()
+        matchingGroups = emptyList()
+        activeGroups = emptyList()
+        expandedPackages.clear()
+        selectedCategory = WidgetCategory.ALL
+        showingAll = filterPackage == null
+        titleView.text = if (filterPackage != null) "Choose Pop-up Widget" else "Widget Studio"
+        subtitleView.text = "Loading widgets…"
+        chipScroll.visibility = if (showingAll) VISIBLE else GONE
+        togglePill.visibility = GONE
+        searchBox.setText("")
+        renderCategoryChips()
+        pickerAdapter.submitList(emptyList())
+
+        loadJob = scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                queryInstalledWidgets(filterPackage)
+            }
+            if (!open || token != visibilityToken) return@launch
+
+            featuredChoices = loaded.featured
+            groupedAll = loaded.groupedAll
+            matchingGroups = loaded.matchingGroups
+
+            val hasAppSpecificMatch = filterPackage != null && matchingGroups.isNotEmpty()
+            showingAll = filterPackage == null || !hasAppSpecificMatch
+            selectedCategory = WidgetCategory.ALL
+            activeGroups = if (showingAll) groupedAll else matchingGroups
+            expandedPackages.clear()
+            if (!showingAll && matchingGroups.size == 1) {
+                expandedPackages.add(matchingGroups.first().packageName)
+            }
+
+            titleView.text = if (filterPackage != null) "Choose Pop-up Widget" else "Widget Studio"
+            subtitleView.text = when {
+                filterPackage != null && hasAppSpecificMatch ->
+                    "${matchingGroups.first().widgets.size} widgets for ${matchingGroups.first().appName}"
+                activeOnBeginDragOut != null ->
+                    "${groupedAll.size} apps • Tap to add or hold & drag onto Home"
+                else ->
+                    "${groupedAll.size} apps • Tap any widget to place & resize on Home"
+            }
+
+            chipScroll.visibility = if (showingAll) VISIBLE else GONE
+            if (hasAppSpecificMatch) {
+                togglePill.visibility = VISIBLE
+                togglePill.text = "Browse all ${groupedAll.size} apps"
+            } else {
+                togglePill.visibility = GONE
+            }
+
+            renderCategoryChips()
+            rebuildRows(searchBox.text?.toString().orEmpty())
+            recycler.scrollToPosition(0)
+        }
+    }
+
+    private fun queryInstalledWidgets(filterPackage: String?): LoadedWidgetCatalog {
         val mgr = AppWidgetManager.getInstance(context)
         val userMgr = context.getSystemService(UserManager::class.java)
         val pm = context.packageManager
@@ -779,9 +1004,9 @@ class WidgetPickerOverlay @JvmOverloads constructor(
             }
         }
 
-        val allWidgets = rawProviders.values
+        val allWidgets = rawProviders.entries
             .asSequence()
-            .map { info ->
+            .map { (providerKey, info) ->
                 val appInfo = runCatching { pm.getApplicationInfo(info.provider.packageName, 0) }.getOrNull()
                 val appLabel = appInfo?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
                     ?: info.provider.packageName
@@ -812,6 +1037,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
                     hasPreviewImage = hasPreviewImage
                 )
                 WidgetChoice(
+                    providerKey = providerKey,
                     info = info,
                     label = label,
                     appName = appLabel,
@@ -826,48 +1052,22 @@ class WidgetPickerOverlay @JvmOverloads constructor(
             .sortedWith(compareBy({ it.appName.lowercase() }, { it.label.lowercase() }))
             .toList()
 
-        featuredChoices = allWidgets
+        val featured = allWidgets
             .sortedByDescending { it.featuredScore }
             .distinctBy { it.info.provider.packageName }
             .take(10)
 
-        groupedAll = groupByApp(pm, allWidgets)
-        matchingGroups = if (filterPackage != null) {
-            groupedAll.filter { it.packageName == filterPackage }
+        val grouped = groupByApp(pm, allWidgets)
+        val matching = if (filterPackage != null) {
+            grouped.filter { it.packageName == filterPackage }
         } else {
-            groupedAll
+            grouped
         }
-        val hasAppSpecificMatch = filterPackage != null && matchingGroups.isNotEmpty()
-        showingAll = filterPackage == null || !hasAppSpecificMatch
-        selectedCategory = WidgetCategory.ALL
-        activeGroups = if (showingAll) groupedAll else matchingGroups
-        expandedPackages.clear()
-        if (!showingAll && matchingGroups.size == 1) {
-            expandedPackages.add(matchingGroups.first().packageName)
-        }
-
-        titleView.text = if (filterPackage != null) "Choose Pop-up Widget" else "Widget Studio"
-        subtitleView.text = when {
-            filterPackage != null && hasAppSpecificMatch ->
-                "${matchingGroups.first().widgets.size} widgets for ${matchingGroups.first().appName}"
-            activeOnBeginDragOut != null ->
-                "${groupedAll.size} apps • Tap to add or hold & drag onto Home"
-            else ->
-                "${groupedAll.size} apps • Tap any widget to place & resize on Home"
-        }
-
-        chipScroll.visibility = if (showingAll) VISIBLE else GONE
-        if (hasAppSpecificMatch) {
-            togglePill.visibility = VISIBLE
-            togglePill.text = "Browse all ${groupedAll.size} apps"
-        } else {
-            togglePill.visibility = GONE
-        }
-
-        searchBox.setText("")
-        renderCategoryChips()
-        rebuildRows("")
-        recycler.scrollToPosition(0)
+        return LoadedWidgetCatalog(
+            featured = featured,
+            groupedAll = grouped,
+            matchingGroups = matching
+        )
     }
 
     private fun renderCategoryChips() {
@@ -930,28 +1130,28 @@ class WidgetPickerOverlay @JvmOverloads constructor(
             }
         }
 
+        val palHash = palette.paletteHash
         val out = ArrayList<PickerRow>(visibleGroups.size * 2 + 1)
         if (showingAll &&
             q.isEmpty() &&
             featuredChoices.isNotEmpty() &&
             (selectedCategory == WidgetCategory.ALL || selectedCategory == WidgetCategory.FEATURED)
         ) {
-            out += PickerRow.FeaturedCarousel(featuredChoices)
+            out += PickerRow.FeaturedCarousel(featuredChoices, palHash)
         }
         visibleGroups.forEachIndexed { idx, group ->
             val expanded = q.isNotEmpty() ||
                 (!showingAll && visibleGroups.size == 1) ||
                 group.packageName in expandedPackages
             val segPos = OrbitUi.SegmentPos.forIndex(idx, visibleGroups.size)
-            out += PickerRow.AppHeader(group, expanded, segPos)
+            out += PickerRow.AppHeader(group, expanded, segPos, palHash)
             if (expanded) {
                 group.widgets.forEach { w ->
-                    out += PickerRow.WidgetPreviewCard(w)
+                    out += PickerRow.WidgetPreviewCard(w, palHash)
                 }
             }
         }
-        currentRows = out
-        pickerAdapter.notifyDataSetChanged()
+        pickerAdapter.submitList(out)
     }
 
     private fun attachDragOutOrTap(
@@ -990,19 +1190,21 @@ class WidgetPickerOverlay @JvmOverloads constructor(
                     cancelPendingLongPress()
                     val r = Runnable {
                         if (!open) return@Runnable
-                        dragStarted = true
-                        OrbitUi.haptic(v, HapticFeedbackConstants.LONG_PRESS)
-                        val bmp = captureViewBitmap(stageView)
                         val cb = activeOnBeginDragOut
-                        dismissImmediate()
-                        cb?.invoke(
+                        val bmp = captureViewBitmap(stageView)
+                        val started = cb?.invoke(
                             choice.info,
                             bmp,
                             choice.colSpan,
                             choice.rowSpan,
                             downRawX,
                             downRawY
-                        )
+                        ) == true
+                        if (started) {
+                            dragStarted = true
+                            OrbitUi.haptic(v, HapticFeedbackConstants.LONG_PRESS)
+                            dismissImmediate()
+                        }
                     }
                     activeLongPressRunnable = r
                     mainHandler.postDelayed(r, 260L)
@@ -1065,9 +1267,10 @@ class WidgetPickerOverlay @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         cancelPendingLongPress()
-        SpringPhysics.cancel(scrimView, DynamicAnimation.ALPHA)
-        SpringPhysics.cancel(sheetContainer, DynamicAnimation.TRANSLATION_Y)
-        SpringPhysics.cancel(sheetContainer, DynamicAnimation.ALPHA)
+        loadJob?.cancel()
+        loadJob = null
+        previewCache.evictAll()
+        cancelSheetSprings()
         super.onDetachedFromWindow()
     }
 

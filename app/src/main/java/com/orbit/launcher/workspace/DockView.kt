@@ -84,7 +84,27 @@ object DockResolver {
             } else {
                 null
             }
+            val audioEligible = eligibleByKey.values.filter { entry ->
+                entry.isAudioApp ||
+                    entry.key.packageName in audioAppPackages ||
+                    (routineStats[entry.key.storageKey]?.audio ?: 0) > 0
+            }
+            val predictedAudioEntry = if (activeAudioEntry == null && audioEligible.isNotEmpty() && routineStats.isNotEmpty()) {
+                val ctx = SmartAppPredictor.resolveContext(nowMs = nowMs, audioConnected = true)
+                SmartAppPredictor.predict(
+                    candidates = audioEligible,
+                    launchCounts = launchCounts,
+                    recentLaunches = recentLaunches,
+                    routineStats = routineStats,
+                    context = ctx,
+                    limit = 1,
+                    audioAppPackages = audioAppPackages
+                ).apps.firstOrNull()
+            } else {
+                null
+            }
             val recentAudioEntry = activeAudioEntry
+                ?: predictedAudioEntry
                 ?: recentLaunches.firstNotNullOfOrNull { key ->
                     val candidate = eligibleByKey[key]
                     if (candidate != null && (candidate.isAudioApp || candidate.key.packageName in audioAppPackages)) {
@@ -206,7 +226,7 @@ class DockView @JvmOverloads constructor(
         searchPill.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setPadding(dp(4), 0, dp(4), 0)
             minimumHeight = dp(48)
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
@@ -219,7 +239,7 @@ class DockView @JvmOverloads constructor(
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
-            setPadding(dp(9), dp(9), dp(9), dp(9))
+            setPadding(dp(11), dp(12), dp(11), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenGoogleSearch?.invoke()
@@ -238,7 +258,7 @@ class DockView @JvmOverloads constructor(
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
-            setPadding(dp(9), dp(10), dp(9), dp(10))
+            setPadding(dp(11), dp(12), dp(11), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenVoiceSearch?.invoke()
@@ -248,7 +268,7 @@ class DockView @JvmOverloads constructor(
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
-            setPadding(dp(9), dp(10), dp(9), dp(10))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 val custom = onQuickActionClick
@@ -265,18 +285,18 @@ class DockView @JvmOverloads constructor(
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
-            setPadding(dp(9), dp(10), dp(9), dp(10))
+            setPadding(dp(11), dp(12), dp(11), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenSettings?.invoke()
             }
         }
 
-        searchPill.addView(googleBtn, LayoutParams(dp(40), dp(44)).apply { marginEnd = dp(2) })
+        searchPill.addView(googleBtn, LayoutParams(dp(44), dp(48)))
         searchPill.addView(searchText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        searchPill.addView(micBtn, LayoutParams(dp(40), dp(44)).apply { marginEnd = dp(2) })
-        searchPill.addView(quickActionBtn, LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(2) })
-        searchPill.addView(settingsBtn, LayoutParams(dp(40), dp(44)))
+        searchPill.addView(micBtn, LayoutParams(dp(44), dp(48)))
+        searchPill.addView(quickActionBtn, LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(2) })
+        searchPill.addView(settingsBtn, LayoutParams(dp(44), dp(48)))
 
         addView(searchPill, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)

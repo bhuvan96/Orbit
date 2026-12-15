@@ -174,6 +174,16 @@ class EmptyPagePruningTest {
 
             store.releaseProtectedEmptyPages()
             assertEquals(listOf("p0"), store.layout.value.effectivePages().map { it.id })
+
+            // 6) Owner-scoped protection keeps page alive until ALL owners release
+            store.protectEmptyPage("p_widget_drop", owner = "drag")
+            store.updateLayout { it.addHomePage("p_widget_drop") }
+            store.protectEmptyPage("p_widget_drop", owner = "pending_widget")
+            store.releaseProtectedEmptyPages(setOf("p_widget_drop"), owner = "drag")
+            assertEquals(listOf("p0", "p_widget_drop"), store.layout.value.effectivePages().map { it.id })
+
+            store.releaseProtectedEmptyPages(setOf("p_widget_drop"), owner = "pending_widget")
+            assertEquals(listOf("p0"), store.layout.value.effectivePages().map { it.id })
         } finally {
             storeScope.cancel()
         }

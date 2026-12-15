@@ -18,10 +18,14 @@ import com.orbit.launcher.smartspace.CalendarSource
 import com.orbit.launcher.smartspace.MediaSource
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceEngine
+import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
 import com.orbit.launcher.widgets.OrbitWidgetHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class AppGraph(app: Application) {
     val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -37,7 +41,7 @@ class AppGraph(app: Application) {
     val bluetoothSource = BluetoothBatterySource(app)
     val audioOutputSource = AudioOutputSource(app)
     val appLauncher = AppLauncher(app, store) {
-        audioOutputSource.snapshot.value.activeKind != com.orbit.launcher.smartspace.AudioRouteKind.PHONE
+        audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
     }
     val quickCapture = QuickCaptureStore(store)
     val smartspace = SmartspaceEngine(
@@ -75,11 +79,17 @@ class OrbitApp : Application() {
     private var graphInitialized = false
 
     val graph: AppGraph by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        AppGraph(this).also {
+        AppGraph(this).also { g ->
             graphInitialized = true
-            it.store.loadAsync()
-            it.catalog.start()
-            it.screenshotWatcher.syncRegistration()
+            g.store.loadAsync()
+            g.catalog.start()
+            g.processScope.launch {
+                g.store.awaitLoaded()
+                g.store.prefs
+                    .map { it.screenshotActionsEnabled }
+                    .distinctUntilChanged()
+                    .collect { g.screenshotWatcher.syncRegistration() }
+            }
             SystemCommands.ensureTorchObserver(this)
         }
     }

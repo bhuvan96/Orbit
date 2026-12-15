@@ -50,9 +50,9 @@ import com.orbit.launcher.search.ClipboardVault
 import com.orbit.launcher.search.CommandPaletteOverlay
 import com.orbit.launcher.search.GoogleSearchHelper
 import com.orbit.launcher.search.SystemCommands
-import com.orbit.launcher.smartspace.AudioRouteKind
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceCard
+import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
 import com.orbit.launcher.widgets.LauncherWidgetCoordinator
 import com.orbit.launcher.widgets.PopupWidgetOverlay
 import com.orbit.launcher.widgets.WidgetPickerOverlay
@@ -388,7 +388,7 @@ class LauncherActivity : AppCompatActivity() {
                 if (createTrailing) {
                     val newPageId = "page_${UUID.randomUUID()}"
                     transientDragPageIds += newPageId
-                    graph.store.protectEmptyPage(newPageId)
+                    graph.store.protectEmptyPage(newPageId, "drag")
                     graph.store.updateLayout { it.addHomePage(newPageId) }
                     setupPager(
                         showFeed = graph.store.prefs.value.showFeedPage,
@@ -583,7 +583,7 @@ class LauncherActivity : AppCompatActivity() {
             } else if (transientDragPageIds.isNotEmpty()) {
                 val toRelease = transientDragPageIds.toSet()
                 transientDragPageIds.clear()
-                graph.store.releaseProtectedEmptyPages(toRelease)
+                graph.store.releaseProtectedEmptyPages(toRelease, owner = "drag")
             }
             updateBottomChromeForEditMode()
             updateHomeGestureExclusion()
@@ -844,7 +844,7 @@ class LauncherActivity : AppCompatActivity() {
         graph.screenshotWatcher.checkLatestIfFresh()
         if (feedPageEnabled && pager.currentItem == 0) {
             flushFeedDataIfNeeded()
-            graph.smartspace.audioOutputSource.setUiDiscoveryActive(true)
+            graph.smartspace.audioOutputSource.acquireUiDiscovery("feed")
             feedPane.onFeedVisible()
         }
     }
@@ -859,7 +859,7 @@ class LauncherActivity : AppCompatActivity() {
         }
         exitAllEditModes()
         feedPane.onFeedHidden()
-        graph.smartspace.audioOutputSource.setUiDiscoveryActive(false)
+        graph.smartspace.audioOutputSource.releaseUiDiscovery("feed")
         graph.smartspace.onInactive()
         runCatching { graph.widgetHost.stopListening() }
         blurEngine.clear()
@@ -988,7 +988,7 @@ class LauncherActivity : AppCompatActivity() {
         }
         pageManagerOverlay.onAddPage = {
             val newPageId = "page_${UUID.randomUUID()}"
-            graph.store.protectEmptyPage(newPageId)
+            graph.store.protectEmptyPage(newPageId, "edit_mode")
             updateLayoutWithEditUndo { it.addHomePage(newPageId) }
         }
         pageManagerOverlay.onDeletePage = { pageIdx ->
@@ -1288,10 +1288,10 @@ class LauncherActivity : AppCompatActivity() {
                 val homeStart = if (feedPageEnabled) 1 else 0
                 if (feedPageEnabled && position == 0) {
                     flushFeedDataIfNeeded()
-                    graph.smartspace.audioOutputSource.setUiDiscoveryActive(true)
+                    graph.smartspace.audioOutputSource.acquireUiDiscovery("feed")
                     feedPane.onFeedVisible()
                 } else {
-                    graph.smartspace.audioOutputSource.setUiDiscoveryActive(false)
+                    graph.smartspace.audioOutputSource.releaseUiDiscovery("feed")
                     feedPane.onFeedHidden()
                 }
                 if (position >= homeStart) {
@@ -1357,7 +1357,11 @@ class LauncherActivity : AppCompatActivity() {
         }
         view.onWidgetPlacementChanged = { placing ->
             pager.isUserInputEnabled = !placing && (!::dragController.isInitialized || !dragController.isDragging)
-            applyEditCarouselMode(!placing && hasActiveEditMode())
+            val carouselActive = !placing && hasActiveEditMode()
+            applyEditCarouselMode(carouselActive)
+            if (carouselActive) {
+                setupPager(feedPageEnabled, graph.store.layout.value.effectivePages(), jumpToHome = false)
+            }
             updateBottomChromeForEditMode()
             updateHomeGestureExclusion()
         }
@@ -1500,6 +1504,7 @@ class LauncherActivity : AppCompatActivity() {
                 }
                 if (homePageViews.values.none { it.isInWidgetPlacementMode() }) {
                     applyEditCarouselMode(true)
+                    setupPager(feedPageEnabled, graph.store.layout.value.effectivePages(), jumpToHome = false)
                     syncEditCardMetadata()
                 }
             }
@@ -1615,11 +1620,7 @@ class LauncherActivity : AppCompatActivity() {
         val payload = latestRenderPayload ?: return
         drawerDataDirty = false
         val filteredBadges = filteredBadgesFor(payload)
-        val audioSnap = graph.smartspace.audioOutputSource.snapshot.value
-        val btConnected = audioSnap.devices.any {
-            it.isConnected && it.supportsMediaAudio &&
-                (it.kind == AudioRouteKind.BLUETOOTH_AUDIO || it.kind == AudioRouteKind.WIRED || it.kind == AudioRouteKind.CAST)
-        }
+        val btConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
         val audioPkgs = payload.catalog.apps
             .asSequence()
             .filter { it.isAudioApp }
@@ -1649,26 +1650,27 @@ class LauncherActivity : AppCompatActivity() {
         if (drawerIconsPrewarmed || payload.catalog.apps.isEmpty()) return
         drawerIconsPrewarmed = true
         Looper.myQueue().addIdleHandler {
+            val personal = payload.catalog.apps.filter {
+                it.key.storageKey !in payload.prefs.hiddenApps && it.profile == ProfileKind.PERSONAL
+            }
             val predicted = com.orbit.launcher.core.SmartAppPredictor.predict(
-                candidates = payload.catalog.apps.filter {
-                    it.key.storageKey !in payload.prefs.hiddenApps && it.profile == ProfileKind.PERSONAL
-                },
+                candidates = personal,
                 launchCounts = payload.counts,
                 recentLaunches = payload.recentLaunches,
                 routineStats = payload.routineStats,
                 context = com.orbit.launcher.core.SmartAppPredictor.resolveContext(
                     nowMs = System.currentTimeMillis(),
-                    audioConnected = false
+                    audioConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
                 ),
                 limit = 5
             ).apps
-            val firstViewport = payload.catalog.apps
-                .asSequence()
-                .filter { it.key.storageKey !in payload.prefs.hiddenApps && it.profile == ProfileKind.PERSONAL }
-                .take(16)
-                .toList()
-            val combined = (predicted + firstViewport).distinctBy { it.key.storageKey }
-            graph.iconPipeline.prewarm(combined, dp(54))
+            val firstViewport = personal.take(16)
+            if (predicted.isNotEmpty()) {
+                graph.iconPipeline.prewarm(predicted, dp(44))
+            }
+            if (firstViewport.isNotEmpty()) {
+                graph.iconPipeline.prewarm(firstViewport, dp(54))
+            }
             false
         }
     }
@@ -1886,11 +1888,7 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun renderDock(payload: RenderPayload, badges: Map<String, Int>) {
-        val audioSnap = graph.smartspace.audioOutputSource.snapshot.value
-        val btConnected = audioSnap.devices.any {
-            it.isConnected && it.supportsMediaAudio &&
-                (it.kind == AudioRouteKind.BLUETOOTH_AUDIO || it.kind == AudioRouteKind.WIRED || it.kind == AudioRouteKind.CAST)
-        }
+        val btConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
         val activeMediaPkg = graph.smartspace.mediaSource.media.value?.packageName
         val audioPkgs = payload.catalog.apps
             .asSequence()
@@ -2068,7 +2066,7 @@ class LauncherActivity : AppCompatActivity() {
         val current = graph.store.layout.value
         if (current.effectivePages().size >= OrbitLayout.MAX_HOME_PAGES) return
         val newPageId = "page_${UUID.randomUUID()}"
-        graph.store.protectEmptyPage(newPageId)
+        graph.store.protectEmptyPage(newPageId, "edit_mode")
         updateLayoutWithEditUndo { cur ->
             cur.withPages(cur.effectivePages() + HomePage(id = newPageId))
         }
@@ -2118,7 +2116,9 @@ class LauncherActivity : AppCompatActivity() {
         }
         transientDragPageIds.clear()
         transientTapToMovePageIds.clear()
-        graph.store.releaseProtectedEmptyPages()
+        graph.store.releaseProtectedEmptyPages(owner = "drag")
+        graph.store.releaseProtectedEmptyPages(owner = "tap_to_move")
+        graph.store.releaseProtectedEmptyPages(owner = "edit_mode")
         applyEditCarouselMode(false)
         setupPager(feedPageEnabled, graph.store.layout.value.effectivePages(), jumpToHome = false)
         editModeUndoStack.clear()
@@ -2448,7 +2448,7 @@ class LauncherActivity : AppCompatActivity() {
         if (createNew) {
             val newPageId = "page_${UUID.randomUUID()}"
             transientTapToMovePageIds += newPageId
-            graph.store.protectEmptyPage(newPageId)
+            graph.store.protectEmptyPage(newPageId, "tap_to_move")
             updateLayoutWithEditUndo { it.addHomePage(newPageId) }
             setupPager(
                 showFeed = graph.store.prefs.value.showFeedPage,
@@ -2471,7 +2471,7 @@ class LauncherActivity : AppCompatActivity() {
         if (transientTapToMovePageIds.isNotEmpty()) {
             val toRelease = transientTapToMovePageIds.toSet()
             transientTapToMovePageIds.clear()
-            graph.store.releaseProtectedEmptyPages(toRelease)
+            graph.store.releaseProtectedEmptyPages(toRelease, owner = "tap_to_move")
         }
     }
 
@@ -2540,7 +2540,7 @@ class LauncherActivity : AppCompatActivity() {
         updateHomeGestureExclusion()
     }
 
-    private fun closeAllOverlays(): Boolean {
+    private fun closeOverlaysAboveDrawer(): Boolean {
         var closed = false
         if (::anchoredQuickPopup.isInitialized && anchoredQuickPopup.isOpen) {
             anchoredQuickPopup.dismissImmediate()
@@ -2565,7 +2565,16 @@ class LauncherActivity : AppCompatActivity() {
         if (paletteOverlay.isOpen) { paletteOverlay.close(); closed = true }
         if (popupWidgetOverlay.isOpen) { popupWidgetOverlay.close(); closed = true }
         if (folderOverlay.isOpen) { folderOverlay.close(); closed = true }
-        if (drawerSheet.isOpen) { drawerSheet.close(); closed = true }
+        if (closed) updateHomeGestureExclusion()
+        return closed
+    }
+
+    private fun closeAllOverlays(): Boolean {
+        var closed = closeOverlaysAboveDrawer()
+        if (drawerSheet.isOpen) {
+            drawerSheet.close()
+            closed = true
+        }
         updateHomeGestureExclusion()
         return closed
     }
@@ -2578,9 +2587,11 @@ class LauncherActivity : AppCompatActivity() {
             popupWidgetOverlay = popupWidgetOverlay,
             folderOverlay = folderOverlay,
             drawerSheet = drawerSheet,
+            widgetPickerOverlay = widgetPickerOverlay,
             feedPageEnabledProvider = { feedPageEnabled },
             primaryPageIndexProvider = { graph.store.layout.value.primaryPageIndex() },
             homePagesProvider = { homePageViews.values },
+            closeOverlaysAboveDrawer = { closeOverlaysAboveDrawer() },
             closeAllOverlays = { closeAllOverlays() },
             exitAllEditModes = { exitAllEditModes() }
         )

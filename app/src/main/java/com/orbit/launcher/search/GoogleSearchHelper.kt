@@ -297,7 +297,15 @@ object GoogleSearchHelper {
             ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
         if (translateLaunch != null && tryStart(context, translateLaunch)) return true
 
-        if (openGoogleLens(context)) return true
+        val webTranslate = Intent(Intent.ACTION_VIEW, Uri.parse("https://translate.google.com")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (tryStartVerified(context, webTranslate)) return true
+
+        val lensLaunch = context.packageManager
+            .getLaunchIntentForPackage(GOOGLE_LENS_PACKAGE)
+            ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        if (lensLaunch != null && tryStart(context, lensLaunch)) return true
 
         Toast.makeText(context, "Google Translate not installed", Toast.LENGTH_SHORT).show()
         return false
@@ -305,14 +313,15 @@ object GoogleSearchHelper {
 
     fun canResolve(context: Context, intent: Intent): Boolean {
         val pm = context.packageManager
+        val isExplicitComponent = intent.component != null
         val resolved = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
-                    ?: pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(0L))
+                    ?: if (isExplicitComponent) pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(0L)) else null
             } else {
                 @Suppress("DEPRECATION")
                 pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-                    ?: pm.resolveActivity(intent, 0)
+                    ?: if (isExplicitComponent) pm.resolveActivity(intent, 0) else null
             }
         }.getOrNull() ?: return false
         return resolved.activityInfo?.exported != false

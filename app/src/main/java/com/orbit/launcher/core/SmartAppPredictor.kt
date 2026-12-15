@@ -34,16 +34,14 @@ data class AppRoutineHistogram(
     }
 
     fun decayed(): AppRoutineHistogram = copy(
-        morning = halvePreservePositive(morning),
-        midday = halvePreservePositive(midday),
-        evening = halvePreservePositive(evening),
-        night = halvePreservePositive(night),
-        weekday = halvePreservePositive(weekday),
-        weekend = halvePreservePositive(weekend),
-        audio = halvePreservePositive(audio)
+        morning = morning / 2,
+        midday = midday / 2,
+        evening = evening / 2,
+        night = night / 2,
+        weekday = weekday / 2,
+        weekend = weekend / 2,
+        audio = audio / 2
     )
-
-    private fun halvePreservePositive(v: Int): Int = if (v <= 0) 0 else (v / 2).coerceAtLeast(1)
 }
 
 data class PredictionContext(
@@ -119,10 +117,7 @@ object SmartAppPredictor {
             incremented.weekend >= MAX_BUCKET_COUNT ||
             incremented.audio >= MAX_BUCKET_COUNT
 
-        val working = HashMap<String, AppRoutineHistogram>(stats.size + 1)
-        for ((k, v) in stats) {
-            working[k] = if (needsDecay) v.decayed() else v
-        }
+        val working = HashMap<String, AppRoutineHistogram>(stats)
         working[storageKey] = if (needsDecay) incremented.decayed() else incremented
 
         if (working.size <= MAX_TRACKED_APPS) return working
@@ -159,10 +154,7 @@ object SmartAppPredictor {
             recentRankMap.putIfAbsent(key, idx)
         }
 
-        var strongAudioSignal = false
-        var strongTimeSignal = false
-
-        val scored = ArrayList<Pair<AppEntry, Float>>(candidates.size)
+        val scored = ArrayList<ScoredCandidate>(candidates.size)
         for (app in candidates) {
             val key = app.key.storageKey
             val globalCount = launchCounts[key] ?: 0
@@ -176,6 +168,8 @@ object SmartAppPredictor {
             }
 
             var score = min(globalCount, 50) * 1.4f
+            var candidateAudioSignal = false
+            var candidateTimeSignal = false
 
             if (recentRank != null) {
                 score += (10f - recentRank * 0.8f).coerceAtLeast(1.5f)
@@ -188,7 +182,7 @@ object SmartAppPredictor {
                     val ratio = timeCount.toFloat() / hist.totalTimeLaunches.coerceAtLeast(1)
                     if (timeCount >= 2 && ratio >= 0.35f) {
                         score += 14f * ratio
-                        strongTimeSignal = true
+                        candidateTimeSignal = true
                     }
                 }
                 val dayCount = if (context.isWeekend) hist.weekend else hist.weekday
@@ -204,31 +198,39 @@ object SmartAppPredictor {
                 }
                 if (context.audioConnected && hist.audio > 0) {
                     score += min(hist.audio, 30) * 10.5f + 24f
-                    strongAudioSignal = true
+                    candidateAudioSignal = true
                 }
             }
 
             if (context.audioConnected && isAudioCandidate) {
                 score += 36f
-                strongAudioSignal = true
+                candidateAudioSignal = true
             }
 
             if (score > 0f) {
-                scored += app to score
+                scored += ScoredCandidate(
+                    entry = app,
+                    score = score,
+                    hasAudioSignal = candidateAudioSignal,
+                    hasTimeSignal = candidateTimeSignal
+                )
             }
         }
 
         scored.sortWith(
-            compareByDescending<Pair<AppEntry, Float>> { it.second }
-                .thenBy { it.first.normalizedLabel }
+            compareByDescending<ScoredCandidate> { it.score }
+                .thenBy { it.entry.normalizedLabel }
         )
 
-        val picked = scored.take(limit).map { it.first }
+        val topPicked = scored.take(limit)
+        val picked = topPicked.map { it.entry }
+        val pickedAudioSignal = topPicked.any { it.hasAudioSignal }
+        val pickedTimeSignal = topPicked.any { it.hasTimeSignal }
         val (label, contextual) = when {
             picked.isEmpty() -> "Frequent" to false
-            context.audioConnected && strongAudioSignal -> "Audio" to true
-            strongTimeSignal && context.isWeekend && context.timeBucket == TimeBucket.MIDDAY -> "Weekend" to true
-            strongTimeSignal -> context.timeBucket.label to true
+            context.audioConnected && pickedAudioSignal -> "Audio" to true
+            pickedTimeSignal && context.isWeekend && context.timeBucket == TimeBucket.MIDDAY -> "Weekend" to true
+            pickedTimeSignal -> context.timeBucket.label to true
             else -> "Frequent" to false
         }
         return SmartPredictionResult(
@@ -237,4 +239,11 @@ object SmartAppPredictor {
             isContextual = contextual
         )
     }
+
+    private data class ScoredCandidate(
+        val entry: AppEntry,
+        val score: Float,
+        val hasAudioSignal: Boolean,
+        val hasTimeSignal: Boolean
+    )
 }

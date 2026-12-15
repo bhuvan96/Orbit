@@ -95,12 +95,12 @@ class OrbitStore internal constructor(
     }
 
     private sealed interface WriteCommand {
-        data class PersistEntries(val entries: Map<String, String>) : WriteCommand
-        data class DeferredMutation(val action: () -> Map<String, String>) : WriteCommand
+        data class EncodeAndPersist(val encode: () -> Map<String, String>) : WriteCommand
+        data class DeferredMutation(val action: () -> (() -> Map<String, String>)?) : WriteCommand
     }
 
     private val stateLock = Any()
-    private val protectedEmptyPageIds = HashSet<String>()
+    private val protectedPageOwners = HashMap<String, MutableSet<String>>()
     private val loadStarted = AtomicBoolean(false)
     private val hydrated = CompletableDeferred<Unit>()
     private val writeQueue = Channel<WriteCommand>(Channel.UNLIMITED)
@@ -130,10 +130,11 @@ class OrbitStore internal constructor(
         scope.launch {
             hydrated.await()
             for (cmd in writeQueue) {
-                val entries = when (cmd) {
-                    is WriteCommand.PersistEntries -> cmd.entries
+                val encoder: (() -> Map<String, String>)? = when (cmd) {
+                    is WriteCommand.EncodeAndPersist -> cmd.encode
                     is WriteCommand.DeferredMutation -> synchronized(stateLock) { cmd.action() }
                 }
+                val entries = encoder?.invoke().orEmpty()
                 if (entries.isNotEmpty()) {
                     runCatching { backend.write(entries) }
                 }
@@ -206,32 +207,50 @@ class OrbitStore internal constructor(
             _prefs.value = updated
             OrbitUi.hapticsEnabled = updated.hapticsEnabled
             OrbitUi.blurEnabled = updated.blurEnabled
-            mapOf(KEY_PREFS to json.encodeToString(updated))
+            { mapOf(KEY_PREFS to json.encodeToString(updated)) }
         }
     }
 
     /**
      * Temporarily shields a newly created empty home screen from auto-pruning while the user
-     * is dragging onto it or actively editing; protection automatically expires as soon as an
-     * item or widget is placed on that screen or [releaseProtectedEmptyPages] is called.
+     * is dragging onto it, binding a widget onto it, or actively editing; protection automatically
+     * expires as soon as an item or widget is placed on that screen or [releaseProtectedEmptyPages]
+     * releases its [owner].
      */
-    fun protectEmptyPage(pageId: String) {
+    fun protectEmptyPage(pageId: String, owner: String = "default") {
         synchronized(stateLock) {
-            protectedEmptyPageIds += pageId
+            protectedPageOwners.getOrPut(pageId) { HashSet() }.add(owner)
         }
     }
 
     /**
-     * Releases temporary empty-page protection for [pageIds] (or all protected pages when null)
-     * and immediately prunes any now-unprotected empty screens.
+     * Releases temporary empty-page protection for [pageIds] (or all protected pages when null),
+     * optionally scoped to [owner], and immediately prunes any now-unprotected empty screens.
      */
-    fun releaseProtectedEmptyPages(pageIds: Set<String>? = null) {
+    fun releaseProtectedEmptyPages(pageIds: Set<String>? = null, owner: String? = null) {
         val shouldPrune = synchronized(stateLock) {
-            if (pageIds == null) {
-                protectedEmptyPageIds.clear()
-                true
+            if (owner == null) {
+                if (pageIds == null) {
+                    protectedPageOwners.clear()
+                    true
+                } else {
+                    var removedAny = false
+                    for (id in pageIds) {
+                        if (protectedPageOwners.remove(id) != null) removedAny = true
+                    }
+                    removedAny
+                }
             } else {
-                protectedEmptyPageIds.removeAll(pageIds)
+                var unprotectedAny = false
+                val targetKeys = pageIds ?: protectedPageOwners.keys.toSet()
+                for (id in targetKeys) {
+                    val owners = protectedPageOwners[id] ?: continue
+                    if (owners.remove(owner) && owners.isEmpty()) {
+                        protectedPageOwners.remove(id)
+                        unprotectedAny = true
+                    }
+                }
+                unprotectedAny
             }
         }
         if (shouldPrune) {
@@ -243,19 +262,19 @@ class OrbitStore internal constructor(
         mutateAndPersist {
             val prev = _layout.value
             val raw = transform(prev)
-            if (protectedEmptyPageIds.isNotEmpty()) {
+            if (protectedPageOwners.isNotEmpty()) {
                 val pagesById = raw.effectivePages().associateBy { it.id }
-                protectedEmptyPageIds.removeAll { id ->
+                protectedPageOwners.keys.removeAll { id ->
                     val page = pagesById[id]
                     page == null || !page.isEmpty
                 }
             }
-            val updated = if (pruneEmpty) raw.pruneEmptyPages(protectedEmptyPageIds) else raw
+            val updated = if (pruneEmpty) raw.pruneEmptyPages(protectedPageOwners.keys) else raw
             if (updated == prev) {
-                emptyMap()
+                null
             } else {
                 _layout.value = updated
-                mapOf(KEY_LAYOUT to json.encodeToString(updated))
+                { mapOf(KEY_LAYOUT to json.encodeToString(updated)) }
             }
         }
     }
@@ -267,7 +286,7 @@ class OrbitStore internal constructor(
     ) {
         val id = key.storageKey
         mutateAndPersist {
-            val nextCounts = _launchCounts.value.toMutableMap()
+            val nextCounts = HashMap(_launchCounts.value)
             nextCounts[id] = (nextCounts[id] ?: 0) + 1
             _launchCounts.value = nextCounts
 
@@ -283,11 +302,13 @@ class OrbitStore internal constructor(
             val nextRoutine = SmartAppPredictor.recordLaunch(_routineStats.value, id, ctx)
             _routineStats.value = nextRoutine
 
-            mapOf(
-                KEY_COUNTS to json.encodeToString(nextCounts),
-                KEY_RECENTS to json.encodeToString(nextRecents),
-                KEY_ROUTINE_STATS to json.encodeToString(nextRoutine)
-            )
+            {
+                mapOf(
+                    KEY_COUNTS to json.encodeToString(nextCounts),
+                    KEY_RECENTS to json.encodeToString(nextRecents),
+                    KEY_ROUTINE_STATS to json.encodeToString(nextRoutine)
+                )
+            }
         }
     }
 
@@ -304,7 +325,7 @@ class OrbitStore internal constructor(
         mutateAndPersist {
             val updated = listOf(note) + _notes.value
             _notes.value = updated
-            mapOf(KEY_NOTES to json.encodeToString(updated))
+            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
         }
     }
 
@@ -314,7 +335,7 @@ class OrbitStore internal constructor(
                 if (it.id == id) it.copy(done = !it.done) else it
             }
             _notes.value = updated
-            mapOf(KEY_NOTES to json.encodeToString(updated))
+            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
         }
     }
 
@@ -322,7 +343,7 @@ class OrbitStore internal constructor(
         mutateAndPersist {
             val updated = _notes.value.filterNot { it.id == id }
             _notes.value = updated
-            mapOf(KEY_NOTES to json.encodeToString(updated))
+            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
         }
     }
 
@@ -338,35 +359,41 @@ class OrbitStore internal constructor(
 
     fun restoreFromBackup(payload: OrbitBackupPayload) {
         mutateAndPersist {
-            protectedEmptyPageIds.clear()
+            protectedPageOwners.clear()
             val sanitizedLayout = payload.layout.pruneEmptyPages()
             _prefs.value = payload.prefs
             OrbitUi.hapticsEnabled = payload.prefs.hapticsEnabled
             OrbitUi.blurEnabled = payload.prefs.blurEnabled
             _layout.value = sanitizedLayout
             _notes.value = payload.notes
-            mapOf(
-                KEY_PREFS to json.encodeToString(payload.prefs),
-                KEY_LAYOUT to json.encodeToString(sanitizedLayout),
-                KEY_NOTES to json.encodeToString(payload.notes)
-            )
+            {
+                mapOf(
+                    KEY_PREFS to json.encodeToString(payload.prefs),
+                    KEY_LAYOUT to json.encodeToString(sanitizedLayout),
+                    KEY_NOTES to json.encodeToString(payload.notes)
+                )
+            }
         }
     }
 
-    private fun mutateAndPersist(action: () -> Map<String, String>) {
+    private fun mutateAndPersist(action: () -> (() -> Map<String, String>)?) {
         // Ensure hydration has been triggered so queued mutations never deadlock.
         if (!loadStarted.get()) {
             loadAsync()
         }
-        val immediateEntries: Map<String, String>? = synchronized(stateLock) {
+        var executedImmediately = false
+        val immediateEncoder: (() -> Map<String, String>)? = synchronized(stateLock) {
             if (isHydrated) {
+                executedImmediately = true
                 action()
             } else {
                 null
             }
         }
-        if (immediateEntries != null) {
-            writeQueue.trySend(WriteCommand.PersistEntries(immediateEntries))
+        if (executedImmediately) {
+            if (immediateEncoder != null) {
+                writeQueue.trySend(WriteCommand.EncodeAndPersist(immediateEncoder))
+            }
         } else {
             writeQueue.trySend(WriteCommand.DeferredMutation(action))
         }

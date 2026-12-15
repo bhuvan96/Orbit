@@ -42,14 +42,37 @@ class ScreenshotWatcher(
     @Volatile
     private var pendingInspectJob: Job? = null
 
+    @Volatile
+    private var pendingRetryJob: Job? = null
+
+    private var burstUri: Uri? = null
+    private var burstMultipleUris = false
+
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             if (!prefsProvider().screenshotActionsEnabled) return
             if (!ScreenshotHelper.hasScreenshotPermissions(appContext)) return
+            val targetUri = synchronized(this@ScreenshotWatcher) {
+                if (pendingInspectJob?.isActive == true) {
+                    if (uri == null || burstUri == null || uri != burstUri) {
+                        burstMultipleUris = true
+                    }
+                } else {
+                    burstUri = uri
+                    burstMultipleUris = false
+                }
+                if (burstMultipleUris) null else burstUri
+            }
             pendingInspectJob?.cancel()
             pendingInspectJob = scope.launch {
                 delay(DEBOUNCE_MS)
-                inspectMediaChange(uri, allowPendingRetry = true)
+                val finalUri = synchronized(this@ScreenshotWatcher) {
+                    val resolved = if (burstMultipleUris) null else targetUri
+                    burstUri = null
+                    burstMultipleUris = false
+                    resolved
+                }
+                inspectMediaChange(finalUri, allowPendingRetry = true)
             }
         }
     }
@@ -78,6 +101,10 @@ class ScreenshotWatcher(
             } else if (!shouldWatch && registered) {
                 pendingInspectJob?.cancel()
                 pendingInspectJob = null
+                pendingRetryJob?.cancel()
+                pendingRetryJob = null
+                burstUri = null
+                burstMultipleUris = false
                 runCatching {
                     appContext.contentResolver.unregisterContentObserver(observer)
                 }
@@ -90,6 +117,10 @@ class ScreenshotWatcher(
         synchronized(this) {
             pendingInspectJob?.cancel()
             pendingInspectJob = null
+            pendingRetryJob?.cancel()
+            pendingRetryJob = null
+            burstUri = null
+            burstMultipleUris = false
             if (!registered) return
             runCatching {
                 appContext.contentResolver.unregisterContentObserver(observer)
@@ -138,7 +169,6 @@ class ScreenshotWatcher(
 
         runCatching {
             resolver.query(queryUri, projection, null, null, sortOrder)?.use { cursor ->
-                if (!cursor.moveToFirst()) return@use
                 val idxId = cursor.getColumnIndex(MediaStore.Images.Media._ID)
                 val idxName = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
                 val idxPath = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
@@ -147,29 +177,37 @@ class ScreenshotWatcher(
                 val idxAdded = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
                 val idxModified = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
 
-                val id = if (idxId >= 0) cursor.getLong(idxId) else return@use
-                val name = if (idxName >= 0) cursor.getString(idxName) else null
-                val relPath = if (idxPath >= 0) cursor.getString(idxPath) else null
-                val bucket = if (idxBucket >= 0) cursor.getString(idxBucket) else null
-                val pending = if (idxPending >= 0) cursor.getInt(idxPending) else 0
-                val addedSec = if (idxAdded >= 0) cursor.getLong(idxAdded) else 0L
-                val modifiedSec = if (idxModified >= 0) cursor.getLong(idxModified) else 0L
+                val maxRows = if (sortOrder != null) 5 else 1
+                var checked = 0
+                while (cursor.moveToNext() && checked < maxRows) {
+                    checked++
+                    val id = if (idxId >= 0) cursor.getLong(idxId) else continue
+                    val name = if (idxName >= 0) cursor.getString(idxName) else null
+                    val relPath = if (idxPath >= 0) cursor.getString(idxPath) else null
+                    val bucket = if (idxBucket >= 0) cursor.getString(idxBucket) else null
+                    val pending = if (idxPending >= 0) cursor.getInt(idxPending) else 0
+                    val addedSec = if (idxAdded >= 0) cursor.getLong(idxAdded) else 0L
+                    val modifiedSec = if (idxModified >= 0) cursor.getLong(idxModified) else 0L
 
-                if (!ScreenshotHelper.isScreenshotMetadata(relPath, bucket, name)) return@use
-                if (pending != 0) {
-                    if (allowPendingRetry) pendingNeedsRetry = true
-                    return@use
+                    if (!ScreenshotHelper.isScreenshotMetadata(relPath, bucket, name)) continue
+                    if (pending != 0) {
+                        if (allowPendingRetry) pendingNeedsRetry = true
+                        break
+                    }
+                    if (!ScreenshotHelper.isFreshScreenshot(pending, addedSec, modifiedSec, nowSec)) continue
+
+                    foundId = id
+                    foundUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                    break
                 }
-                if (!ScreenshotHelper.isFreshScreenshot(pending, addedSec, modifiedSec, nowSec)) return@use
-
-                foundId = id
-                foundUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
             }
         }
 
         if (pendingNeedsRetry) {
-            scope.launch {
+            pendingRetryJob?.cancel()
+            pendingRetryJob = scope.launch {
                 delay(500L)
+                if (!registered || !prefsProvider().screenshotActionsEnabled) return@launch
                 inspectMediaChange(changedUri, allowPendingRetry = false)
             }
             return

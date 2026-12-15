@@ -73,16 +73,17 @@ internal class LauncherWidgetCoordinator(
     private val obtainHomePageView: (HomePage, Int) -> HomeCockpitView,
     private val openWidgetPicker: (
         filterPackage: String?,
-        onBeginDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Unit)?,
+        onBeginDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Boolean)?,
         onPicked: (AppWidgetProviderInfo) -> Unit
     ) -> Unit,
-    private val onBeginWidgetDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Unit)? = null,
+    private val onBeginWidgetDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Boolean)? = null,
     private val onWidgetDeletedPermanently: (() -> Unit)? = null
 ) {
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingWidgetProvider: AppWidgetProviderInfo? = null
     private var pendingWidgetTarget: WidgetTarget = WidgetTarget.STACK
     private var pendingWidgetPageIndex: Int = 0
+    private var pendingWidgetPageId: String? = null
     private var pendingStackTargetWidgetId: String? = null
     private var pendingPopupApp: AppEntry? = null
     private var pendingDropPosition: PendingDropPosition? = null
@@ -101,11 +102,6 @@ internal class LauncherWidgetCoordinator(
         stackTargetWidgetId: String? = null,
         popupApp: AppEntry? = null
     ) {
-        pendingStackTargetWidgetId = stackTargetWidgetId
-        pendingDropPosition = null
-        if (target == WidgetTarget.POPUP_APP) {
-            pendingPopupApp = popupApp
-        }
         val dragOutCallback = if (target == WidgetTarget.STACK && stackTargetWidgetId == null) {
             onBeginWidgetDragOut
         } else {
@@ -117,7 +113,8 @@ internal class LauncherWidgetCoordinator(
                 target = target,
                 pageIndex = pageIndex,
                 stackTargetWidgetId = stackTargetWidgetId,
-                dropPosition = null
+                dropPosition = null,
+                popupApp = if (target == WidgetTarget.POPUP_APP) popupApp else null
             )
         }
     }
@@ -162,14 +159,28 @@ internal class LauncherWidgetCoordinator(
         target: WidgetTarget,
         pageIndex: Int,
         stackTargetWidgetId: String?,
-        dropPosition: PendingDropPosition?
+        dropPosition: PendingDropPosition?,
+        popupApp: AppEntry? = null
     ) {
+        cleanupPendingWidget()
+
+        val targetPageId = if (target == WidgetTarget.STACK) {
+            graph.store.layout.value.effectivePages().getOrNull(pageIndex)?.id
+        } else {
+            null
+        }
+        if (targetPageId != null) {
+            graph.store.protectEmptyPage(targetPageId, OWNER_PENDING_WIDGET)
+        }
+
         val widgetId = graph.widgetHost.allocateAppWidgetId()
         pendingWidgetId = widgetId
         pendingWidgetProvider = info
         pendingWidgetTarget = target
         pendingWidgetPageIndex = pageIndex
+        pendingWidgetPageId = targetPageId
         pendingStackTargetWidgetId = stackTargetWidgetId
+        pendingPopupApp = popupApp
         pendingDropPosition = dropPosition
 
         val bound = runCatching {
@@ -225,6 +236,7 @@ internal class LauncherWidgetCoordinator(
     }
 
     private fun commitWidget(widgetId: Int, info: AppWidgetProviderInfo) {
+        val savedPageId = pendingWidgetPageId
         when (pendingWidgetTarget) {
             WidgetTarget.STACK -> {
                 val pIdx = pendingWidgetPageIndex
@@ -233,7 +245,9 @@ internal class LauncherWidgetCoordinator(
                 val prefs = graph.store.prefs.value
                 val curLayout = graph.store.layout.value
                 val pages = curLayout.effectivePages()
-                val resolvedIdx = if (pIdx in pages.indices) pIdx else 0
+                val resolvedIdx = savedPageId?.let { id ->
+                    pages.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+                } ?: if (pIdx in pages.indices) pIdx else 0
                 val page = pages.getOrNull(resolvedIdx)
                 if (page != null) {
                     val cols = prefs.gridColumns.coerceIn(3, 6)
@@ -312,9 +326,13 @@ internal class LauncherWidgetCoordinator(
         }
         pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
         pendingWidgetProvider = null
+        pendingWidgetPageId = null
         pendingStackTargetWidgetId = null
         pendingPopupApp = null
         pendingDropPosition = null
+        if (savedPageId != null) {
+            graph.store.releaseProtectedEmptyPages(setOf(savedPageId), owner = OWNER_PENDING_WIDGET)
+        }
     }
 
     private fun computeNaturalWidgetSpan(
@@ -335,14 +353,19 @@ internal class LauncherWidgetCoordinator(
     }
 
     fun cleanupPendingWidget() {
+        val savedPageId = pendingWidgetPageId
         if (pendingWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
             runCatching { graph.widgetHost.deleteAppWidgetId(pendingWidgetId) }
         }
         pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
         pendingWidgetProvider = null
+        pendingWidgetPageId = null
         pendingStackTargetWidgetId = null
         pendingPopupApp = null
         pendingDropPosition = null
+        if (savedPageId != null) {
+            graph.store.releaseProtectedEmptyPages(setOf(savedPageId), owner = OWNER_PENDING_WIDGET)
+        }
     }
 
     fun removeWidgetItem(pageIndex: Int, widgetItem: HomeWidgetItem) {
@@ -528,5 +551,6 @@ internal class LauncherWidgetCoordinator(
     companion object {
         const val REQUEST_CONFIGURE_WIDGET = 7701
         const val REQUEST_RECONFIGURE_WIDGET = 7702
+        private const val OWNER_PENDING_WIDGET = "pending_widget"
     }
 }
