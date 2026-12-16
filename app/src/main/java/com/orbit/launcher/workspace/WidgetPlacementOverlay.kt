@@ -508,13 +508,18 @@ internal class WidgetPlacementOverlay(
                     val colW = ((unifiedGrid.width.takeIf { it > 0 } ?: (hostView.width - dp(32))) / cols.coerceAtLeast(1)).coerceAtLeast(1)
                     val ins = unifiedGrid.widgetInsets(colW, cellH)
                     val snappedH = (w.rowSpan * cellH - ins.top - ins.bottom).coerceAtLeast(dp(56))
+                    val showBottomLabel = wv.isBottomLabelEnabled()
+                    if (showBottomLabel) {
+                        wv.setWidgetLabelConfig(true, unifiedGrid.widgetLabelBandPx(colW, cellH))
+                    }
                     wv.setSnappedHeightPx(snappedH)
                     wv.layoutParams = HomeCellGrid.CellLayoutParams(
                         row = w.row,
                         col = w.col,
                         rowSpan = w.rowSpan,
                         colSpan = w.colSpan,
-                        isWidget = true
+                        isWidget = true,
+                        reserveBottomLabelBand = showBottomLabel
                     )
                     wv.bringToFront()
                     unifiedGrid.requestLayout()

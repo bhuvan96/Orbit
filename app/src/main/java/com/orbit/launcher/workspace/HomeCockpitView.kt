@@ -80,15 +80,14 @@ class HomeCockpitView @JvmOverloads constructor(
     private val contentCol = LinearLayout(context)
     private val editModeBar = LinearLayout(context)
     private val editModeLabel = TextView(context)
-    private val editPagesBtn = TextView(context)
     private val editUndoBtn = TextView(context)
     private val editRedoBtn = TextView(context)
     private val editDoneBtn = TextView(context)
 
-    private val cardHeaderRow = LinearLayout(context)
     private val cardMainPill = TextView(context)
     private val cardPageBadge = TextView(context)
     private val cardDeleteBtn = ImageView(context)
+    private var activeStatusText: String? = null
 
     private val dropHighlightView = DropLandingView(context)
     val smartspaceView = SmartspaceView(context)
@@ -374,62 +373,8 @@ class HomeCockpitView @JvmOverloads constructor(
         addView(cardFrame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         buildEditModeBar()
-        buildCardHeaderRow()
         addView(placementOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         applyPalette(palette)
-    }
-
-    private fun buildCardHeaderRow() {
-        cardHeaderRow.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            elevation = dp(12).toFloat()
-            visibility = GONE
-        }
-        cardMainPill.apply {
-            textSize = 11.5f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(11), dp(5), dp(11), dp(5))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                if (!isPrimaryPage) {
-                    OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
-                    onSetMainPageClick?.invoke()
-                }
-            }
-        }
-        cardPageBadge.apply {
-            textSize = 11.5f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-        }
-        cardDeleteBtn.apply {
-            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_delete))
-            contentDescription = "Delete screen"
-            setPadding(dp(7), dp(6), dp(7), dp(6))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
-                onDeletePageClick?.invoke()
-            }
-        }
-        cardHeaderRow.addView(cardMainPill, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        cardHeaderRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        cardHeaderRow.addView(cardPageBadge, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        cardHeaderRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        cardHeaderRow.addView(cardDeleteBtn, LinearLayout.LayoutParams(dp(32), dp(30)))
-
-        addView(
-            cardHeaderRow,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
-                marginStart = dp(6)
-                marginEnd = dp(6)
-                topMargin = dp(48)
-            }
-        )
     }
 
     private fun buildEditModeBar() {
@@ -440,66 +385,102 @@ class HomeCockpitView @JvmOverloads constructor(
             elevation = dp(14).toFloat()
             visibility = GONE
         }
+        cardMainPill.apply {
+            textSize = 12f
+            maxLines = 1
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(12), 0, dp(12), 0)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (!isPrimaryPage) {
+                    OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
+                    onSetMainPageClick?.invoke()
+                }
+            }
+        }
         editModeLabel.apply {
             text = DEFAULT_EDIT_HINT
             textSize = 12f
             maxLines = 1
+            gravity = Gravity.CENTER_VERTICAL
             ellipsize = TextUtils.TruncateAt.END
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-        }
-        editPagesBtn.apply {
-            text = "Pages"
-            textSize = 12f
+            setPadding(dp(12), 0, dp(12), 0)
             visibility = GONE
+        }
+        cardPageBadge.apply {
+            textSize = 11.5f
+            maxLines = 1
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener { onManagePagesClick?.invoke() }
+            gravity = Gravity.CENTER
+            setPadding(dp(10), 0, dp(10), 0)
         }
         editUndoBtn.apply {
             text = "Undo"
-            textSize = 12f
+            textSize = 11.5f
+            gravity = Gravity.CENTER
             visibility = GONE
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(10), 0, dp(10), 0)
             setOnClickListener { onUndoClick?.invoke() }
         }
         editRedoBtn.apply {
             text = "Redo"
-            textSize = 12f
+            textSize = 11.5f
+            gravity = Gravity.CENTER
             visibility = GONE
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(10), 0, dp(10), 0)
             setOnClickListener { onRedoClick?.invoke() }
+        }
+        cardDeleteBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_delete))
+            contentDescription = "Delete screen"
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            isClickable = true
+            isFocusable = true
+            visibility = GONE
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
+                onDeletePageClick?.invoke()
+            }
         }
         editDoneBtn.apply {
             text = "Done"
             textSize = 12f
+            gravity = Gravity.CENTER
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setPadding(dp(14), 0, dp(14), 0)
             setOnClickListener {
                 setEditMode(false)
                 onExitEditMode?.invoke()
             }
         }
-        val midSpacer = View(context)
-        editModeBar.addView(editModeLabel, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        editModeBar.addView(midSpacer, LinearLayout.LayoutParams(0, 1, 1f))
-        editModeBar.addView(editPagesBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(4)
+
+        val pillH = dp(32)
+        editModeBar.addView(cardMainPill, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, pillH))
+        editModeBar.addView(editModeLabel, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, pillH))
+        editModeBar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        editModeBar.addView(cardPageBadge, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(28)))
+        editModeBar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        editModeBar.addView(editUndoBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, pillH).apply {
+            marginEnd = dp(6)
         })
-        editModeBar.addView(editUndoBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(4)
+        editModeBar.addView(editRedoBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, pillH).apply {
+            marginEnd = dp(6)
         })
-        editModeBar.addView(editRedoBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(4)
+        editModeBar.addView(cardDeleteBtn, LinearLayout.LayoutParams(pillH, pillH).apply {
+            marginEnd = dp(6)
         })
-        editModeBar.addView(editDoneBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        editModeBar.addView(editDoneBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, pillH))
         addView(
             editModeBar,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
-                marginStart = dp(4)
-                marginEnd = dp(4)
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(36), Gravity.TOP).apply {
+                marginStart = dp(6)
+                marginEnd = dp(6)
                 topMargin = dp(8)
             }
         )
@@ -516,11 +497,22 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     private fun refreshCardHeaderChrome() {
-        editModeBar.visibility = if (editMode && editCardFocused) VISIBLE else GONE
-        cardHeaderRow.visibility = if (editMode) VISIBLE else GONE
+        val showBar = editMode && editCardFocused
+        editModeBar.visibility = if (showBar) VISIBLE else GONE
         cardMainPill.text = if (isPrimaryPage) "★ Main" else "☆ Set Main"
         cardPageBadge.text = "${editPageIndex + 1} / $editTotalPages"
-        cardDeleteBtn.visibility = if (!isPrimaryPage && editTotalPages > 1) VISIBLE else INVISIBLE
+        val hasStatus = !activeStatusText.isNullOrBlank()
+        cardMainPill.visibility = if (hasStatus) GONE else VISIBLE
+        editModeLabel.visibility = if (hasStatus) VISIBLE else GONE
+        if (hasStatus) {
+            editModeLabel.text = activeStatusText
+        }
+        val showUndo = editMode && canUndoState && !hasStatus
+        val showRedo = editMode && canRedoState && !hasStatus
+        editUndoBtn.visibility = if (showUndo) VISIBLE else GONE
+        editRedoBtn.visibility = if (showRedo) VISIBLE else GONE
+        cardPageBadge.visibility = if (!hasStatus && !(showUndo && showRedo)) VISIBLE else GONE
+        cardDeleteBtn.visibility = if (!hasStatus && !isPrimaryPage && editTotalPages > 1) VISIBLE else GONE
         applyCardFrameVisual()
     }
 
@@ -540,7 +532,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private fun topHeaderReservePx(): Int =
         if (!isPrimaryPage && isInWidgetPlacementMode()) dp(56) else 0
 
-    private fun editCardTopMarginPx(): Int = lastTopInset + dp(88)
+    private fun editCardTopMarginPx(): Int = lastTopInset + dp(52)
 
     private fun editCardBottomMarginPx(): Int = if (lastBottomInset > 0) {
         lastBottomInset + dp(106)
@@ -586,10 +578,7 @@ class HomeCockpitView @JvmOverloads constructor(
         cardFrame.layoutParams = cardLp
 
         editModeBar.layoutParams = (editModeBar.layoutParams as LayoutParams).apply {
-            topMargin = lastTopInset + dp(6)
-        }
-        cardHeaderRow.layoutParams = (cardHeaderRow.layoutParams as LayoutParams).apply {
-            topMargin = lastTopInset + dp(48)
+            topMargin = lastTopInset + dp(8)
         }
         placementOverlay.setBarTopMargin(lastTopInset + dp(6))
         if (forceRelayoutGrid) {
@@ -635,7 +624,13 @@ class HomeCockpitView @JvmOverloads constructor(
                 setColor(palette.primaryContainer)
             }
         } else {
-            OrbitUi.rippleCard(pillBg, dp(16).toFloat(), palette)
+            OrbitUi.rippleCard(
+                fillColor = pillBg,
+                radiusPx = dp(16).toFloat(),
+                palette = palette,
+                strokeColor = pillStroke,
+                strokePx = dp(1)
+            )
         }
         cardMainPill.setTextColor(if (isPrimaryPage) palette.onPrimaryContainer else palette.onSurface)
 
@@ -646,7 +641,14 @@ class HomeCockpitView @JvmOverloads constructor(
         }
         cardPageBadge.setTextColor(palette.onSurfaceVariant)
 
-        cardDeleteBtn.background = OrbitUi.rippleCard(palette.errorContainer, dp(15).toFloat(), palette)
+        val deleteBg = (0xCC shl 24) or (palette.errorContainer and 0x00FFFFFF)
+        cardDeleteBtn.background = OrbitUi.rippleCard(
+            fillColor = deleteBg,
+            radiusPx = dp(16).toFloat(),
+            palette = palette,
+            strokeColor = (0x40 shl 24) or (palette.onErrorContainer and 0x00FFFFFF),
+            strokePx = dp(1)
+        )
         cardDeleteBtn.setColorFilter(palette.onErrorContainer)
 
         if (editMode && !isInWidgetPlacementMode()) {
@@ -679,18 +681,16 @@ class HomeCockpitView @JvmOverloads constructor(
 
         editModeBar.background = null
         editModeLabel.background = GradientDrawable().apply {
-            cornerRadius = dp(20).toFloat()
+            cornerRadius = dp(16).toFloat()
             setColor(pillBg)
             setStroke(dp(1), pillStroke)
         }
         editModeLabel.setTextColor(palette.onSurface)
-        editPagesBtn.background = OrbitUi.rippleCard(pillBg, dp(20).toFloat(), palette)
-        editPagesBtn.setTextColor(palette.onSurface)
-        editUndoBtn.background = OrbitUi.rippleCard(pillBg, dp(20).toFloat(), palette)
+        editUndoBtn.background = OrbitUi.rippleCard(pillBg, dp(16).toFloat(), palette, pillStroke, dp(1))
         editUndoBtn.setTextColor(palette.onSurface)
-        editRedoBtn.background = OrbitUi.rippleCard(pillBg, dp(20).toFloat(), palette)
+        editRedoBtn.background = OrbitUi.rippleCard(pillBg, dp(16).toFloat(), palette, pillStroke, dp(1))
         editRedoBtn.setTextColor(palette.onSurface)
-        editDoneBtn.background = OrbitUi.rippleCard(palette.primary, dp(20).toFloat(), palette)
+        editDoneBtn.background = OrbitUi.rippleCard(palette.primary, dp(16).toFloat(), palette)
         editDoneBtn.setTextColor(palette.onPrimary)
 
         applyCardFrameVisual()
@@ -705,26 +705,27 @@ class HomeCockpitView @JvmOverloads constructor(
     fun setUndoRedoState(canUndo: Boolean, canRedo: Boolean) {
         canUndoState = canUndo
         canRedoState = canRedo
-        editUndoBtn.visibility = if (editMode && canUndoState) VISIBLE else GONE
-        editRedoBtn.visibility = if (editMode && canRedoState) VISIBLE else GONE
+        refreshCardHeaderChrome()
     }
 
     fun clearBatchSelection() {
         if (selectedBatchIds.isEmpty()) return
         selectedBatchIds.clear()
         renderedTiles.forEach { it.setBatchSelected(false, palette) }
-        editModeLabel.text = DEFAULT_EDIT_HINT
+        activeStatusText = null
+        refreshCardHeaderChrome()
         onBatchSelectionChanged?.invoke(emptySet())
     }
 
     fun getSelectedBatchIds(): Set<String> = selectedBatchIds.toSet()
 
     fun setDragStatusText(status: String?) {
-        editModeLabel.text = status ?: if (selectedBatchIds.isNotEmpty()) {
+        activeStatusText = status?.takeIf { it.isNotBlank() } ?: if (selectedBatchIds.isNotEmpty()) {
             "${selectedBatchIds.size} selected"
         } else {
-            DEFAULT_EDIT_HINT
+            null
         }
+        refreshCardHeaderChrome()
     }
 
     fun submitSmartspace(cards: List<SmartspaceCard>) {
@@ -749,9 +750,7 @@ class HomeCockpitView @JvmOverloads constructor(
             }
         }
         clearExternalDragPreview()
-        editUndoBtn.visibility = if (enabled && canUndoState) VISIBLE else GONE
-        editRedoBtn.visibility = if (enabled && canRedoState) VISIBLE else GONE
-        editModeLabel.text = DEFAULT_EDIT_HINT
+        activeStatusText = null
         syncSmartspaceVisibility()
         animateContentScale(1f)
         refreshCardHeaderChrome()
@@ -776,16 +775,7 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     private fun applyWidgetEditVisual(wv: WidgetStackView, enabled: Boolean) {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-            wv.foreground = if (enabled) {
-                GradientDrawable().apply {
-                    cornerRadius = dp(24).toFloat()
-                    setStroke(dp(2), (0x77 shl 24) or (palette.primary and 0x00FFFFFF))
-                }
-            } else {
-                null
-            }
-        }
+        wv.setEditBorderVisible(enabled, palette)
     }
 
     fun isInWidgetPlacementMode(): Boolean = placementOverlay.isActive
@@ -986,6 +976,8 @@ class HomeCockpitView @JvmOverloads constructor(
         widgetViews.keys.retainAll(activeWidgetKeys)
         val colWForWidgets = ((unifiedGrid.width.takeIf { it > 0 } ?: (width - dp(32)).coerceAtLeast(dp(220))) / cols.coerceAtLeast(1)).coerceAtLeast(1)
         val widgetIns = unifiedGrid.widgetInsets(colWForWidgets, cellH)
+        val showWidgetLabels = prefs.showHomeLabels
+        val widgetLabelBand = if (showWidgetLabels) unifiedGrid.widgetLabelBandPx(colWForWidgets, cellH) else 0
         for (w in effectiveWidgets) {
             val wv = widgetViews.getOrPut(w.id) {
                 WidgetStackView(context).also { created ->
@@ -996,6 +988,7 @@ class HomeCockpitView @JvmOverloads constructor(
                 }
             }
             val snappedH = (w.rowSpan * cellH - widgetIns.top - widgetIns.bottom).coerceAtLeast(dp(56))
+            wv.setWidgetLabelConfig(showLabel = showWidgetLabels, labelBandPx = widgetLabelBand)
             wv.setSnappedHeightPx(snappedH)
             wv.bindConfig(
                 WidgetStackConfig(
@@ -1030,7 +1023,8 @@ class HomeCockpitView @JvmOverloads constructor(
                     col = w.col,
                     rowSpan = w.rowSpan,
                     colSpan = w.colSpan,
-                    isWidget = true
+                    isWidget = true,
+                    reserveBottomLabelBand = showWidgetLabels
                 )
             )
         }

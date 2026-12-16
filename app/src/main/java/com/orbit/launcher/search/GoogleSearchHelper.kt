@@ -4,9 +4,12 @@ import android.app.SearchManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import android.provider.MediaStore
 import android.speech.RecognizerIntent
 import android.widget.Toast
@@ -17,11 +20,16 @@ import android.widget.Toast
  */
 enum class SearchLaunchStep {
     STANDALONE_LENS_APP,
-    GOOGLE_EXPORTED_LENS_ACTIVITY,
-    GOOGLE_LEGACY_LENS_ACTIVITY,
-    GOOGLE_LENS_URI,
+    GOOGLE_LAUNCHER_SHORTCUT,
+    GOOGLE_LAUNCHER_LENS_ACTIVITY,
     WEB_LENS_FALLBACK,
     CAMERA_FALLBACK,
+
+    GEMINI_STANDALONE_APP,
+    GOOGLE_LAUNCHER_GEMINI_ACTIVITY,
+    GOOGLE_LAUNCHER_GEMINI_SHORTCUT,
+    SYSTEM_ASSIST_FALLBACK,
+    WEB_GEMINI_FALLBACK,
 
     GOOGLE_VOICE_ACTIVITY,
     GOOGLE_VOICE_WEB_SEARCH,
@@ -34,11 +42,18 @@ enum class SearchLaunchStep {
 object SearchIntentChainPlanner {
     val LENS_CHAIN: List<SearchLaunchStep> = listOf(
         SearchLaunchStep.STANDALONE_LENS_APP,
-        SearchLaunchStep.GOOGLE_LENS_URI,
-        SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY,
-        SearchLaunchStep.GOOGLE_LEGACY_LENS_ACTIVITY,
+        SearchLaunchStep.GOOGLE_LAUNCHER_SHORTCUT,
+        SearchLaunchStep.GOOGLE_LAUNCHER_LENS_ACTIVITY,
         SearchLaunchStep.WEB_LENS_FALLBACK,
         SearchLaunchStep.CAMERA_FALLBACK
+    )
+
+    val GEMINI_CHAIN: List<SearchLaunchStep> = listOf(
+        SearchLaunchStep.GEMINI_STANDALONE_APP,
+        SearchLaunchStep.GOOGLE_LAUNCHER_GEMINI_ACTIVITY,
+        SearchLaunchStep.GOOGLE_LAUNCHER_GEMINI_SHORTCUT,
+        SearchLaunchStep.SYSTEM_ASSIST_FALLBACK,
+        SearchLaunchStep.WEB_GEMINI_FALLBACK
     )
 
     val VOICE_CHAIN: List<SearchLaunchStep> = listOf(
@@ -65,16 +80,65 @@ object GoogleSearchHelper {
 
     internal const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
     internal const val GOOGLE_LENS_PACKAGE = "com.google.ar.lens"
+    internal const val GEMINI_APP_PACKAGE = "com.google.android.apps.bard"
     internal const val GOOGLE_TRANSLATE_PACKAGE = "com.google.android.apps.translate"
 
-    private const val LENS_MAIN_ACTIVITY =
-        "com.google.android.apps.search.lens.LensActivity"
-    private const val LENS_EXPORTED_ACTIVITY =
-        "com.google.android.apps.search.lens.LensExportedActivity"
-    private const val LENS_LEGACY_ACTIVITY =
-        "com.google.vr.apps.ornament.app.lens.LensLauncherActivity"
     private const val VOICE_SEARCH_ACTIVITY =
         "com.google.android.googlequicksearchbox.VoiceSearchActivity"
+
+    private val LENS_EXCLUDE_TOKENS = listOf(
+        "translate",
+        "song",
+        "music",
+        "voice",
+        "weather",
+        "finance",
+        "news",
+        "incognito",
+        "assistant",
+        "gemini"
+    )
+
+    /**
+     * Pure JVM-testable matcher for identifying a genuine Google Lens shortcut or public
+     * launcher activity exposed by the Google App without matching unrelated shortcuts.
+     */
+    fun isLensShortcutCandidate(
+        id: String?,
+        shortLabel: CharSequence?,
+        longLabel: CharSequence?
+    ): Boolean {
+        val idNorm = id?.trim()?.lowercase().orEmpty()
+        val shortNorm = shortLabel?.toString()?.trim()?.lowercase().orEmpty()
+        val longNorm = longLabel?.toString()?.trim()?.lowercase().orEmpty()
+        val combined = "$idNorm $shortNorm $longNorm"
+        if (combined.isBlank()) return false
+        if (LENS_EXCLUDE_TOKENS.any { token -> combined.contains(token) }) return false
+        return idNorm.contains("lens") ||
+            shortNorm.contains("lens") ||
+            longNorm.contains("lens") ||
+            shortNorm.contains("visual search") ||
+            longNorm.contains("visual search")
+    }
+
+    /**
+     * Pure JVM-testable matcher for identifying a Gemini launcher activity or shortcut.
+     */
+    fun isGeminiCandidate(
+        id: String?,
+        shortLabel: CharSequence?,
+        longLabel: CharSequence?
+    ): Boolean {
+        val idNorm = id?.trim()?.lowercase().orEmpty()
+        val shortNorm = shortLabel?.toString()?.trim()?.lowercase().orEmpty()
+        val longNorm = longLabel?.toString()?.trim()?.lowercase().orEmpty()
+        val combined = "$idNorm $shortNorm $longNorm"
+        if (combined.isBlank()) return false
+        return idNorm.contains("gemini") ||
+            idNorm.contains("bard") ||
+            shortNorm.contains("gemini") ||
+            longNorm.contains("gemini")
+    }
 
     fun searchQuery(context: Context, query: String): Boolean {
         val trimmed = query.trim()
@@ -213,16 +277,16 @@ object GoogleSearchHelper {
         }
 
     /**
-     * Runs Orbit's verified Google Lens chain (compliant with Android 15+ Safer Intents):
-     * 1. Standalone Google Lens package (`com.google.ar.lens`)
-     * 2. Official `google://lens` URI intent (Google App first, then package-agnostic)
-     * 3. Google App `LensActivity` / `LensExportedActivity` with `ACTION_VIEW` + `google://lens`
-     * 4. Google App legacy `LensLauncherActivity`
-     * 5. Browser fallback (`https://lens.google.com`)
-     * 6. Camera app fallback so the Lens tap always responds meaningfully without crashing.
+     * Runs Orbit's verified Google Lens chain while avoiding Google App's caller-signature-gated
+     * `google://lens` / `LensActivity` trampolines (which flash open and immediately self-close
+     * when launched from third-party launchers on Android 14–16):
+     * 1. Standalone Google Lens app (`com.google.ar.lens`)
+     * 2. Official LauncherApps shortcut published by Google App (when Orbit is default Home)
+     * 3. Public Google App launcher activity matching Lens via `LauncherApps`
+     * 4. Browser-targeted Google Lens web (`https://lens.google.com`) bypassing Google App links
+     * 5. Camera app fallback so tapping Lens always opens a working visual tool.
      */
     fun openGoogleLens(context: Context): Boolean = runCatching {
-        val lensUri = Uri.parse("google://lens")
         for (step in SearchIntentChainPlanner.LENS_CHAIN) {
             val handled = when (step) {
                 SearchLaunchStep.STANDALONE_LENS_APP -> {
@@ -231,50 +295,16 @@ object GoogleSearchHelper {
                     launch != null && tryStartVerified(context, launch)
                 }
 
-                SearchLaunchStep.GOOGLE_LENS_URI -> {
-                    val scoped = Intent(Intent.ACTION_VIEW, lensUri).apply {
-                        setPackage(GOOGLE_APP_PACKAGE)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    if (tryStartVerified(context, scoped)) {
-                        true
-                    } else {
-                        val generic = Intent(Intent.ACTION_VIEW, lensUri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        tryStartVerified(context, generic)
-                    }
+                SearchLaunchStep.GOOGLE_LAUNCHER_SHORTCUT -> {
+                    tryStartGoogleLensShortcut(context)
                 }
 
-                SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY -> {
-                    val primary = Intent(Intent.ACTION_VIEW, lensUri).apply {
-                        component = ComponentName(GOOGLE_APP_PACKAGE, LENS_MAIN_ACTIVITY)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    if (tryStartVerified(context, primary)) {
-                        true
-                    } else {
-                        val exported = Intent(Intent.ACTION_VIEW, lensUri).apply {
-                            component = ComponentName(GOOGLE_APP_PACKAGE, LENS_EXPORTED_ACTIVITY)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        tryStartVerified(context, exported)
-                    }
-                }
-
-                SearchLaunchStep.GOOGLE_LEGACY_LENS_ACTIVITY -> {
-                    val intent = Intent(Intent.ACTION_VIEW, lensUri).apply {
-                        component = ComponentName(GOOGLE_APP_PACKAGE, LENS_LEGACY_ACTIVITY)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    tryStartVerified(context, intent)
+                SearchLaunchStep.GOOGLE_LAUNCHER_LENS_ACTIVITY -> {
+                    tryStartGoogleLensLauncherActivity(context)
                 }
 
                 SearchLaunchStep.WEB_LENS_FALLBACK -> {
-                    val webLens = Intent(Intent.ACTION_VIEW, Uri.parse("https://lens.google.com")).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    tryStartVerified(context, webLens)
+                    tryStartBrowserUrl(context, "https://lens.google.com")
                 }
 
                 SearchLaunchStep.CAMERA_FALLBACK -> {
@@ -293,6 +323,147 @@ object GoogleSearchHelper {
         }
         false
     }.getOrDefault(false)
+
+    /**
+     * Opens the Google Gemini app via a verified fallback chain:
+     * 1. Standalone Google Gemini app (`com.google.android.apps.bard`)
+     * 2. Public Gemini launcher activity exposed by Google App (`LauncherApps`)
+     * 3. Official Gemini shortcut exposed by Google App (`LauncherApps`)
+     * 4. System digital assistant (`Intent.ACTION_ASSIST`)
+     * 5. Browser-targeted `https://gemini.google.com`
+     */
+    fun openGemini(context: Context): Boolean = runCatching {
+        for (step in SearchIntentChainPlanner.GEMINI_CHAIN) {
+            val handled = when (step) {
+                SearchLaunchStep.GEMINI_STANDALONE_APP -> {
+                    val launch = safeLaunchIntentForPackage(context, GEMINI_APP_PACKAGE)
+                        ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    launch != null && tryStartVerified(context, launch)
+                }
+
+                SearchLaunchStep.GOOGLE_LAUNCHER_GEMINI_ACTIVITY -> {
+                    tryStartGoogleLauncherActivity(context, ::isGeminiCandidate)
+                }
+
+                SearchLaunchStep.GOOGLE_LAUNCHER_GEMINI_SHORTCUT -> {
+                    tryStartGoogleShortcut(context, ::isGeminiCandidate)
+                }
+
+                SearchLaunchStep.SYSTEM_ASSIST_FALLBACK -> {
+                    val assist = Intent(Intent.ACTION_ASSIST).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    tryStartVerified(context, assist)
+                }
+
+                SearchLaunchStep.WEB_GEMINI_FALLBACK -> {
+                    tryStartBrowserUrl(context, "https://gemini.google.com")
+                }
+
+                else -> false
+            }
+            if (handled) return@runCatching true
+        }
+        runCatching {
+            Toast.makeText(context, "Gemini app not installed", Toast.LENGTH_SHORT).show()
+        }
+        false
+    }.getOrDefault(false)
+
+    private fun tryStartGoogleLensShortcut(context: Context): Boolean =
+        tryStartGoogleShortcut(context, ::isLensShortcutCandidate)
+
+    private fun tryStartGoogleLensLauncherActivity(context: Context): Boolean =
+        tryStartGoogleLauncherActivity(context, ::isLensShortcutCandidate)
+
+    private fun tryStartGoogleShortcut(
+        context: Context,
+        matcher: (id: String?, shortLabel: CharSequence?, longLabel: CharSequence?) -> Boolean
+    ): Boolean = runCatching {
+        val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return false
+        if (!launcherApps.hasShortcutHostPermission()) return false
+        val query = LauncherApps.ShortcutQuery().apply {
+            setPackage(GOOGLE_APP_PACKAGE)
+            setQueryFlags(
+                LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC
+            )
+        }
+        val shortcuts: List<ShortcutInfo> =
+            launcherApps.getShortcuts(query, Process.myUserHandle()).orEmpty()
+        val match = shortcuts.firstOrNull { sc ->
+            sc.isEnabled && matcher(sc.id, sc.shortLabel, sc.longLabel)
+        } ?: return false
+        launcherApps.startShortcut(match, null, null)
+        true
+    }.getOrDefault(false)
+
+    private fun tryStartGoogleLauncherActivity(
+        context: Context,
+        matcher: (id: String?, shortLabel: CharSequence?, longLabel: CharSequence?) -> Boolean
+    ): Boolean = runCatching {
+        val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return false
+        val activities = launcherApps.getActivityList(GOOGLE_APP_PACKAGE, Process.myUserHandle())
+        val match = activities.firstOrNull { info ->
+            matcher(info.componentName.className, info.label, info.name)
+        } ?: return false
+        launcherApps.startMainActivity(match.componentName, match.user, null, null)
+        true
+    }.getOrDefault(false)
+
+    private fun tryStartBrowserUrl(context: Context, url: String): Boolean {
+        val uri = Uri.parse(url)
+        val browserPkg = resolveDefaultBrowserPackage(context)
+        if (!browserPkg.isNullOrBlank()) {
+            val targeted = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                setPackage(browserPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartVerified(context, targeted)) return true
+        }
+        val generic = Intent(Intent.ACTION_VIEW, uri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return tryStartVerified(context, generic)
+    }
+
+    private fun resolveDefaultBrowserPackage(context: Context): String? = runCatching {
+        val pm = context.packageManager
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        val defaultResolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.resolveActivity(probe, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        val defaultPkg = defaultResolved?.activityInfo?.packageName
+        if (!defaultPkg.isNullOrBlank() &&
+            defaultPkg != "android" &&
+            defaultPkg != GOOGLE_APP_PACKAGE &&
+            defaultPkg != GOOGLE_LENS_PACKAGE
+        ) {
+            return@runCatching defaultPkg
+        }
+        val allBrowsers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
+        }
+        allBrowsers.firstOrNull { info ->
+            val pkg = info.activityInfo?.packageName
+            !pkg.isNullOrBlank() &&
+                pkg != "android" &&
+                pkg != GOOGLE_APP_PACKAGE &&
+                pkg != GOOGLE_LENS_PACKAGE &&
+                info.activityInfo.exported &&
+                info.activityInfo.enabled
+        }?.activityInfo?.packageName
+    }.getOrNull()
 
     fun openSongSearch(context: Context): Boolean = runCatching {
         val googleMusic = Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH").apply {

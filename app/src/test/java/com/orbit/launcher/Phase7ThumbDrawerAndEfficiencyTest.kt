@@ -11,12 +11,14 @@ import com.orbit.launcher.core.PredictionContext
 import com.orbit.launcher.core.SmartAppPredictor
 import com.orbit.launcher.core.TimeBucket
 import com.orbit.launcher.core.WorkspaceItem
+import com.orbit.launcher.search.GoogleSearchHelper
 import com.orbit.launcher.search.SearchIntentChainPlanner
 import com.orbit.launcher.search.SearchLaunchStep
 import com.orbit.launcher.smartspace.AudioOutputDevice
 import com.orbit.launcher.smartspace.AudioOutputSnapshot
 import com.orbit.launcher.smartspace.AudioRouteKind
 import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
+import com.orbit.launcher.widgets.WidgetLabelFormatter
 import com.orbit.launcher.workspace.DockResolver
 import com.orbit.launcher.workspace.DrawerBackAction
 import com.orbit.launcher.workspace.DrawerChromeRules
@@ -86,15 +88,16 @@ class Phase7ThumbDrawerAndEfficiencyTest {
             SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.LENS_CHAIN) { true }
         )
         assertEquals(
-            SearchLaunchStep.GOOGLE_LENS_URI,
+            SearchLaunchStep.GOOGLE_LAUNCHER_SHORTCUT,
             SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.LENS_CHAIN) {
                 it != SearchLaunchStep.STANDALONE_LENS_APP
             }
         )
         assertEquals(
-            SearchLaunchStep.GOOGLE_EXPORTED_LENS_ACTIVITY,
+            SearchLaunchStep.GOOGLE_LAUNCHER_LENS_ACTIVITY,
             SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.LENS_CHAIN) {
-                it != SearchLaunchStep.STANDALONE_LENS_APP && it != SearchLaunchStep.GOOGLE_LENS_URI
+                it != SearchLaunchStep.STANDALONE_LENS_APP &&
+                    it != SearchLaunchStep.GOOGLE_LAUNCHER_SHORTCUT
             }
         )
         assertEquals(
@@ -106,6 +109,49 @@ class Phase7ThumbDrawerAndEfficiencyTest {
         assertNull(
             SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.LENS_CHAIN) { false }
         )
+    }
+
+    @Test
+    fun lensShortcutMatcherAcceptsVisualSearchAndRejectsUnrelatedShortcuts() {
+        assertTrue(GoogleSearchHelper.isLensShortcutCandidate("lens_shortcut", "Lens", "Search with Lens"))
+        assertTrue(GoogleSearchHelper.isLensShortcutCandidate("sc_1", "Visual Search", null))
+        assertFalse(GoogleSearchHelper.isLensShortcutCandidate("voice_search", "Voice search", "Speak to search"))
+        assertFalse(GoogleSearchHelper.isLensShortcutCandidate("song_search", "Song search", "Hum a song"))
+        assertFalse(GoogleSearchHelper.isLensShortcutCandidate("lens_translate", "Translate", "Translate with Lens"))
+        assertFalse(GoogleSearchHelper.isLensShortcutCandidate(null, "  ", null))
+    }
+
+    @Test
+    fun widgetLabelFormatterPrefersAppNameAndFallsBackToProviderLabel() {
+        assertEquals("ChatGPT", WidgetLabelFormatter.resolveDisplayLabel("ChatGPT", "Ask ChatGPT"))
+        assertEquals("Calendar", WidgetLabelFormatter.resolveDisplayLabel("  Calendar  ", "Month View"))
+        assertEquals("At a Glance", WidgetLabelFormatter.resolveDisplayLabel("   ", "At a Glance"))
+        assertEquals("Clock", WidgetLabelFormatter.resolveDisplayLabel(null, "Clock"))
+        assertEquals("", WidgetLabelFormatter.resolveDisplayLabel(null, "   "))
+    }
+
+    @Test
+    fun geminiIntentChainAndMatcherPrioritizeAppAndBrowserFallback() {
+        assertEquals(
+            SearchLaunchStep.GEMINI_STANDALONE_APP,
+            SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.GEMINI_CHAIN) { true }
+        )
+        assertEquals(
+            SearchLaunchStep.GOOGLE_LAUNCHER_GEMINI_ACTIVITY,
+            SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.GEMINI_CHAIN) {
+                it != SearchLaunchStep.GEMINI_STANDALONE_APP
+            }
+        )
+        assertEquals(
+            SearchLaunchStep.WEB_GEMINI_FALLBACK,
+            SearchIntentChainPlanner.selectFirstAvailable(SearchIntentChainPlanner.GEMINI_CHAIN) {
+                it == SearchLaunchStep.WEB_GEMINI_FALLBACK
+            }
+        )
+        assertTrue(GoogleSearchHelper.isGeminiCandidate("com.google.android.apps.bard.Main", "Gemini", null))
+        assertTrue(GoogleSearchHelper.isGeminiCandidate("sc_gemini", "Ask Gemini", null))
+        assertFalse(GoogleSearchHelper.isGeminiCandidate("lens_shortcut", "Lens", "Visual search"))
+        assertFalse(GoogleSearchHelper.isGeminiCandidate(null, "  ", null))
     }
 
     @Test

@@ -18,7 +18,8 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
         val col: Int,
         val rowSpan: Int = 1,
         val colSpan: Int = 1,
-        val isWidget: Boolean = false
+        val isWidget: Boolean = false,
+        val reserveBottomLabelBand: Boolean = false
     ) : LayoutParams(MATCH_PARENT, MATCH_PARENT)
 
     var columns: Int = 4
@@ -44,6 +45,17 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
         return Rect(horiz, top, horiz, bottom)
     }
 
+    /**
+     * Height of the bottom text strip underneath a home widget card, occupying the same vertical
+     * label band used by adjacent app icons so the widget card itself never shrinks.
+     */
+    fun widgetLabelBandPx(colW: Int, cellH: Int): Int {
+        val density = resources.displayMetrics.density
+        val ins = widgetInsets(colW, cellH)
+        val bottomMargin = (2 * density).roundToInt()
+        return (ins.bottom - bottomMargin).coerceAtLeast((18 * density).roundToInt())
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val cols = columns.coerceAtLeast(1)
@@ -51,6 +63,7 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
         val colW = (width / cols).coerceAtLeast(1)
         val cellH = cellHeightPx.coerceAtLeast(1)
         val wInsets = widgetInsets(colW, cellH)
+        val labelBandPx = widgetLabelBandPx(colW, cellH)
 
         for (i in 0 until childCount) {
             val child = getChildAt(i)
@@ -60,8 +73,9 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
             } else {
                 (lp.colSpan * colW).coerceAtLeast(1)
             }
+            val extraBottom = if (lp.isWidget && lp.reserveBottomLabelBand) labelBandPx else 0
             val hPx = if (lp.isWidget) {
-                (lp.rowSpan * cellH - wInsets.top - wInsets.bottom).coerceAtLeast(1)
+                (lp.rowSpan * cellH - wInsets.top - wInsets.bottom + extraBottom).coerceAtLeast(1)
             } else {
                 (lp.rowSpan * cellH).coerceAtLeast(1)
             }
@@ -79,6 +93,7 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
         val colW = (width / cols).coerceAtLeast(1)
         val cellH = cellHeightPx.coerceAtLeast(1)
         val wInsets = widgetInsets(colW, cellH)
+        val labelBandPx = widgetLabelBandPx(colW, cellH)
 
         for (i in 0 until childCount) {
             val child = getChildAt(i)
@@ -90,8 +105,9 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
             } else {
                 (lp.colSpan * colW).coerceAtLeast(1)
             }
+            val extraBottom = if (lp.isWidget && lp.reserveBottomLabelBand) labelBandPx else 0
             val childH = if (lp.isWidget) {
-                (lp.rowSpan * cellH - wInsets.top - wInsets.bottom).coerceAtLeast(1)
+                (lp.rowSpan * cellH - wInsets.top - wInsets.bottom + extraBottom).coerceAtLeast(1)
             } else {
                 (lp.rowSpan * cellH).coerceAtLeast(1)
             }

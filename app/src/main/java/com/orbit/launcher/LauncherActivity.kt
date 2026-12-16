@@ -1149,7 +1149,7 @@ class LauncherActivity : AppCompatActivity() {
                 }
             }
         }
-        dockView.onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
+        dockView.onOpenGemini = { runCatching { GoogleSearchHelper.openGemini(this) } }
 
         drawerSheet.onAppClick = { entry, v ->
             drawerSheet.close()

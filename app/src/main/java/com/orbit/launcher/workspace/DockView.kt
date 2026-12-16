@@ -177,7 +177,7 @@ class DockView @JvmOverloads constructor(
     private val searchText = TextView(context)
     private val micBtn = ImageView(context)
     private val quickActionBtn = ImageView(context)
-    private val settingsBtn = ImageView(context)
+    private val geminiBtn = ImageView(context)
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var activeSearchAction: DockSearchAction = DockSearchAction.LENS
@@ -211,7 +211,7 @@ class DockView @JvmOverloads constructor(
     var onOpenVoiceSearch: (() -> Unit)? = null
     var onOpenGoogleLens: (() -> Unit)? = null
     var onQuickActionClick: ((DockSearchAction) -> Unit)? = null
-    var onOpenSettings: (() -> Unit)? = null
+    var onOpenGemini: (() -> Unit)? = null
 
     init {
         orientation = VERTICAL
@@ -274,7 +274,7 @@ class DockView @JvmOverloads constructor(
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(11), dp(12), dp(11), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 val custom = onQuickActionClick
@@ -285,24 +285,24 @@ class DockView @JvmOverloads constructor(
                 }
             }
         }
-        settingsBtn.apply {
-            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_settings))
-            contentDescription = "Orbit Settings"
+        geminiBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_gemini))
+            contentDescription = "Gemini"
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
             setPadding(dp(11), dp(12), dp(11), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
-                onOpenSettings?.invoke()
+                onOpenGemini?.invoke()
             }
         }
 
         searchPill.addView(googleBtn, LayoutParams(dp(44), dp(48)))
         searchPill.addView(searchText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         searchPill.addView(micBtn, LayoutParams(dp(44), dp(48)))
-        searchPill.addView(quickActionBtn, LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(2) })
-        searchPill.addView(settingsBtn, LayoutParams(dp(44), dp(48)))
+        searchPill.addView(quickActionBtn, LayoutParams(dp(44), dp(48)))
+        searchPill.addView(geminiBtn, LayoutParams(dp(44), dp(48)))
 
         addView(searchPill, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)
@@ -342,14 +342,10 @@ class DockView @JvmOverloads constructor(
         googleBtn.background = OrbitUi.rippleCard(0x00000000, dp(15).toFloat(), palette)
         micBtn.setColorFilter(palette.onSurfaceVariant)
         micBtn.background = OrbitUi.rippleCard(0x00000000, dp(15).toFloat(), palette)
-        quickActionBtn.setColorFilter(palette.onPrimaryContainer)
-        quickActionBtn.background = OrbitUi.rippleCard(
-            fillColor = (0xCC shl 24) or (palette.primaryContainer and 0x00FFFFFF),
-            radiusPx = dp(16).toFloat(),
-            palette = palette
-        )
-        settingsBtn.setColorFilter(palette.onSurfaceVariant)
-        settingsBtn.background = OrbitUi.rippleCard(0x00000000, dp(15).toFloat(), palette)
+        quickActionBtn.setColorFilter(palette.onSurfaceVariant)
+        quickActionBtn.background = OrbitUi.rippleCard(0x00000000, dp(15).toFloat(), palette)
+        geminiBtn.setColorFilter(palette.onSurfaceVariant)
+        geminiBtn.background = OrbitUi.rippleCard(0x00000000, dp(15).toFloat(), palette)
     }
 
     private fun applyDockRowBackground() {
