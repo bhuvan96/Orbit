@@ -301,10 +301,7 @@ class PocketTouchShieldOverlay(
 
     fun updateStatus(session: KeepActiveSession, nowMs: Long = System.currentTimeMillis()) {
         if (!isAttached) return
-        val remSec = (session.remainingMs(nowMs) / 1000L).coerceAtLeast(0L)
-        val mins = remSec / 60L
-        val secs = remSec % 60L
-        val timeText = String.format("%d:%02d", mins, secs)
+        val timeText = KeepActivePolicy.formatRemainingMinutesLabel(session.remainingMs(nowMs))
         statusTitle?.text = "${session.appLabel} Active • $timeText"
         val pulseText = when {
             session.status == KeepActiveStatus.PAUSED_SWITCHED_APP -> "Paused (app switched)"

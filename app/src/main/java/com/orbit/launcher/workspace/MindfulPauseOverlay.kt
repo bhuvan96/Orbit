@@ -2,7 +2,10 @@ package com.orbit.launcher.workspace
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.Intent
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.provider.Settings
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -45,6 +48,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
     private val open5mBtn = TextView(context)
     private val open15mBtn = TextView(context)
     private val openOnceBtn = TextView(context)
+    private val overlayHintBtn = TextView(context)
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var pendingEntry: AppEntry? = null
@@ -139,6 +143,30 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         }
         card.addView(openRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
+        overlayHintBtn.apply {
+            text = "Enable overlay to blur app when time's up →"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = GONE
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticPreset.TAP)
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+        }
+        card.addView(overlayHintBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+
         addView(
             card,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -176,6 +204,8 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             btn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
             btn.setTextColor(palette.onSurfaceVariant)
         }
+        overlayHintBtn.background = OrbitUi.rippleCard(0x00000000, dp(14).toFloat(), palette)
+        overlayHintBtn.setTextColor(palette.primary)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -202,6 +232,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         openOnceBtn.visibility = VISIBLE
         breathTrack.visibility = VISIBLE
         iconView.visibility = VISIBLE
+        overlayHintBtn.visibility = if (Settings.canDrawOverlays(context)) GONE else VISIBLE
         iconPipeline.bind(iconView, entry, dp(58))
 
         visibility = VISIBLE
@@ -261,6 +292,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         open15mBtn.text = "+15 min"
         openOnceBtn.visibility = GONE
         breathTrack.visibility = GONE
+        overlayHintBtn.visibility = GONE
         if (entry != null) {
             iconView.visibility = VISIBLE
             iconPipeline.bind(iconView, entry, dp(58))

@@ -51,8 +51,7 @@ class KeepActiveService : Service() {
     private var pulseInFlight = false
     private var launchGraceUntilMs = 0L
     private var sessionGeneration = 0L
-    private var lastNotifUpdateMs = 0L
-    private var lastNotifRemainingMin = -1L
+    private var lastNotifTimeLabel = ""
 
     private var showShieldRunnable: Runnable? = null
     private var pulseDispatchRunnable: Runnable? = null
@@ -68,10 +67,10 @@ class KeepActiveService : Service() {
                 return
             }
 
-            // Update overlay clock every second if visible; update notification on minute rollover or >=15s elapsed
+            // Update Pocket Shield & ongoing notification strictly on minute label transitions
             shieldOverlay?.updateStatus(s, now)
-            val remMin = ((s.remainingMs(now) + 59_999L) / 60_000L).coerceAtLeast(1L)
-            if (remMin != lastNotifRemainingMin || (now - lastNotifUpdateMs) >= 15_000L) {
+            val timeLabel = KeepActivePolicy.formatRemainingMinutesLabel(s.remainingMs(now))
+            if (timeLabel != lastNotifTimeLabel) {
                 updateForegroundNotification(s, now)
             }
 
@@ -88,9 +87,21 @@ class KeepActiveService : Service() {
                 triggerMicroScrollPulse()
             }
 
-            val nextDelay = if (shieldOverlay?.isShowing == true) 1_000L else 5_000L
-            mainHandler.postDelayed(this, nextDelay)
+            scheduleNextTick(now)
         }
+    }
+
+    private fun scheduleNextTick(nowMs: Long = System.currentTimeMillis()) {
+        mainHandler.removeCallbacks(tickRunnable)
+        val s = currentSession ?: return
+        val nextDelay = KeepActivePolicy.computeNextTickDelayMs(
+            session = s,
+            nowMs = nowMs,
+            launchGraceUntilMs = launchGraceUntilMs,
+            pulseInFlight = pulseInFlight,
+            accessibilityEnabled = OrbitAccessibilityService.isRunning()
+        )
+        mainHandler.postDelayed(tickRunnable, nextDelay)
     }
 
     private val systemReceiver = object : BroadcastReceiver() {
@@ -247,8 +258,7 @@ class KeepActiveService : Service() {
 
         currentSession = session
         KeepActiveRegistry.update(session)
-        lastNotifUpdateMs = now
-        lastNotifRemainingMin = ((session.remainingMs(now) + 59_999L) / 60_000L).coerceAtLeast(1L)
+        lastNotifTimeLabel = KeepActivePolicy.formatRemainingMinutesLabel(session.remainingMs(now))
 
         acquireBoundedWakeLock(durationMs)
         registerSafetyObservers()
@@ -259,8 +269,7 @@ class KeepActiveService : Service() {
             dismissShieldOnly()
         }
 
-        mainHandler.removeCallbacks(tickRunnable)
-        mainHandler.postDelayed(tickRunnable, 1_000L)
+        scheduleNextTick(now)
     }
 
     private fun scheduleShowShield(expectedGen: Long, delayMs: Long) {
@@ -300,6 +309,7 @@ class KeepActiveService : Service() {
         }
         shieldOverlay?.updateStatus(updated, now)
         updateForegroundNotification(updated, now)
+        scheduleNextTick(now)
     }
 
     private fun toggleShield() {
@@ -337,6 +347,7 @@ class KeepActiveService : Service() {
         if (s.pocketShieldEnabled) {
             scheduleShowShield(gen, delayMs = 800L)
         }
+        scheduleNextTick(now)
     }
 
     private fun dismissShieldOnly() {
@@ -408,13 +419,17 @@ class KeepActiveService : Service() {
         pulseWatchdogRunnable = null
         shieldOverlay?.setTouchPassthrough(false)
         pulseInFlight = false
-        if (!recordPulse) return
-        val cur = currentSession ?: return
         val now = System.currentTimeMillis()
-        val updated = cur.copy(lastPulseAtMs = now, pulseCount = cur.pulseCount + 1)
-        currentSession = updated
-        KeepActiveRegistry.update(updated)
-        shieldOverlay?.updateStatus(updated, now)
+        if (recordPulse) {
+            val cur = currentSession
+            if (cur != null) {
+                val updated = cur.copy(lastPulseAtMs = now, pulseCount = cur.pulseCount + 1)
+                currentSession = updated
+                KeepActiveRegistry.update(updated)
+                shieldOverlay?.updateStatus(updated, now)
+            }
+        }
+        scheduleNextTick(now)
     }
 
     private fun handleForegroundPackageChanged(newPkg: String) {
@@ -458,6 +473,7 @@ class KeepActiveService : Service() {
                 }
                 shieldOverlay?.updateStatus(updated, t)
                 updateForegroundNotification(updated, t)
+                scheduleNextTick(t)
             }
         }
     }
@@ -655,21 +671,20 @@ class KeepActiveService : Service() {
     }
 
     private fun updateForegroundNotification(session: KeepActiveSession, nowMs: Long) {
-        lastNotifUpdateMs = nowMs
-        lastNotifRemainingMin = ((session.remainingMs(nowMs) + 59_999L) / 60_000L).coerceAtLeast(1L)
+        lastNotifTimeLabel = KeepActivePolicy.formatRemainingMinutesLabel(session.remainingMs(nowMs))
         val nm = getSystemService(NotificationManager::class.java) ?: return
         runCatching { nm.notify(ONGOING_NOTIF_ID, buildOngoingNotification(session, nowMs)) }
     }
 
     private fun buildOngoingNotification(session: KeepActiveSession, nowMs: Long): Notification {
         ensureChannels()
-        val remMin = ((session.remainingMs(nowMs) + 59_999L) / 60_000L).coerceAtLeast(1L)
+        val timeLabel = KeepActivePolicy.formatRemainingMinutesLabel(session.remainingMs(nowMs))
         val statusText = when (session.status) {
-            KeepActiveStatus.PAUSED_CALL -> "Paused for incoming call • ${remMin}m left"
-            KeepActiveStatus.PAUSED_SWITCHED_APP -> "Paused (switched app) • Tap Resume • ${remMin}m left"
+            KeepActiveStatus.PAUSED_CALL -> "Paused for incoming call • $timeLabel"
+            KeepActiveStatus.PAUSED_SWITCHED_APP -> "Paused (switched app) • Tap Resume • $timeLabel"
             KeepActiveStatus.RUNNING -> {
                 val shieldLabel = if (session.shieldActive) "Pocket Shield ON" else "Screen Awake"
-                "$shieldLabel • ${remMin}m left"
+                "$shieldLabel • $timeLabel"
             }
         }
 

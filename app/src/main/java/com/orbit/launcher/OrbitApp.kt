@@ -5,13 +5,13 @@ import android.appwidget.AppWidgetManager
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppLauncher
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.screenshot.ScreenshotWatcher
 import com.orbit.launcher.search.CommandPaletteEngine
 import com.orbit.launcher.search.ContactSearchProvider
 import com.orbit.launcher.search.QuickCaptureStore
 import com.orbit.launcher.search.ShortcutSearchProvider
-import com.orbit.launcher.search.SystemCommands
 import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.smartspace.AudioOutputSource
 import com.orbit.launcher.smartspace.BluetoothBatterySource
@@ -96,12 +96,12 @@ class OrbitApp : Application() {
                     .distinctUntilChanged()
                     .collect { g.screenshotWatcher.syncRegistration() }
             }
-            SystemCommands.ensureTorchObserver(this)
         }
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        NoteAttachmentStore.trimMemory(level)
         if (graphInitialized) {
             graph.iconPipeline.trimMemory(level)
         }

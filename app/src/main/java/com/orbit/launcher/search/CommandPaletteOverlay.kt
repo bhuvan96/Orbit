@@ -382,6 +382,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
 
     fun open(initialQuery: String = "") {
         PlatformCapabilities.requestHighRefreshRate(this)
+        SystemCommands.ensureTorchObserver(context)
         closing = false
         expandedNotifGroups.clear()
         lastRenderedQuery = ""

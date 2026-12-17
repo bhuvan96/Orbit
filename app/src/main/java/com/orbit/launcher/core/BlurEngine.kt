@@ -52,17 +52,21 @@ class BlurEngine(
         }
 
         val radiusPx = clamped * MAX_BLUR_RADIUS_PX
-        if (kotlin.math.abs(radiusPx - lastRadius) >= 0.5f || lastRadius < 0f) {
-            lastRadius = radiusPx
-            val effect = RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+        if (lastRadius < 0f ||
+            kotlin.math.abs(radiusPx - lastRadius) >= 2.0f ||
+            (radiusPx >= MAX_BLUR_RADIUS_PX - 0.1f && lastRadius < MAX_BLUR_RADIUS_PX)
+        ) {
+            val snappedRadius = if (radiusPx >= MAX_BLUR_RADIUS_PX - 0.1f) MAX_BLUR_RADIUS_PX else radiusPx
+            lastRadius = snappedRadius
+            val effect = RenderEffect.createBlurEffect(snappedRadius, snappedRadius, Shader.TileMode.CLAMP)
             workspaceTargets.forEach { it.setRenderEffect(effect) }
         }
 
         val winBlurPx = (clamped * MAX_WINDOW_BLUR_PX).toInt()
         if (lastWindowBlurPx < 0 ||
-            kotlin.math.abs(winBlurPx - lastWindowBlurPx) >= 2 ||
-            winBlurPx == MAX_WINDOW_BLUR_PX ||
-            winBlurPx == 0
+            kotlin.math.abs(winBlurPx - lastWindowBlurPx) >= 6 ||
+            (winBlurPx == MAX_WINDOW_BLUR_PX && lastWindowBlurPx != MAX_WINDOW_BLUR_PX) ||
+            (winBlurPx == 0 && lastWindowBlurPx != 0)
         ) {
             lastWindowBlurPx = winBlurPx
             val wm = activity.getSystemService(WindowManager::class.java)

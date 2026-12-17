@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.LauncherActivity
@@ -39,6 +40,12 @@ data class MindfulExpiredAlert(
     val expiredAtMs: Long
 )
 
+enum class MindfulExpiryPresentation {
+    BLUR_OVERLAY,
+    AUTO_RETURN_HOME,
+    FALLBACK_NOTIFICATION
+}
+
 object MindfulTimerPolicy {
     /**
      * Window during which a persisted session that just expired is retained on cold-start
@@ -52,27 +59,45 @@ object MindfulTimerPolicy {
     ): Boolean = expiresAtMs <= nowMs && (nowMs - expiresAtMs) <= COLD_START_EXPIRY_GRACE_MS
 
     /**
-     * When Orbit Accessibility is active and knows the foreground package, only alert if the user
-     * is still inside the timed app. If Accessibility is off (foreground unknown), always alert so
-     * the Heads-Up Notification reliably fires.
+     * Determines whether an expired timer should interrupt the user:
+     * - If the user is already back on Orbit Home, never interrupt.
+     * - If Orbit Accessibility knows the foreground package, only interrupt if still inside the timed app.
+     * - If Accessibility is off and Home is not visible, alert reliably.
      */
     fun shouldTriggerAlert(
         sessionPackage: String,
         foregroundPackage: String?,
-        accessibilityEnabled: Boolean
+        accessibilityEnabled: Boolean,
+        homeVisible: Boolean = false
     ): Boolean {
+        if (homeVisible) return false
         if (!accessibilityEnabled || foregroundPackage.isNullOrBlank()) return true
         return foregroundPackage == sessionPackage
+    }
+
+    /**
+     * Prefers blurring the active timed app directly via MindfulTimeUpOverlay (zero notification clutter)
+     * whenever Display Over Other Apps is granted. Falls back cleanly if not granted yet.
+     */
+    fun chooseExpiryPresentation(
+        canDrawOverlays: Boolean,
+        autoReturnHome: Boolean,
+        accessibilityEnabled: Boolean
+    ): MindfulExpiryPresentation = when {
+        canDrawOverlays -> MindfulExpiryPresentation.BLUR_OVERLAY
+        autoReturnHome && accessibilityEnabled -> MindfulExpiryPresentation.AUTO_RETURN_HOME
+        else -> MindfulExpiryPresentation.FALLBACK_NOTIFICATION
     }
 }
 
 /**
  * Manages real scheduled Mindful Pause grace timers ("Open 5m" / "Open 15m"):
- * - Schedules an AlarmManager wakeup + in-process handler timer (zero extra permissions).
+ * - Schedules an AlarmManager wakeup + in-process handler timer (zero background polling).
  * - Persists active session + synchronous autoReturnHome snapshot so cold-start alarm wakeups work reliably.
  * - Exposes active session StateFlow for live Smartspace countdown.
- * - On expiration, posts a High-Priority Heads-Up Notification (Go Home / +5m) and optionally
- *   auto-returns Home with a Mindful "Time's Up" sheet when enabled in Settings.
+ * - On expiration, blurs the active app itself with a frosted Mindful Time-Up check-in overlay
+ *   (Close & Go Home / +5m / +15m / Keep using) instead of posting a notification whenever
+ *   Display Over Other Apps is granted, with graceful fallback otherwise.
  */
 class MindfulTimerManager(
     context: Context,
@@ -81,6 +106,7 @@ class MindfulTimerManager(
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val timeUpOverlay = MindfulTimeUpOverlay(appContext)
 
     private val _activeSession = MutableStateFlow<MindfulTimerSession?>(null)
     val activeSession: StateFlow<MindfulTimerSession?> = _activeSession.asStateFlow()
@@ -89,6 +115,9 @@ class MindfulTimerManager(
     val pendingExpiredAlert: StateFlow<MindfulExpiredAlert?> = _pendingExpiredAlert.asStateFlow()
 
     private var inProcessExpiryRunnable: Runnable? = null
+
+    @Volatile
+    private var homeVisible: Boolean = false
 
     init {
         val existing = loadPersistedSession()
@@ -114,6 +143,19 @@ class MindfulTimerManager(
         }
     }
 
+    fun setHomeVisible(visible: Boolean) {
+        homeVisible = visible
+        if (visible) {
+            dismissTimeUpOverlay()
+        }
+    }
+
+    fun dismissTimeUpOverlay() {
+        if (timeUpOverlay.isShowing) {
+            mainHandler.post { timeUpOverlay.dismiss(immediate = true) }
+        }
+    }
+
     fun syncAutoReturnHomePreference(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_RETURN, enabled).apply()
     }
@@ -132,6 +174,7 @@ class MindfulTimerManager(
         if (durationMinutes <= 0) return
         cancelScheduledAlarm()
         cancelNotification()
+        dismissTimeUpOverlay()
 
         val durationMs = durationMinutes * 60_000L
         val session = MindfulTimerSession(
@@ -154,6 +197,7 @@ class MindfulTimerManager(
         cancelScheduledAlarm()
         cancelInProcessBackup()
         cancelNotification()
+        dismissTimeUpOverlay()
         clearPersistedSession()
         _activeSession.value = null
     }
@@ -190,24 +234,58 @@ class MindfulTimerManager(
 
         val accEnabled = OrbitAccessibilityService.isEnabled(appContext)
         val fgPkg = OrbitAccessibilityService.currentForegroundPackage()
-        if (!MindfulTimerPolicy.shouldTriggerAlert(packageName, fgPkg, accEnabled)) {
+        if (!MindfulTimerPolicy.shouldTriggerAlert(packageName, fgPkg, accEnabled, homeVisible)) {
             return
         }
 
-        postExpiredHeadsUpNotification(packageName, appLabel, durationMinutes)
-
-        if (autoReturnHome && accEnabled) {
-            _pendingExpiredAlert.value = MindfulExpiredAlert(
-                packageName = packageName,
-                appLabel = appLabel,
-                durationMinutes = durationMinutes,
-                expiredAtMs = now
-            )
-            mainHandler.post {
-                val wentHome = OrbitAccessibilityService.goHome()
-                if (!wentHome) {
-                    launchHomeIntent()
+        val canDrawOverlays = Settings.canDrawOverlays(appContext)
+        when (MindfulTimerPolicy.chooseExpiryPresentation(canDrawOverlays, autoReturnHome, accEnabled)) {
+            MindfulExpiryPresentation.BLUR_OVERLAY -> {
+                mainHandler.post {
+                    val shown = timeUpOverlay.show(
+                        packageName = packageName,
+                        appLabel = appLabel,
+                        durationMinutes = durationMinutes,
+                        onGoHome = { navigateHome() },
+                        onExtend = { extraMins -> startSession(packageName, appLabel, extraMins) },
+                        onKeepUsing = { /* User intentionally chose to keep using app */ }
+                    )
+                    if (!shown) {
+                        if (autoReturnHome && accEnabled) {
+                            triggerAutoReturnHome(packageName, appLabel, durationMinutes, now)
+                        } else {
+                            postExpiredHeadsUpNotification(packageName, appLabel, durationMinutes)
+                        }
+                    }
                 }
+            }
+
+            MindfulExpiryPresentation.AUTO_RETURN_HOME -> {
+                triggerAutoReturnHome(packageName, appLabel, durationMinutes, now)
+            }
+
+            MindfulExpiryPresentation.FALLBACK_NOTIFICATION -> {
+                postExpiredHeadsUpNotification(packageName, appLabel, durationMinutes)
+            }
+        }
+    }
+
+    private fun triggerAutoReturnHome(
+        packageName: String,
+        appLabel: String,
+        durationMinutes: Int,
+        expiredAtMs: Long
+    ) {
+        _pendingExpiredAlert.value = MindfulExpiredAlert(
+            packageName = packageName,
+            appLabel = appLabel,
+            durationMinutes = durationMinutes,
+            expiredAtMs = expiredAtMs
+        )
+        mainHandler.post {
+            val wentHome = OrbitAccessibilityService.goHome()
+            if (!wentHome) {
+                launchHomeIntent()
             }
         }
     }

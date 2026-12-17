@@ -818,14 +818,36 @@ class SettingsActivity : AppCompatActivity() {
                 rebuildUi()
             }
         }
+        val overlayOn = Settings.canDrawOverlays(this)
+        ui.addActionRow(
+            iconRes = R.drawable.ic_shield,
+            title = "Blurred Time's Up Check-In",
+            subtitle = if (overlayOn) {
+                "Active — blurs the timed app itself and lets you choose next steps (no notification)"
+            } else {
+                "Enable 'Display over other apps' to blur the app instead of posting a notification"
+            },
+            chipText = if (overlayOn) "Active" else "Enable",
+            chipAccent = !overlayOn,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+        }
         val accOn = OrbitAccessibilityService.isEnabled(this)
         ui.addSwitch(
             iconRes = R.drawable.ic_timer,
             title = "Auto-Return Home on Timer End",
             subtitle = if (accOn) {
-                "Automatically return to Orbit & show Time's Up check-in when 5m/15m ends"
+                "Fallback if Blurred Check-In is off: automatically return to Orbit Home"
             } else {
-                "Requires Orbit Accessibility (falls back to Heads-Up notification)"
+                "Requires Orbit Accessibility (used only if Blurred Check-In is off)"
             },
             checked = prefs.mindfulAutoReturnHome,
             pos = OrbitUi.SegmentPos.MIDDLE

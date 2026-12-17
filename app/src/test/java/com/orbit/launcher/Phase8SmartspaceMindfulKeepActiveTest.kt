@@ -5,6 +5,7 @@ import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.keepactive.KeepActivePolicy
 import com.orbit.launcher.keepactive.KeepActiveSession
 import com.orbit.launcher.keepactive.KeepActiveStatus
+import com.orbit.launcher.mindful.MindfulExpiryPresentation
 import com.orbit.launcher.mindful.MindfulTimerPolicy
 import com.orbit.launcher.mindful.MindfulTimerSession
 import com.orbit.launcher.smartspace.ActiveNotificationItem
@@ -233,11 +234,60 @@ class Phase8SmartspaceMindfulKeepActiveTest {
                 accessibilityEnabled = true
             )
         )
-        // Accessibility off -> always trigger heads-up reminder reliably
+        // Accessibility off -> always trigger reliably when not on Orbit Home
         assertTrue(
             MindfulTimerPolicy.shouldTriggerAlert(
                 sessionPackage = "com.instagram.android",
                 foregroundPackage = null,
+                accessibilityEnabled = false,
+                homeVisible = false
+            )
+        )
+        // User is already back on Orbit Home -> never interrupt even if Accessibility is off
+        assertFalse(
+            MindfulTimerPolicy.shouldTriggerAlert(
+                sessionPackage = "com.instagram.android",
+                foregroundPackage = null,
+                accessibilityEnabled = false,
+                homeVisible = true
+            )
+        )
+    }
+
+    @Test
+    fun mindfulTimerPolicyPrefersBlurOverlayOverNotification() {
+        // When Display Over Other Apps is granted -> always blur the active app directly (zero notification)
+        assertEquals(
+            MindfulExpiryPresentation.BLUR_OVERLAY,
+            MindfulTimerPolicy.chooseExpiryPresentation(
+                canDrawOverlays = true,
+                autoReturnHome = false,
+                accessibilityEnabled = false
+            )
+        )
+        assertEquals(
+            MindfulExpiryPresentation.BLUR_OVERLAY,
+            MindfulTimerPolicy.chooseExpiryPresentation(
+                canDrawOverlays = true,
+                autoReturnHome = true,
+                accessibilityEnabled = true
+            )
+        )
+        // Without overlay permission, Auto-Return Home + Accessibility falls back cleanly to Home sheet
+        assertEquals(
+            MindfulExpiryPresentation.AUTO_RETURN_HOME,
+            MindfulTimerPolicy.chooseExpiryPresentation(
+                canDrawOverlays = false,
+                autoReturnHome = true,
+                accessibilityEnabled = true
+            )
+        )
+        // Only falls back to notification when neither overlay permission nor auto-return Home is active
+        assertEquals(
+            MindfulExpiryPresentation.FALLBACK_NOTIFICATION,
+            MindfulTimerPolicy.chooseExpiryPresentation(
+                canDrawOverlays = false,
+                autoReturnHome = false,
                 accessibilityEnabled = false
             )
         )
@@ -353,5 +403,83 @@ class Phase8SmartspaceMindfulKeepActiveTest {
         assertFalse(MindfulTimerPolicy.shouldRetainExpiredSessionForAlarm(now - 10 * 60_000L, now))
         // Still active in the future -> not in expired-retention bucket
         assertFalse(MindfulTimerPolicy.shouldRetainExpiredSessionForAlarm(now + 60_000L, now))
+    }
+
+    @Test
+    fun keepActiveBoundarySchedulerAlignsToMinuteRolloverAndPulseDueTime() {
+        val now = 1_700_000_000_000L
+        assertEquals("0m left", KeepActivePolicy.formatRemainingMinutesLabel(0L))
+        assertEquals("<1m left", KeepActivePolicy.formatRemainingMinutesLabel(45_000L))
+        assertEquals("1m left", KeepActivePolicy.formatRemainingMinutesLabel(60_000L))
+        assertEquals("3m left", KeepActivePolicy.formatRemainingMinutesLabel(125_000L))
+
+        val session = KeepActiveSession(
+            packageName = "com.cisco.wx2.android",
+            appLabel = "Webex",
+            durationMinutes = 15,
+            pulseIntervalMinutes = 2,
+            microScrollEnabled = true,
+            startedAtMs = now - 30_000L,
+            expiresAtMs = now + 125_000L, // 2m 5s remaining -> flips from 3m to 2m in 5s (+50ms cushion)
+            lastPulseAtMs = now - 30_000L, // next pulse in 90s
+            status = KeepActiveStatus.RUNNING
+        )
+
+        // Minute rollover (5_050ms) comes before pulse (90_000ms)
+        assertEquals(
+            5_050L,
+            KeepActivePolicy.computeNextTickDelayMs(
+                session = session,
+                nowMs = now,
+                accessibilityEnabled = true
+            )
+        )
+
+        // Pulse due in 20s comes before minute rollover (50s) -> wakes at exact 20s pulse boundary
+        val pulseSooner = session.copy(
+            expiresAtMs = now + 170_000L, // 2m 50s -> minute flip in 50_050ms
+            lastPulseAtMs = now - 100_000L // pulse due in 20_000ms
+        )
+        assertEquals(
+            20_000L,
+            KeepActivePolicy.computeNextTickDelayMs(
+                session = pulseSooner,
+                nowMs = now,
+                accessibilityEnabled = true
+            )
+        )
+
+        // While pulse is in flight or session is paused, ignores pulse and waits for minute rollover
+        assertEquals(
+            50_050L,
+            KeepActivePolicy.computeNextTickDelayMs(
+                session = pulseSooner,
+                nowMs = now,
+                pulseInFlight = true,
+                accessibilityEnabled = true
+            )
+        )
+        assertEquals(
+            50_050L,
+            KeepActivePolicy.computeNextTickDelayMs(
+                session = pulseSooner.copy(status = KeepActiveStatus.PAUSED_SWITCHED_APP),
+                nowMs = now,
+                accessibilityEnabled = true
+            )
+        )
+
+        // Under 1 minute remaining with no earlier pulse -> wakes at exact expiration (45s)
+        val finalMinute = session.copy(
+            expiresAtMs = now + 45_000L,
+            lastPulseAtMs = now
+        )
+        assertEquals(
+            45_000L,
+            KeepActivePolicy.computeNextTickDelayMs(
+                session = finalMinute,
+                nowMs = now,
+                accessibilityEnabled = true
+            )
+        )
     }
 }

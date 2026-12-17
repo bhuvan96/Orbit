@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.speech.RecognizerIntent
@@ -14,6 +15,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -40,6 +42,7 @@ import com.orbit.launcher.core.HomeGestureResolver
 import com.orbit.launcher.core.HomeGestureSlot
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
+import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
@@ -77,10 +80,12 @@ import com.orbit.launcher.workspace.PageManagerOverlay
 import com.orbit.launcher.workspace.TapToMoveOverlay
 import com.orbit.launcher.workspace.WorkspaceActionsCoordinator
 import com.orbit.launcher.workspace.WorkspaceDragController
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -178,6 +183,24 @@ class LauncherActivity : AppCompatActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         workspaceActions.onBluetoothPermissionsResult()
+    }
+
+    private var pendingNoteImagePickCallback: ((List<String>) -> Unit)? = null
+    private var pendingNoteImagePickSlots: Int = NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE
+
+    private val pickNoteImagesLauncher = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE)
+    ) { uris: List<Uri> ->
+        val callback = pendingNoteImagePickCallback
+        val slots = pendingNoteImagePickSlots
+        pendingNoteImagePickCallback = null
+        if (callback == null || uris.isEmpty()) return@registerForActivityResult
+        lifecycleScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                NoteAttachmentStore.importUris(this@LauncherActivity, uris, maxCount = slots)
+            }
+            callback(imported)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -879,6 +902,8 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        OrbitNotificationListener.setUiActive(true)
+        graph.mindfulTimer.setHomeVisible(true)
         runCatching { graph.widgetHost.startListening() }
         graph.smartspace.onActive()
         graph.screenshotWatcher.checkLatestIfFresh()
@@ -903,6 +928,8 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.onFeedHidden()
         graph.smartspace.audioOutputSource.releaseUiDiscovery("feed")
         graph.smartspace.onInactive()
+        graph.mindfulTimer.setHomeVisible(false)
+        OrbitNotificationListener.setUiActive(false)
         runCatching { graph.widgetHost.stopListening() }
         blurEngine.clear()
         if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.clearZoom()
@@ -1123,7 +1150,37 @@ class LauncherActivity : AppCompatActivity() {
         drawerSheet.onOpenFeed = { openFeedPage() }
         drawerSheet.onPinShortcut = { shortcutInfo -> workspaceActions.pinShortcutToHome(shortcutInfo) }
 
-        feedPane.onAddQuickNote = { text, isTask -> graph.store.addQuickNote(text, isTask) }
+        feedPane.onAddQuickNote = { text, isTask, attachmentPaths ->
+            graph.store.addQuickNote(text, isTask, attachmentPaths)
+        }
+        feedPane.onPickNoteImages = { remainingSlots, onPicked ->
+            val safeSlots = remainingSlots.coerceIn(1, NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE)
+            pendingNoteImagePickSlots = safeSlots
+            pendingNoteImagePickCallback = onPicked
+            lifecycleScope.launch(Dispatchers.IO) {
+                val activeFiles = graph.store.notes.value.flatMapTo(HashSet()) { it.attachmentPaths }
+                NoteAttachmentStore.pruneStaleOrphans(this@LauncherActivity, activeFiles)
+            }
+            runCatching {
+                pickNoteImagesLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }.onFailure {
+                pendingNoteImagePickCallback = null
+                Toast.makeText(this, "Unable to open photo picker", Toast.LENGTH_SHORT).show()
+            }
+        }
+        feedPane.onAttachLatestScreenshot = { onPicked ->
+            lifecycleScope.launch {
+                val imported = withContext(Dispatchers.IO) {
+                    val uri = NoteAttachmentStore.findLatestScreenshotUri(this@LauncherActivity)
+                        ?: return@withContext null
+                    NoteAttachmentStore.importUris(this@LauncherActivity, listOf(uri), maxCount = 1)
+                        .firstOrNull()
+                }
+                onPicked(imported)
+            }
+        }
         feedPane.onToggleNoteDone = { id -> graph.store.toggleNoteDone(id) }
         feedPane.onDeleteNote = { id -> graph.store.deleteNote(id) }
         feedPane.onPickFeedWidget = { widgetCoordinator.beginPickWidget(WidgetTarget.FEED) }

@@ -494,4 +494,36 @@ class LauncherModelsTest {
             )
         )
     }
+
+    @Test
+    fun quickNoteAttachmentsSerializationAndFormattingWork() {
+        // Legacy JSON without attachmentPaths still deserializes cleanly
+        val legacyJson = """{"id":"n1","text":"Legacy note","isTask":false,"done":false,"createdAtMs":10}"""
+        val legacy = json.decodeFromString<QuickNote>(legacyJson)
+        assertEquals(emptyList<String>(), legacy.attachmentPaths)
+
+        // New QuickNote with screenshot attachments round-trips cleanly
+        val withShots = QuickNote(
+            id = "n2",
+            text = "Receipt",
+            isTask = false,
+            done = false,
+            createdAtMs = 20L,
+            attachmentPaths = listOf("att_1.png", "att_2.png")
+        )
+        val decoded = json.decodeFromString<QuickNote>(json.encodeToString(withShots))
+        assertEquals(listOf("att_1.png", "att_2.png"), decoded.attachmentPaths)
+
+        // Image-only note returns empty text so ShareHelper sends pure image without blank bullets
+        val imageOnly = QuickNote(
+            id = "n3",
+            text = "",
+            isTask = false,
+            done = false,
+            createdAtMs = 30L,
+            attachmentPaths = listOf("att_3.png")
+        )
+        assertEquals("", ShareHelper.formatNotesForShare(listOf(imageOnly)))
+        assertEquals("• Receipt", ShareHelper.formatNotesForShare(listOf(withShots, imageOnly)))
+    }
 }

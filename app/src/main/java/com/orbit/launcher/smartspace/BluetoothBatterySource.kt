@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,7 +50,7 @@ class BluetoothBatterySource(private val context: Context) {
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
-            if (active) refresh()
+            if (active) refresh(debounceMs = BROADCAST_DEBOUNCE_MS)
         }
     }
 
@@ -84,13 +85,14 @@ class BluetoothBatterySource(private val context: Context) {
         runCatching { context.unregisterReceiver(receiver) }
     }
 
-    fun refresh() {
+    fun refresh(debounceMs: Long = 0L) {
         if (!active || !hasPermission()) {
             _devices.value = emptyList()
             return
         }
         refreshJob?.cancel()
         refreshJob = scope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
             if (!active) return@launch
             val adapter = bluetoothAdapter
             if (adapter == null || !adapter.isEnabled) {
@@ -127,6 +129,8 @@ class BluetoothBatterySource(private val context: Context) {
         runCatching { getBatteryMethod?.invoke(device) as? Int ?: -1 }.getOrDefault(-1)
 
     private companion object {
+        const val BROADCAST_DEBOUNCE_MS = 150L
+
         val getBatteryMethod: Method? = runCatching {
             BluetoothDevice::class.java.getMethod("getBatteryLevel")
         }.getOrNull()

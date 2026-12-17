@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Minimal AccessibilityService used exclusively for biometric-safe screen lock,
@@ -34,6 +35,9 @@ class OrbitAccessibilityService : AccessibilityService() {
         if (_foregroundPackage.value != pkg) {
             _foregroundPackage.value = pkg
             foregroundListener?.invoke(pkg)
+            for (observer in foregroundObservers) {
+                observer.invoke(pkg)
+            }
         }
     }
 
@@ -130,6 +134,16 @@ class OrbitAccessibilityService : AccessibilityService() {
 
         @Volatile
         var foregroundListener: ((String) -> Unit)? = null
+
+        private val foregroundObservers = CopyOnWriteArraySet<(String) -> Unit>()
+
+        fun addForegroundObserver(observer: (String) -> Unit) {
+            foregroundObservers.add(observer)
+        }
+
+        fun removeForegroundObserver(observer: (String) -> Unit) {
+            foregroundObservers.remove(observer)
+        }
 
         fun currentForegroundPackage(): String? = _foregroundPackage.value
 

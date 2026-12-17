@@ -70,12 +70,17 @@ private class DataStoreOrbitBackend(private val context: Context) : OrbitStorage
 class OrbitStore internal constructor(
     private val backend: OrbitStorageBackend,
     private val defaultLayoutProvider: () -> OrbitLayout,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val onDeleteAttachments: ((List<String>) -> Unit)? = null
 ) {
 
     constructor(context: Context) : this(
         backend = DataStoreOrbitBackend(context.applicationContext),
-        defaultLayoutProvider = { DefaultLayoutFactory.create(context.applicationContext) }
+        defaultLayoutProvider = { DefaultLayoutFactory.create(context.applicationContext) },
+        onDeleteAttachments = { paths ->
+            val appCtx = context.applicationContext
+            NoteAttachmentStore.deleteFiles(appCtx, paths)
+        }
     )
 
     private val json = Json {
@@ -312,15 +317,27 @@ class OrbitStore internal constructor(
         }
     }
 
-    fun addQuickNote(text: String, isTask: Boolean) {
+    fun addQuickNote(
+        text: String,
+        isTask: Boolean,
+        attachmentPaths: List<String> = emptyList()
+    ) {
         val formatted = com.orbit.launcher.search.QuickNoteFormatter.capitalizeSentences(text)
-        if (formatted.isEmpty()) return
+        val cleanAttachments = attachmentPaths
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE)
+            .toList()
+        if (formatted.isEmpty() && cleanAttachments.isEmpty()) return
         val note = QuickNote(
             id = UUID.randomUUID().toString(),
             text = formatted,
             isTask = isTask,
             done = false,
-            createdAtMs = System.currentTimeMillis()
+            createdAtMs = System.currentTimeMillis(),
+            attachmentPaths = cleanAttachments
         )
         mutateAndPersist {
             val updated = listOf(note) + _notes.value
@@ -341,8 +358,14 @@ class OrbitStore internal constructor(
 
     fun deleteNote(id: String) {
         mutateAndPersist {
+            val removedAttachments = _notes.value
+                .filter { it.id == id }
+                .flatMap { it.attachmentPaths }
             val updated = _notes.value.filterNot { it.id == id }
             _notes.value = updated
+            if (removedAttachments.isNotEmpty()) {
+                scope.launch { onDeleteAttachments?.invoke(removedAttachments) }
+            }
             { mapOf(KEY_NOTES to json.encodeToString(updated)) }
         }
     }

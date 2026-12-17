@@ -106,7 +106,12 @@ class OrbitNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         activeListener = WeakReference(this)
         (application as? com.orbit.launcher.OrbitApp)?.graph?.screenshotWatcher?.start()
-        scheduleRebuild(rankingMap = null, delayMs = 0L)
+        if (uiActive) {
+            snapshotDirtyWhileBackground = false
+            scheduleRebuild(rankingMap = null, delayMs = 0L)
+        } else {
+            snapshotDirtyWhileBackground = true
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -127,18 +132,41 @@ class OrbitNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
-        if (sbn != null) {
+        if (sbn != null &&
+            (sbn.notification.category == Notification.CATEGORY_CALL || sbn.packageName == PIXEL_ASI_PACKAGE)
+        ) {
             workerScope.launch { checkOtpAndAmbient(sbn) }
+        }
+        if (!uiActive) {
+            snapshotDirtyWhileBackground = true
+            return
         }
         scheduleRebuild(rankingMap = rankingMap, delayMs = 50L)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
+        if (!uiActive) {
+            snapshotDirtyWhileBackground = true
+            return
+        }
         scheduleRebuild(rankingMap = rankingMap, delayMs = 50L)
     }
 
     override fun onNotificationRankingUpdate(rankingMap: RankingMap?) {
+        if (!uiActive) {
+            snapshotDirtyWhileBackground = true
+            return
+        }
         scheduleRebuild(rankingMap = rankingMap, delayMs = 150L)
+    }
+
+    internal fun requestForegroundSync() {
+        scheduleRebuild(rankingMap = null, delayMs = 0L)
+    }
+
+    internal fun cancelPendingRebuild() {
+        pendingRebuildJob?.cancel()
+        pendingRebuildJob = null
     }
 
     private fun scheduleRebuild(rankingMap: RankingMap?, delayMs: Long) {
@@ -347,6 +375,26 @@ class OrbitNotificationListener : NotificationListenerService() {
 
         @Volatile
         private var activeListener: WeakReference<OrbitNotificationListener>? = null
+
+        @Volatile
+        private var uiActive: Boolean = false
+
+        @Volatile
+        private var snapshotDirtyWhileBackground: Boolean = false
+
+        fun setUiActive(active: Boolean) {
+            val prev = uiActive
+            uiActive = active
+            val listener = activeListener?.get()
+            if (active) {
+                if (!prev || snapshotDirtyWhileBackground) {
+                    snapshotDirtyWhileBackground = false
+                    listener?.requestForegroundSync()
+                }
+            } else {
+                listener?.cancelPendingRebuild()
+            }
+        }
 
         internal fun removeAllFromSnapshot(current: NotificationSnapshot, keys: Set<String>): NotificationSnapshot {
             if (keys.isEmpty()) return current

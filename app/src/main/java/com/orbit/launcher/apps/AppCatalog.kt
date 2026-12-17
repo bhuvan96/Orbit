@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,7 +101,7 @@ class AppCatalog(private val context: Context) {
                 pendingInvalidatedPackages.addAll(packages)
             }
         }
-        refresh()
+        refresh(debounceMs = PACKAGE_CHANGE_DEBOUNCE_MS)
     }
 
     fun start() {
@@ -113,10 +114,13 @@ class AppCatalog(private val context: Context) {
         refresh()
     }
 
-    fun refresh() {
+    fun refresh(debounceMs: Long = 0L) {
         synchronized(refreshLock) {
             refreshJob?.cancel()
             refreshJob = scope.launch {
+                if (debounceMs > 0L) {
+                    delay(debounceMs)
+                }
                 val la = launcherApps ?: return@launch
                 val um = userManager ?: return@launch
                 val myUser = Process.myUserHandle()
@@ -265,6 +269,7 @@ class AppCatalog(private val context: Context) {
     }
 
     private companion object {
+        const val PACKAGE_CHANGE_DEBOUNCE_MS = 300L
         val IGNORED_PKG_TOKENS = setOf("com", "org", "net", "android", "app", "apps")
         val KNOWN_AUDIO_PACKAGES = setOf(
             "com.google.android.apps.youtube.music",

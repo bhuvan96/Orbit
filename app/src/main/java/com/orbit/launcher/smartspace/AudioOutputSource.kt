@@ -393,7 +393,7 @@ class AudioOutputSource(private val context: Context) {
 
     private val routeCallback = object : MediaRouter2.RouteCallback() {
         override fun onRoutesUpdated(routes: MutableList<MediaRoute2Info>) {
-            if (active && fullDiscoveryActive) refresh()
+            if (active && fullDiscoveryActive) refresh(debounceMs = BROADCAST_DEBOUNCE_MS)
         }
     }
 
@@ -428,17 +428,17 @@ class AudioOutputSource(private val context: Context) {
 
     private val audioCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-            if (active) refresh()
+            if (active) refresh(debounceMs = BROADCAST_DEBOUNCE_MS)
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            if (active) refresh()
+            if (active) refresh(debounceMs = BROADCAST_DEBOUNCE_MS)
         }
     }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
-            if (active) refresh()
+            if (active) refresh(debounceMs = BROADCAST_DEBOUNCE_MS)
         }
     }
 
@@ -559,10 +559,11 @@ class AudioOutputSource(private val context: Context) {
         unregisterRouterCallbacksAsync()
     }
 
-    fun refresh() {
+    fun refresh(debounceMs: Long = 0L) {
         if (!active) return
         refreshJob?.cancel()
         refreshJob = scope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
             if (!active) return@launch
             if (fullDiscoveryActive && !routerCallbacksRegistered) {
                 runCatching {
@@ -888,6 +889,7 @@ class AudioOutputSource(private val context: Context) {
 
     private companion object {
         const val TAG = "OrbitAudio"
+        const val BROADCAST_DEBOUNCE_MS = 150L
         val isConnectedMethod: Method? = runCatching {
             BluetoothDevice::class.java.getMethod("isConnected")
         }.getOrNull()

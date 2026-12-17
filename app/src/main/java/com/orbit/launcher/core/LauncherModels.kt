@@ -137,7 +137,8 @@ data class QuickNote(
     val text: String,
     val isTask: Boolean,
     val done: Boolean = false,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val attachmentPaths: List<String> = emptyList()
 )
 
 @Serializable

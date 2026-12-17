@@ -3,4 +3,7 @@
     <cache-path
         name="clipboard_screenshots"
         path="clipboard_screenshots/" />
+    <files-path
+        name="note_attachments"
+        path="note_attachments/" />
 </paths>
