@@ -31,7 +31,8 @@ class OrbitAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString()?.trim().orEmpty()
-        if (pkg.isEmpty() || pkg in IGNORED_OVERLAY_PACKAGES) return
+        val cls = event.className?.toString()?.trim().orEmpty()
+        if (shouldIgnoreWindowStateEvent(pkg, cls, packageName)) return
         if (_foregroundPackage.value != pkg) {
             _foregroundPackage.value = pkg
             foregroundListener?.invoke(pkg)
@@ -120,11 +121,39 @@ class OrbitAccessibilityService : AccessibilityService() {
 
     companion object {
         private val IGNORED_OVERLAY_PACKAGES = setOf(
+            "android",
             "com.android.systemui",
+            "com.google.android.as",
+            "com.google.android.as.oss",
             "com.google.android.inputmethod.latin",
             "com.samsung.android.honeyboard",
             "com.android.inputmethod.latin"
         )
+
+        /**
+         * Filters out transient system overlays (rotation, Screen Attention, IME, SystemUI)
+         * and Orbit's own non-Activity overlay views (such as PocketTouchShieldOverlay) so
+         * tilting or re-laying out the shield never looks like switching away from the active app.
+         */
+        internal fun shouldIgnoreWindowStateEvent(
+            packageName: String,
+            className: String,
+            orbitPackage: String
+        ): Boolean {
+            if (packageName.isBlank()) return true
+            if (packageName in IGNORED_OVERLAY_PACKAGES) return true
+            if (packageName == orbitPackage) {
+                if (className.isBlank()) return true
+                if (className.startsWith("android.widget.") ||
+                    className.startsWith("android.view.") ||
+                    className.contains("PocketTouchShield") ||
+                    className.contains("ShieldRootView")
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
 
         @Volatile
         private var instance: OrbitAccessibilityService? = null

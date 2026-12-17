@@ -593,7 +593,7 @@ class OrbitNotificationListener : NotificationListenerService() {
             "com.microsoft.teams",
             "com.google.android.apps.tachyon",
             "com.google.android.apps.meetings",
-            "com.Slack",
+            "com.slack",
             "com.discord",
             "com.whatsapp",
             "com.whatsapp.w4b",
@@ -613,9 +613,10 @@ class OrbitNotificationListener : NotificationListenerService() {
         private val scorePattern = Regex("""\b\d{1,3}/\d{1,2}\b|\b\d{1,3}-\d{1,2}\b""")
 
         internal fun isConferencingPackage(packageName: String): Boolean {
-            if (packageName in conferencingPackages) return true
             val lower = packageName.lowercase()
-            return lower.startsWith("com.cisco.wx2") || lower.startsWith("com.cisco.webex")
+            return lower in conferencingPackages ||
+                lower.startsWith("com.cisco.wx2") ||
+                lower.startsWith("com.cisco.webex")
         }
 
         internal fun isActiveMeetingOrCallNotification(

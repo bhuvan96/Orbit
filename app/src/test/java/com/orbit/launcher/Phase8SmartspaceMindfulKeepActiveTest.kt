@@ -699,4 +699,56 @@ class Phase8SmartspaceMindfulKeepActiveTest {
             )
         )
     }
+
+    @Test
+    fun accessibilityWindowFilterIgnoresPocketShieldAndSystemRotationOverlays() {
+        val orbitPkg = "com.orbit.launcher"
+
+        // PocketTouchShieldOverlay & raw FrameLayout overlays from Orbit must NOT trigger app-switch pause
+        assertTrue(
+            OrbitAccessibilityService.shouldIgnoreWindowStateEvent(
+                packageName = orbitPkg,
+                className = "com.orbit.launcher.keepactive.PocketTouchShieldOverlay\$ShieldRootView",
+                orbitPackage = orbitPkg
+            )
+        )
+        assertTrue(
+            OrbitAccessibilityService.shouldIgnoreWindowStateEvent(
+                packageName = orbitPkg,
+                className = "android.widget.FrameLayout",
+                orbitPackage = orbitPkg
+            )
+        )
+        // Android framework rotation overlays & Pixel Screen Attention must NOT dismiss Keep-Active shield
+        assertTrue(
+            OrbitAccessibilityService.shouldIgnoreWindowStateEvent(
+                packageName = "android",
+                className = "android.widget.FrameLayout",
+                orbitPackage = orbitPkg
+            )
+        )
+        assertTrue(
+            OrbitAccessibilityService.shouldIgnoreWindowStateEvent(
+                packageName = "com.google.android.as",
+                className = "android.widget.FrameLayout",
+                orbitPackage = orbitPkg
+            )
+        )
+
+        // Genuine navigation back to Orbit Home or switching to another app MUST still be observed
+        assertFalse(
+            OrbitAccessibilityService.shouldIgnoreWindowStateEvent(
+                packageName = orbitPkg,
+                className = "com.orbit.launcher.LauncherActivity",
+                orbitPackage = orbitPkg
+            )
+        )
+        assertFalse(
+            OrbitAccessibilityService.shouldIgnoreWindowStateEvent(
+                packageName = "com.cisco.wx2.android",
+                className = "com.cisco.wx2.android.MainActivity",
+                orbitPackage = orbitPkg
+            )
+        )
+    }
 }

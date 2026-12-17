@@ -2,6 +2,8 @@ package com.orbit.launcher.keepactive
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -103,7 +105,9 @@ class PocketTouchShieldOverlay(
             return false
         }
 
-        val root = FrameLayout(appContext).apply {
+        val root = ShieldRootView(appContext) {
+            reassertDimWindowParams()
+        }.apply {
             setBackgroundColor(Color.BLACK)
             isClickable = true
             isFocusable = true
@@ -257,7 +261,9 @@ class PocketTouchShieldOverlay(
             PixelFormat.OPAQUE
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            screenBrightness = 0.01f
+            screenBrightness = SHIELD_DIM_BRIGHTNESS
+            buttonBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF
+            screenOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -327,8 +333,21 @@ class PocketTouchShieldOverlay(
         }
         if (nextFlags != params.flags) {
             params.flags = nextFlags
+            params.screenBrightness = SHIELD_DIM_BRIGHTNESS
+            params.buttonBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF
+            params.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
             runCatching { windowManager?.updateViewLayout(root, params) }
         }
+    }
+
+    private fun reassertDimWindowParams() {
+        val root = rootView ?: return
+        val params = layoutParams ?: return
+        if (!isAttached) return
+        params.screenBrightness = SHIELD_DIM_BRIGHTNESS
+        params.buttonBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF
+        params.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+        runCatching { windowManager?.updateViewLayout(root, params) }
     }
 
     fun dismiss() {
@@ -397,7 +416,18 @@ class PocketTouchShieldOverlay(
 
     private fun dp(v: Int): Int = (v * appContext.resources.displayMetrics.density).roundToInt()
 
+    private class ShieldRootView(
+        context: Context,
+        private val onConfigChangedCallback: () -> Unit
+    ) : FrameLayout(context) {
+        override fun onConfigurationChanged(newConfig: Configuration?) {
+            super.onConfigurationChanged(newConfig)
+            onConfigChangedCallback()
+        }
+    }
+
     companion object {
         private const val UNLOCK_HOLD_MS = 1500L
+        private const val SHIELD_DIM_BRIGHTNESS = 0.01f
     }
 }

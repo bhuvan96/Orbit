@@ -796,6 +796,20 @@ class SmartspacePriorityTest {
         assertEquals("com.google.android.youtube", mediaCard.packageName)
         assertTrue(mediaCard.isPlaying)
 
+        // Case-insensitive conferencing lookup matches both "com.Slack" and "com.slack"
+        assertTrue(OrbitNotificationListener.isConferencingPackage("com.Slack"))
+        assertTrue(OrbitNotificationListener.isConferencingPackage("com.slack"))
+        assertTrue(
+            OrbitNotificationListener.isActiveMeetingOrCallNotification(
+                packageName = "com.slack",
+                category = "service",
+                channelId = "huddle_channel",
+                template = "",
+                title = "Engineering Huddle",
+                text = "3 people"
+            )
+        )
+
         // Newly arrived playing YouTube MediaCard surfaces at index 0 over an older manual selection
         val bt = SmartspaceCard.BtBatteryCard("Pixel Buds", 85)
         assertEquals(
@@ -804,7 +818,32 @@ class SmartspacePriorityTest {
                 previousCard = bt,
                 newCards = listOf(mediaCard, bt),
                 userManuallySelected = true,
-                previousCardIds = setOf(bt.id)
+                previousCardIds = setOf(bt.id),
+                previousMediaPlaying = false
+            )
+        )
+
+        // Resuming a previously paused MediaCard (already in previousCardIds) also promotes to index 0
+        assertEquals(
+            0,
+            SmartspaceSelection.resolveIndex(
+                previousCard = bt,
+                newCards = listOf(mediaCard, bt),
+                userManuallySelected = true,
+                previousCardIds = setOf(mediaCard.id, bt.id),
+                previousMediaPlaying = false
+            )
+        )
+
+        // While already playing, track updates must NOT snap back after the user manually swiped away
+        assertEquals(
+            1,
+            SmartspaceSelection.resolveIndex(
+                previousCard = bt,
+                newCards = listOf(mediaCard.copy(title = "Next Video"), bt),
+                userManuallySelected = true,
+                previousCardIds = setOf(mediaCard.id, bt.id),
+                previousMediaPlaying = true
             )
         )
     }

@@ -279,12 +279,14 @@ class SmartspaceView @JvmOverloads constructor(
         val prevCards = cards
         val prevCard = prevCards.getOrNull(currentIndex)
         val prevIds = prevCards.mapTo(HashSet(prevCards.size)) { it.id }
+        val prevMediaPlaying = prevCards.any { it is SmartspaceCard.MediaCard && it.isPlaying }
         cards = newCards
         currentIndex = SmartspaceSelection.resolveIndex(
             previousCard = prevCard,
             newCards = newCards,
             userManuallySelected = userSelectedCard,
-            previousCardIds = prevIds
+            previousCardIds = prevIds,
+            previousMediaPlaying = prevMediaPlaying
         )
         if (currentIndex == 0) userSelectedCard = false
         renderCurrent()
@@ -462,7 +464,7 @@ class SmartspaceView @JvmOverloads constructor(
                     )
                 )
                 titleView.text = card.title
-                subtitleView.text = card.artist.ifBlank { "Tap to return" }
+                subtitleView.text = card.artist.ifBlank { "Tap to return • Hold to skip" }
                 subtitleView.visibility = VISIBLE
                 outputChip.visibility = VISIBLE
                 outputChip.text = card.outputDeviceName
@@ -485,7 +487,7 @@ class SmartspaceView @JvmOverloads constructor(
                     SpringPhysics.releaseBounce(it)
                     onMediaToggle?.invoke()
                 }
-                pillContainer.contentDescription = "Return to ${card.title}"
+                pillContainer.contentDescription = "Return to ${card.title}. Long press for next track."
                 pillContainer.setOnClickListener {
                     OrbitUi.haptic(this, HapticPreset.TAP)
                     val opened = PendingIntentHelper.sendOrLaunchPackage(

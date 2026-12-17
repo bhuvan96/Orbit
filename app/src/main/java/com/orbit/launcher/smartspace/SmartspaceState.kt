@@ -143,7 +143,8 @@ object SmartspaceSelection {
         previousCard: SmartspaceCard?,
         newCards: List<SmartspaceCard>,
         userManuallySelected: Boolean,
-        previousCardIds: Set<String> = emptySet()
+        previousCardIds: Set<String> = emptySet(),
+        previousMediaPlaying: Boolean = false
     ): Int {
         if (newCards.isEmpty()) return 0
         if (!userManuallySelected || previousCard == null) return 0
@@ -151,11 +152,11 @@ object SmartspaceSelection {
         val isNewlyArrivedUrgent = top.priorityRank <= 1 &&
             top.id != previousCard.id &&
             top.id !in previousCardIds
-        val isNewlyArrivedPlayingMedia = top is SmartspaceCard.MediaCard &&
+        val isNewlyPlayingMedia = top is SmartspaceCard.MediaCard &&
             top.isPlaying &&
             top.id != previousCard.id &&
-            top.id !in previousCardIds
-        if (isNewlyArrivedUrgent || isNewlyArrivedPlayingMedia) return 0
+            (!previousMediaPlaying || top.id !in previousCardIds)
+        if (isNewlyArrivedUrgent || isNewlyPlayingMedia) return 0
         val kept = newCards.indexOfFirst { it.id == previousCard.id }
         return if (kept >= 0) kept else 0
     }
