@@ -481,10 +481,10 @@ class SmartspaceView @JvmOverloads constructor(
                     OrbitNotificationListener.dismissSmartspaceNotifications(card.postTimeMs)
                 }
                 dismissChip.visibility = VISIBLE
-                dismissChip.setOnClickListener { dismissAction() }
-                pillContainer.setOnLongClickListener {
-                    dismissAction()
-                    true
+                dismissChip.setOnClickListener {
+                    if (!pillContainer.wasRecentHorizontalMotion()) {
+                        dismissAction()
+                    }
                 }
                 pillContainer.setOnClickListener {
                     val launched = PendingIntentHelper.sendOrLaunchPackage(context, card.contentIntent, card.packageName)
@@ -621,8 +621,12 @@ class SmartspaceView @JvmOverloads constructor(
         private var activePointerId = MotionEvent.INVALID_POINTER_ID
         private var downRawX = 0f
         private var downRawY = 0f
+        private var maxAbsDxInGesture = 0f
         private var dragging = false
         private var velocityTracker: VelocityTracker? = null
+
+        fun wasRecentHorizontalMotion(): Boolean =
+            dragging || maxAbsDxInGesture > dp(8).toFloat()
 
         private fun addRawMovement(ev: MotionEvent) {
             val tracker = velocityTracker ?: return
@@ -632,6 +636,15 @@ class SmartspaceView @JvmOverloads constructor(
             copy.recycle()
         }
 
+        private fun cancelSuperPressState(ev: MotionEvent) {
+            cancelLongPress()
+            isPressed = false
+            val cancel = MotionEvent.obtain(ev)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.onTouchEvent(cancel)
+            cancel.recycle()
+        }
+
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
             if (cards.size <= 1) return false
             when (ev.actionMasked) {
@@ -639,9 +652,12 @@ class SmartspaceView @JvmOverloads constructor(
                     activePointerId = ev.getPointerId(0)
                     downRawX = ev.rawX
                     downRawY = ev.rawY
+                    maxAbsDxInGesture = 0f
                     dragging = false
                     SpringPhysics.cancel(this, DynamicAnimation.TRANSLATION_X)
                     SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+                    translationX = 0f
+                    alpha = 1f
                     recycleTracker()
                     velocityTracker = VelocityTracker.obtain()
                     addRawMovement(ev)
@@ -653,8 +669,10 @@ class SmartspaceView @JvmOverloads constructor(
                     addRawMovement(ev)
                     val dx = ev.rawX - downRawX
                     val dy = ev.rawY - downRawY
+                    maxAbsDxInGesture = max(maxAbsDxInGesture, abs(dx))
                     if (SmartspaceSwipeMath.shouldInterceptHorizontal(dx, dy, touchSlop.toFloat())) {
                         dragging = true
+                        cancelLongPress()
                         parent?.requestDisallowInterceptTouchEvent(true)
                         return true
                     }
@@ -668,6 +686,7 @@ class SmartspaceView @JvmOverloads constructor(
                     dragging = false
                     recycleTracker()
                     parent?.requestDisallowInterceptTouchEvent(false)
+                    if (translationX != 0f || alpha != 1f) settleBack()
                 }
             }
             return false
@@ -681,9 +700,12 @@ class SmartspaceView @JvmOverloads constructor(
                     activePointerId = event.getPointerId(0)
                     downRawX = event.rawX
                     downRawY = event.rawY
+                    maxAbsDxInGesture = 0f
                     dragging = false
                     SpringPhysics.cancel(this, DynamicAnimation.TRANSLATION_X)
                     SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+                    translationX = 0f
+                    alpha = 1f
                     recycleTracker()
                     velocityTracker = VelocityTracker.obtain()
                     addRawMovement(event)
@@ -694,10 +716,11 @@ class SmartspaceView @JvmOverloads constructor(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
+                    maxAbsDxInGesture = max(maxAbsDxInGesture, abs(dx))
                     if (!dragging) {
                         if (SmartspaceSwipeMath.shouldInterceptHorizontal(dx, dy, touchSlop.toFloat())) {
                             dragging = true
-                            isPressed = false
+                            cancelSuperPressState(event)
                             parent?.requestDisallowInterceptTouchEvent(true)
                         } else if (abs(dy) > touchSlop * 0.8f && abs(dy) > abs(dx) * 1.3f) {
                             parent?.requestDisallowInterceptTouchEvent(false)
@@ -716,6 +739,7 @@ class SmartspaceView @JvmOverloads constructor(
                 MotionEvent.ACTION_UP -> {
                     val wasDragging = dragging
                     val dx = event.rawX - downRawX
+                    maxAbsDxInGesture = max(maxAbsDxInGesture, abs(dx))
                     velocityTracker?.computeCurrentVelocity(1000)
                     val vx = velocityTracker?.xVelocity ?: 0f
                     recycleTracker()
@@ -723,7 +747,7 @@ class SmartspaceView @JvmOverloads constructor(
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                     parent?.requestDisallowInterceptTouchEvent(false)
                     if (wasDragging) {
-                        isPressed = false
+                        cancelSuperPressState(event)
                         val shouldFlip = SmartspaceSwipeMath.shouldCommitSwipe(
                             dx = dx,
                             velocityX = vx,
@@ -737,6 +761,7 @@ class SmartspaceView @JvmOverloads constructor(
                         }
                         return true
                     }
+                    if (translationX != 0f || alpha != 1f) settleBack()
                     return super.onTouchEvent(event)
                 }
 
@@ -746,7 +771,8 @@ class SmartspaceView @JvmOverloads constructor(
                     dragging = false
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                     parent?.requestDisallowInterceptTouchEvent(false)
-                    if (wasDragging) {
+                    if (wasDragging || translationX != 0f || alpha != 1f) {
+                        cancelSuperPressState(event)
                         settleBack()
                         return true
                     }
