@@ -92,7 +92,7 @@ data class NotificationSnapshot(
     val packageSystemSummaries: Map<String, String> = emptyMap(),
     val otpAlert: OtpAlert? = null,
     val nowPlaying: NowPlayingSong? = null,
-    val weather: WeatherReading? = null
+    val smartspaceDismissedWatermarkMs: Long = 0L
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -162,24 +162,6 @@ class OrbitNotificationListener : NotificationListenerService() {
             onCallNotificationDetected?.invoke(sbn.packageName)
         }
 
-        // Zero-internet on-device weather extraction (stamp with sbn.postTime so 6h TTL stays accurate)
-        val nowMs = System.currentTimeMillis()
-        val postedAt = sbn.postTime.takeIf { it > 0L } ?: nowMs
-        val parsedWeather = WeatherNotificationParser.parse(
-            packageName = sbn.packageName,
-            channelId = channel,
-            title = title,
-            text = text,
-            nowMs = postedAt
-        )
-        if (parsedWeather != null && (nowMs - parsedWeather.capturedAtMs) <= WeatherNotificationParser.WEATHER_TTL_MS) {
-            val prev = latestWeather
-            if (prev == null || parsedWeather.capturedAtMs >= prev.capturedAtMs) {
-                latestWeather = parsedWeather
-                persistWeatherToStore(parsedWeather)
-            }
-        }
-
         // Pixel ambient "Now Playing" from Android System Intelligence
         if (sbn.packageName == PIXEL_ASI_PACKAGE && (title.isNotEmpty() || text.isNotEmpty())) {
             val chanLower = channel.lowercase()
@@ -190,26 +172,6 @@ class OrbitNotificationListener : NotificationListenerService() {
                     capturedAtMs = System.currentTimeMillis()
                 )
             }
-        }
-    }
-
-    private fun persistWeatherToStore(reading: WeatherReading) {
-        val store = (application as? com.orbit.launcher.OrbitApp)?.graph?.store ?: return
-        val cur = store.prefs.value
-        if (cur.cachedWeatherTemp == reading.temperature &&
-            cur.cachedWeatherCondition == reading.condition &&
-            cur.cachedWeatherPackage == reading.sourcePackage &&
-            (reading.capturedAtMs - cur.cachedWeatherTimestampMs) < 10 * 60_000L
-        ) {
-            return
-        }
-        store.updatePrefs {
-            it.copy(
-                cachedWeatherTemp = reading.temperature,
-                cachedWeatherCondition = reading.condition,
-                cachedWeatherPackage = reading.sourcePackage,
-                cachedWeatherTimestampMs = reading.capturedAtMs
-            )
         }
     }
 
@@ -253,22 +215,6 @@ class OrbitNotificationListener : NotificationListenerService() {
             val channelId = (if (hasRanking) reusableRanking.channel?.id else null) ?: n.channelId.orEmpty()
             val template = extras?.getString(Notification.EXTRA_TEMPLATE).orEmpty()
             val shortCritical = extractShortCriticalText(n)
-
-            val postedAt = sbn.postTime.takeIf { it > 0L } ?: now
-            val parsedWeather = WeatherNotificationParser.parse(
-                packageName = sbn.packageName,
-                channelId = channelId,
-                title = title,
-                text = text,
-                nowMs = postedAt
-            )
-            if (parsedWeather != null && (now - parsedWeather.capturedAtMs) <= WeatherNotificationParser.WEATHER_TTL_MS) {
-                val prev = latestWeather
-                if (prev == null || parsedWeather.capturedAtMs >= prev.capturedAtMs) {
-                    latestWeather = parsedWeather
-                    persistWeatherToStore(parsedWeather)
-                }
-            }
 
             if (sbn.isOngoing) {
                 if ((title.isNotEmpty() || text.isNotEmpty()) &&
@@ -338,8 +284,6 @@ class OrbitNotificationListener : NotificationListenerService() {
         val validOtp = latestOtp?.takeIf { now - it.capturedAtMs <= OTP_TTL_MS }
         if (validOtp == null) latestOtp = null
 
-        val validWeather = latestWeather?.takeIf { now - it.capturedAtMs <= WeatherNotificationParser.WEATHER_TTL_MS }
-
         _snapshot.value = NotificationSnapshot(
             badgeCounts = counts,
             notifications = items,
@@ -347,7 +291,7 @@ class OrbitNotificationListener : NotificationListenerService() {
             packageSystemSummaries = pkgSummaries,
             otpAlert = validOtp,
             nowPlaying = ambientSong,
-            weather = validWeather
+            smartspaceDismissedWatermarkMs = smartspaceDismissedWatermarkMs
         )
     }
 
@@ -393,7 +337,7 @@ class OrbitNotificationListener : NotificationListenerService() {
         private var ambientSong: NowPlayingSong? = null
 
         @Volatile
-        private var latestWeather: WeatherReading? = null
+        private var smartspaceDismissedWatermarkMs: Long = 0L
 
         @Volatile
         var onCallNotificationDetected: ((String) -> Unit)? = null
@@ -483,6 +427,19 @@ class OrbitNotificationListener : NotificationListenerService() {
 
         fun dismissNotification(key: String) {
             dismissNotifications(listOf(key))
+        }
+
+        /**
+         * Clears the current notification backlog from Smartspace in a single tap without
+         * wiping unread notifications from the Android shade or icon badges.
+         * Only brand-new notifications arriving after [smartspaceDismissedWatermarkMs] will surface.
+         */
+        fun dismissSmartspaceNotifications(upToPostTimeMs: Long = 0L) {
+            val current = _snapshot.value
+            val maxActive = current.notifications.maxOfOrNull { it.postTimeMs } ?: 0L
+            val nextWatermark = maxOf(smartspaceDismissedWatermarkMs, upToPostTimeMs, maxActive)
+            smartspaceDismissedWatermarkMs = nextWatermark
+            _snapshot.value = current.copy(smartspaceDismissedWatermarkMs = nextWatermark)
         }
 
         internal fun prettifyPackageName(pkg: String): String {

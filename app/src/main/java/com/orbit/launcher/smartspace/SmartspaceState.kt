@@ -3,7 +3,6 @@ package com.orbit.launcher.smartspace
 import android.app.PendingIntent
 import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.OrbitPrefs
-import com.orbit.launcher.core.TemperaturePlacement
 import com.orbit.launcher.keepactive.KeepActiveSession
 import com.orbit.launcher.keepactive.KeepActiveStatus
 import com.orbit.launcher.mindful.MindfulTimerSession
@@ -82,7 +81,9 @@ sealed interface SmartspaceCard {
         val text: String,
         val contentIntent: PendingIntent? = null,
         val autoCancel: Boolean = true,
-        val isClearable: Boolean = true
+        val isClearable: Boolean = true,
+        val postTimeMs: Long = 0L,
+        val extraCount: Int = 0
     ) : SmartspaceCard {
         override val priorityRank: Int = 3
         override val id: String = "notif_$key"
@@ -178,30 +179,6 @@ object SmartspacePrioritizer {
     const val AMBIENT_SONG_TTL_MS = 10 * 60 * 1000L
     const val NEXT_ALARM_WINDOW_MS = 12L * 60L * 60L * 1000L
     const val LOW_BATTERY_THRESHOLD = 15
-
-    fun resolveWeather(
-        nowMs: Long,
-        prefs: OrbitPrefs,
-        notifSnapshot: NotificationSnapshot
-    ): WeatherReading? {
-        if (prefs.smartspaceTemperaturePlacement == TemperaturePlacement.OFF) return null
-        val live = notifSnapshot.weather?.takeIf {
-            nowMs - it.capturedAtMs <= WeatherNotificationParser.WEATHER_TTL_MS
-        }
-        if (live != null) return live
-        if (prefs.cachedWeatherTemp.isNotBlank() &&
-            prefs.cachedWeatherTimestampMs > 0L &&
-            (nowMs - prefs.cachedWeatherTimestampMs) <= WeatherNotificationParser.WEATHER_TTL_MS
-        ) {
-            return WeatherReading(
-                temperature = prefs.cachedWeatherTemp,
-                condition = prefs.cachedWeatherCondition,
-                sourcePackage = prefs.cachedWeatherPackage,
-                capturedAtMs = prefs.cachedWeatherTimestampMs
-            )
-        }
-        return null
-    }
 
     fun formatMeetingRelative(nowMs: Long, startMs: Long, endMs: Long): String {
         return when {
@@ -322,25 +299,30 @@ object SmartspacePrioritizer {
             )
         }
 
-        // 3. Up to 2 distinct priority notifications (prefer important non-promo alerts)
+        // 3. Single most recent priority notification across all apps (after Smartspace dismiss watermark)
         if (prefs.smartspaceShowNotifications && notifSnapshot.notifications.isNotEmpty()) {
-            val prioritized = notifSnapshot.notifications.filter { !it.priority.isLowPriority }
-                .ifEmpty { notifSnapshot.notifications }
-            val seenPkgs = HashSet<String>(2)
-            for (item in prioritized) {
-                val pkgKey = item.packageName.ifBlank { item.key }
-                if (!seenPkgs.add(pkgKey)) continue
+            val watermark = notifSnapshot.smartspaceDismissedWatermarkMs
+            val fresh = notifSnapshot.notifications.filter { it.postTimeMs > watermark }
+            val prioritized = fresh.filter { !it.priority.isLowPriority }.ifEmpty { fresh }
+            val latest = prioritized.firstOrNull()
+            if (latest != null) {
+                val samePkgCount = if (latest.packageName.isNotBlank()) {
+                    fresh.count { it.packageName == latest.packageName }
+                } else {
+                    1
+                }
                 cards += SmartspaceCard.LiveNotificationCard(
-                    key = item.key,
-                    packageName = item.packageName,
-                    appLabel = item.appLabel,
-                    title = item.title.ifBlank { item.appLabel },
-                    text = item.text,
-                    contentIntent = item.contentIntent,
-                    autoCancel = item.autoCancel,
-                    isClearable = item.isClearable
+                    key = latest.key,
+                    packageName = latest.packageName,
+                    appLabel = latest.appLabel,
+                    title = latest.title.ifBlank { latest.appLabel },
+                    text = latest.text,
+                    contentIntent = latest.contentIntent,
+                    autoCancel = latest.autoCancel,
+                    isClearable = latest.isClearable,
+                    postTimeMs = latest.postTimeMs,
+                    extraCount = (samePkgCount - 1).coerceAtLeast(0)
                 )
-                if (seenPkgs.size >= 2) break
             }
         }
 

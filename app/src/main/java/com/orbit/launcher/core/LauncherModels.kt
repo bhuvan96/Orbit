@@ -609,13 +609,6 @@ enum class SmartspacePosition(val displayName: String) {
 }
 
 @Serializable
-enum class TemperaturePlacement(val displayName: String) {
-    BELOW_DATE("Below Date"),
-    ABOVE_DATE("Above Date"),
-    OFF("Hidden")
-}
-
-@Serializable
 data class OrbitPrefs(
     val gridColumns: Int = 4,
     val gridRows: Int = 4,
@@ -649,11 +642,6 @@ data class OrbitPrefs(
     val smartspaceShowAlarm: Boolean = true,
     val smartspaceShowBattery: Boolean = true,
     val smartspacePosition: SmartspacePosition = SmartspacePosition.TOP,
-    val smartspaceTemperaturePlacement: TemperaturePlacement = TemperaturePlacement.BELOW_DATE,
-    val cachedWeatherTemp: String = "",
-    val cachedWeatherCondition: String = "",
-    val cachedWeatherPackage: String = "",
-    val cachedWeatherTimestampMs: Long = 0L,
     val focusMode: FocusMode = FocusMode.ALL,
     val hiddenApps: Set<String> = emptySet(),
     val appAliases: Map<String, String> = emptyMap(),

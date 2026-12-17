@@ -41,12 +41,10 @@ import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SmartspacePosition
 import com.orbit.launcher.core.SpringPhysics
-import com.orbit.launcher.core.TemperaturePlacement
 import com.orbit.launcher.core.WidgetStackConfig
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspaceView
-import com.orbit.launcher.smartspace.WeatherReading
 import com.orbit.launcher.widgets.OrbitWidgetHost
 import com.orbit.launcher.widgets.WidgetStackView
 import kotlin.math.abs
@@ -745,12 +743,6 @@ class HomeCockpitView @JvmOverloads constructor(
 
     fun submitSmartspace(cards: List<SmartspaceCard>) {
         if (isPrimaryPage) smartspaceView.submitCards(cards)
-    }
-
-    fun updateSmartspaceWeather(placement: TemperaturePlacement, reading: WeatherReading?) {
-        if (isPrimaryPage) {
-            smartspaceView.setWeatherConfig(placement, reading)
-        }
     }
 
     fun setSmartspacePosition(position: SmartspacePosition) {

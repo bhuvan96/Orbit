@@ -38,7 +38,6 @@ import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SmartspacePosition
 import com.orbit.launcher.core.SpringPhysics
-import com.orbit.launcher.core.TemperaturePlacement
 import com.orbit.launcher.keepactive.KeepActiveLaunchSheet
 import com.orbit.launcher.screenshot.ScreenshotHelper
 import com.orbit.launcher.smartspace.OrbitNotificationListener
@@ -708,34 +707,6 @@ class SettingsActivity : AppCompatActivity() {
             rebuildUi()
         }
 
-        val liveWeather = graph.smartspace.weather.value
-        val tempSubtitle = when {
-            prefs.smartspaceTemperaturePlacement == TemperaturePlacement.OFF ->
-                "Hidden — zero internet used"
-            liveWeather != null ->
-                "Detected on-device: ${liveWeather.displayLine()} (zero internet)"
-            OrbitNotificationListener.isEnabled(this) ->
-                "Reads on-device weather notifications (Pixel/Google/Samsung/Breezy)"
-            else ->
-                "Enable Notification Access to read on-device weather notifications"
-        }
-        ui.addActionRow(
-            iconRes = R.drawable.ic_weather,
-            title = "Temperature Display",
-            subtitle = tempSubtitle,
-            chipText = prefs.smartspaceTemperaturePlacement.displayName,
-            chipAccent = prefs.smartspaceTemperaturePlacement != TemperaturePlacement.OFF,
-            pos = OrbitUi.SegmentPos.MIDDLE
-        ) {
-            val next = when (prefs.smartspaceTemperaturePlacement) {
-                TemperaturePlacement.BELOW_DATE -> TemperaturePlacement.ABOVE_DATE
-                TemperaturePlacement.ABOVE_DATE -> TemperaturePlacement.OFF
-                TemperaturePlacement.OFF -> TemperaturePlacement.BELOW_DATE
-            }
-            graph.store.updatePrefs { it.copy(smartspaceTemperaturePlacement = next) }
-            rebuildUi()
-        }
-
         ui.addSwitch(
             iconRes = R.drawable.ic_sparkle,
             title = "Dashboard Feed Page",
@@ -976,7 +947,7 @@ class SettingsActivity : AppCompatActivity() {
         ui.addActionRow(
             iconRes = R.drawable.ic_sparkle,
             title = "Notification Access",
-            subtitle = "Powers on-device weather, live activities, media controls & unread dots",
+            subtitle = "Powers live activities, Smartspace alerts, media controls & unread dots",
             chipText = if (notifOn) "Granted" else "Enable",
             chipAccent = !notifOn,
             pos = OrbitUi.SegmentPos.MIDDLE

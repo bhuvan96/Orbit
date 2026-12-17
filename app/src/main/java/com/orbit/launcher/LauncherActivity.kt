@@ -55,7 +55,6 @@ import com.orbit.launcher.search.GoogleSearchHelper
 import com.orbit.launcher.search.SystemCommands
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceCard
-import com.orbit.launcher.smartspace.WeatherReading
 import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
 import com.orbit.launcher.widgets.LauncherWidgetCoordinator
 import com.orbit.launcher.widgets.PopupWidgetOverlay
@@ -115,7 +114,6 @@ class LauncherActivity : AppCompatActivity() {
     private val homePageViews = LinkedHashMap<String, HomeCockpitView>()
     private val editModeUndoStack = EditModeUndoStack()
     private var latestSmartspaceCards: List<SmartspaceCard> = emptyList()
-    private var latestSmartspaceWeather: WeatherReading? = null
     private var latestRenderPayload: RenderPayload? = null
 
     private lateinit var editAddPageCard: EditAddPageCardView
@@ -1454,7 +1452,6 @@ class LauncherActivity : AppCompatActivity() {
         view.setSmartspacePosition(currentPrefs.smartspacePosition)
         if (isPrimary) {
             view.submitSmartspace(latestSmartspaceCards)
-            view.updateSmartspaceWeather(currentPrefs.smartspaceTemperaturePlacement, latestSmartspaceWeather)
         }
 
         view.onOpenWidgetMenu = { widgetItem ->
@@ -1848,10 +1845,6 @@ class LauncherActivity : AppCompatActivity() {
                             pageView.setPrimaryPage(idx == primaryIdx)
                             if (idx == primaryIdx) {
                                 pageView.submitSmartspace(latestSmartspaceCards)
-                                pageView.updateSmartspaceWeather(
-                                    payload.prefs.smartspaceTemperaturePlacement,
-                                    latestSmartspaceWeather
-                                )
                             }
                             pageView.renderPage(
                                 page = page,
@@ -1904,19 +1897,16 @@ class LauncherActivity : AppCompatActivity() {
 
                 launch {
                     combine(
-                        graph.store.prefs.map { it.smartspacePosition to it.smartspaceTemperaturePlacement }.distinctUntilChanged(),
-                        graph.smartspace.weather,
+                        graph.store.prefs.map { it.smartspacePosition }.distinctUntilChanged(),
                         graph.smartspace.dateTick
-                    ) { (pos, tempPlacement), weather, _ ->
-                        Triple(pos, tempPlacement, weather)
-                    }.collect { (pos, tempPlacement, weather) ->
-                        latestSmartspaceWeather = weather
+                    ) { pos, _ ->
+                        pos
+                    }.collect { pos ->
                         homePageViews.values.forEach { it.setSmartspacePosition(pos) }
                         val primaryIdx = graph.store.layout.value.primaryPageIndex()
                         val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
                             ?: homePageViews.values.firstOrNull()
                         primaryPage?.smartspaceView?.refreshDateHeader()
-                        primaryPage?.updateSmartspaceWeather(tempPlacement, weather)
                     }
                 }
 

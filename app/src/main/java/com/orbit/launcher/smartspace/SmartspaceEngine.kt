@@ -163,18 +163,6 @@ class SmartspaceEngine(
     private val batteryFlow: StateFlow<BatteryStatusInfo?> =
         localSignalsSource?.battery ?: MutableStateFlow(null)
 
-    val weather: StateFlow<WeatherReading?> = combine(
-        store.prefs,
-        OrbitNotificationListener.snapshot,
-        clockTick
-    ) { prefs, notifs, _ ->
-        SmartspacePrioritizer.resolveWeather(System.currentTimeMillis(), prefs, notifs)
-    }.stateIn(
-        scope = scope,
-        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 1000L),
-        initialValue = null
-    )
-
     val cards: StateFlow<List<SmartspaceCard>> = combine(
         combine(
             store.prefs,

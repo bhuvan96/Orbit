@@ -2,7 +2,6 @@ package com.orbit.launcher
 
 import android.app.Notification
 import com.orbit.launcher.core.OrbitPrefs
-import com.orbit.launcher.core.TemperaturePlacement
 import com.orbit.launcher.keepactive.KeepActivePolicy
 import com.orbit.launcher.keepactive.KeepActiveSession
 import com.orbit.launcher.keepactive.KeepActiveStatus
@@ -19,73 +18,68 @@ import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceBoundaryScheduler
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
-import com.orbit.launcher.smartspace.WeatherNotificationParser
-import com.orbit.launcher.smartspace.WeatherReading
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Phase8SmartspaceMindfulKeepActiveTest {
 
     @Test
-    fun weatherParserExtractsPixelGoogleSamsungBreezyAndRejectsNonWeather() {
+    fun smartspaceNotificationStrategyShowsSingleNewestAndDismissWatermarkPreventsWhackAMole() {
         val now = 1_700_000_000_000L
+        val prefs = OrbitPrefs()
 
-        val pixel = WeatherNotificationParser.parse(
-            packageName = "com.google.android.apps.weather",
-            channelId = "weather_ongoing",
-            title = "72°F • Partly Cloudy",
-            text = "High 76° • Low 58°",
-            nowMs = now
-        )
-        assertNotNull(pixel)
-        assertEquals("72°F", pixel!!.temperature)
-        assertEquals("Partly Cloudy", pixel.condition)
+        // 3 Snapchat messages + 1 older Slack message -> Smartspace shows ONLY the single newest (Snapchat) with extraCount=2
+        val snap3 = ActiveNotificationItem("s3", "com.snapchat.android", "Snapchat", "Maya", "New Snap", now - 1_000L, null, priority = NotificationPriority.COMMUNICATION)
+        val snap2 = ActiveNotificationItem("s2", "com.snapchat.android", "Snapchat", "Alex", "New Snap", now - 5_000L, null, priority = NotificationPriority.COMMUNICATION)
+        val snap1 = ActiveNotificationItem("s1", "com.snapchat.android", "Snapchat", "Sam", "Typing…", now - 9_000L, null, priority = NotificationPriority.COMMUNICATION)
+        val slack = ActiveNotificationItem("k1", "com.slack", "Slack", "Dev", "Build green", now - 15_000L, null, priority = NotificationPriority.COMMUNICATION)
 
-        val google = WeatherNotificationParser.parse(
-            packageName = "com.google.android.googlequicksearchbox",
-            channelId = "weather_daily",
-            title = "22°C",
-            text = "Sunny • Feels like 23°",
-            nowMs = now
+        val initialCards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = NotificationSnapshot(notifications = listOf(snap3, snap2, snap1, slack)),
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList()
         )
-        assertNotNull(google)
-        assertEquals("22°C", google!!.temperature)
-        assertEquals("Sunny", google.condition)
+        val notifCards = initialCards.filterIsInstance<SmartspaceCard.LiveNotificationCard>()
+        assertEquals(1, notifCards.size)
+        assertEquals("s3", notifCards.single().key)
+        assertEquals(2, notifCards.single().extraCount)
 
-        val breezy = WeatherNotificationParser.parse(
-            packageName = "org.breezyweather",
-            channelId = "forecast",
-            title = "-4° • Light Rain",
-            text = "Breezy",
-            nowMs = now
+        // User clicks X -> watermark advances to newest postTime -> ALL older Snapchat & backlog messages stay cleared!
+        val afterDismissCards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = NotificationSnapshot(
+                notifications = listOf(snap3, snap2, snap1, slack),
+                smartspaceDismissedWatermarkMs = snap3.postTimeMs
+            ),
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList()
         )
-        assertNotNull(breezy)
-        assertEquals("-4°", breezy!!.temperature)
-        assertEquals("Light Rain", breezy.condition)
+        assertTrue(afterDismissCards.filterIsInstance<SmartspaceCard.LiveNotificationCard>().isEmpty())
 
-        // Reject chat message mentioning temperature
-        val chatFalsePositive = WeatherNotificationParser.parse(
-            packageName = "com.whatsapp",
-            channelId = "messages",
-            title = "Alex",
-            text = "It is 72°F outside right now",
-            nowMs = now
+        // A genuinely brand-new notification arrives after the watermark -> surfaces immediately!
+        val brandNew = ActiveNotificationItem("w1", "com.whatsapp", "WhatsApp", "Mom", "Dinner?", now + 5_000L, null, priority = NotificationPriority.COMMUNICATION)
+        val afterNewArrival = SmartspacePrioritizer.buildCards(
+            nowMs = now + 5_000L,
+            prefs = prefs,
+            notifSnapshot = NotificationSnapshot(
+                notifications = listOf(brandNew, snap3, snap2, snap1, slack),
+                smartspaceDismissedWatermarkMs = snap3.postTimeMs
+            ),
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList()
         )
-        assertNull(chatFalsePositive)
-
-        // Reject battery notification
-        val batteryFalsePositive = WeatherNotificationParser.parse(
-            packageName = "com.android.systemui",
-            channelId = "battery",
-            title = "Battery 85%",
-            text = "Charging",
-            nowMs = now
-        )
-        assertNull(batteryFalsePositive)
+        val freshNotifs = afterNewArrival.filterIsInstance<SmartspaceCard.LiveNotificationCard>()
+        assertEquals(1, freshNotifs.size)
+        assertEquals("w1", freshNotifs.single().key)
+        assertEquals(0, freshNotifs.single().extraCount)
     }
 
     @Test
@@ -158,10 +152,11 @@ class Phase8SmartspaceMindfulKeepActiveTest {
         val meeting = cards.filterIsInstance<SmartspaceCard.MeetingNowCard>().single()
         assertEquals("Starts in 6m", meeting.relativeLabel)
 
-        // Up to 2 distinct packages for priority notifications
+        // Single most recent priority notification across all apps (with extra unread count for same package)
         val notifCards = cards.filterIsInstance<SmartspaceCard.LiveNotificationCard>()
-        assertEquals(2, notifCards.size)
-        assertEquals(listOf("com.slack", "com.whatsapp"), notifCards.map { it.packageName })
+        assertEquals(1, notifCards.size)
+        assertEquals("com.slack", notifCards.single().packageName)
+        assertEquals(1, notifCards.single().extraCount)
 
         assertEquals(1, cards.filterIsInstance<SmartspaceCard.NextAlarmCard>().size)
         assertEquals(1, cards.filterIsInstance<SmartspaceCard.BatteryStatusCard>().size)
@@ -190,32 +185,6 @@ class Phase8SmartspaceMindfulKeepActiveTest {
             batteryStatus = lowBattery
         )
         assertEquals(1, lowCards.filterIsInstance<SmartspaceCard.BatteryStatusCard>().size)
-    }
-
-    @Test
-    fun smartspaceWeatherResolutionFallsBackToCachedPrefsAndRespectsOffSetting() {
-        val now = 1_700_000_000_000L
-        val prefsWithCache = OrbitPrefs(
-            smartspaceTemperaturePlacement = TemperaturePlacement.BELOW_DATE,
-            cachedWeatherTemp = "71°F",
-            cachedWeatherCondition = "Clear",
-            cachedWeatherPackage = "com.google.android.apps.weather",
-            cachedWeatherTimestampMs = now - 30 * 60_000L
-        )
-        val cached = SmartspacePrioritizer.resolveWeather(now, prefsWithCache, NotificationSnapshot())
-        assertNotNull(cached)
-        assertEquals("71°F • Clear", cached!!.displayLine())
-
-        val live = WeatherReading("74°F", "Sunny", "com.google.android.apps.weather", now - 60_000L)
-        val resolvedLive = SmartspacePrioritizer.resolveWeather(now, prefsWithCache, NotificationSnapshot(weather = live))
-        assertEquals("74°F • Sunny", resolvedLive!!.displayLine())
-
-        val hidden = SmartspacePrioritizer.resolveWeather(
-            now,
-            prefsWithCache.copy(smartspaceTemperaturePlacement = TemperaturePlacement.OFF),
-            NotificationSnapshot(weather = live)
-        )
-        assertNull(hidden)
     }
 
     @Test
@@ -327,43 +296,6 @@ class Phase8SmartspaceMindfulKeepActiveTest {
                 orbitPkg
             )
         )
-    }
-
-    @Test
-    fun weatherParserRejectsGoogleNewsHeadlinesAndSubstringConditionFalsePositives() {
-        val now = 1_700_000_000_000L
-
-        // Google App breaking news headline mentioning °F must NOT overwrite local weather
-        val googleNews = WeatherNotificationParser.parse(
-            packageName = "com.google.android.googlequicksearchbox",
-            channelId = "news_breaking",
-            title = "105°F heatwave sweeps across Europe",
-            text = "Temperatures soar across southern capitals",
-            nowMs = now
-        )
-        assertNull(googleNews)
-
-        // Google App non-weather channel without weather condition word should also be rejected
-        val googleDiscover = WeatherNotificationParser.parse(
-            packageName = "com.google.android.googlequicksearchbox",
-            channelId = "discover_feed",
-            title = "How a 98°F sauna improves recovery",
-            text = "Train smarter this summer",
-            nowMs = now
-        )
-        assertNull(googleDiscover)
-
-        // Word-boundary matching: "train" must NOT match "rain", "nuclear" must NOT match "clear"
-        val wordBoundary = WeatherNotificationParser.parse(
-            packageName = "com.google.android.apps.weather",
-            channelId = "weather_ongoing",
-            title = "68°F",
-            text = "Train delays near nuclear plant",
-            nowMs = now
-        )
-        assertNotNull(wordBoundary)
-        assertEquals("68°F", wordBoundary!!.temperature)
-        assertEquals("", wordBoundary.condition)
     }
 
     @Test
