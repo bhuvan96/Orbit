@@ -71,7 +71,7 @@ sealed interface SmartspaceCard {
         val outputKind: AudioRouteKind = AudioRouteKind.PHONE
     ) : SmartspaceCard {
         override val priorityRank: Int = 2
-        override val id: String = "media_${title}_$artist"
+        override val id: String = "media_session"
     }
 
     data class LiveNotificationCard(
@@ -136,14 +136,39 @@ object SmartspaceSelection {
     fun resolveIndex(
         previousCard: SmartspaceCard?,
         newCards: List<SmartspaceCard>,
-        userManuallySelected: Boolean
+        userManuallySelected: Boolean,
+        previousCardIds: Set<String> = emptySet()
     ): Int {
         if (newCards.isEmpty()) return 0
         if (!userManuallySelected || previousCard == null) return 0
         val top = newCards.first()
-        if (top.priorityRank <= 1 && top.id != previousCard.id) return 0
+        val isNewlyArrivedUrgent = top.priorityRank <= 1 &&
+            top.id != previousCard.id &&
+            top.id !in previousCardIds
+        if (isNewlyArrivedUrgent) return 0
         val kept = newCards.indexOfFirst { it.id == previousCard.id }
         return if (kept >= 0) kept else 0
+    }
+}
+
+object SmartspaceSwipeMath {
+    fun shouldInterceptHorizontal(dx: Float, dy: Float, touchSlopPx: Float): Boolean {
+        val absDx = kotlin.math.abs(dx)
+        val absDy = kotlin.math.abs(dy)
+        return absDx > touchSlopPx * 0.5f && absDx > absDy * 1.05f
+    }
+
+    fun shouldCommitSwipe(
+        dx: Float,
+        velocityX: Float,
+        minDistancePx: Float,
+        minFlickDistancePx: Float,
+        minFlickVelocityPxPerSec: Float = 420f
+    ): Boolean {
+        val absDx = kotlin.math.abs(dx)
+        if (absDx >= minDistancePx) return true
+        val velocityAgrees = (velocityX > 0f && dx > 0f) || (velocityX < 0f && dx < 0f)
+        return velocityAgrees && kotlin.math.abs(velocityX) >= minFlickVelocityPxPerSec && absDx >= minFlickDistancePx
     }
 }
 

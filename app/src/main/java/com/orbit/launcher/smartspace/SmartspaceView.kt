@@ -13,12 +13,15 @@ import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.LiveProgressInfo
@@ -55,7 +58,7 @@ class SmartspaceView @JvmOverloads constructor(
     private val weatherIcon = ImageView(context)
     private val weatherText = TextView(context)
 
-    private val pillContainer = LinearLayout(context)
+    private val pillContainer = SwipeablePillLayout(context)
     private val iconView = ImageView(context)
     private val textColumn = LinearLayout(context)
     private val titleView = TextView(context)
@@ -128,46 +131,6 @@ class SmartspaceView @JvmOverloads constructor(
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             setPadding(dp(14), dp(10), dp(12), dp(10))
-
-            var downX = 0f
-            var downY = 0f
-            var swiped = false
-            var disallowedParent = false
-            setOnTouchListener { v, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downX = event.x
-                        downY = event.y
-                        swiped = false
-                        disallowedParent = false
-                        false
-                    }
-
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = event.x - downX
-                        val dy = event.y - downY
-                        if (cards.size > 1 && !disallowedParent && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f) {
-                            disallowedParent = true
-                            v.parent?.requestDisallowInterceptTouchEvent(true)
-                        }
-                        if (!swiped && cards.size > 1 && abs(dx) > dp(28) && abs(dx) > abs(dy) * 1.2f) {
-                            swiped = true
-                            cycleCard(if (dx < 0) +1 else -1)
-                        }
-                        swiped
-                    }
-
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (disallowedParent) {
-                            v.parent?.requestDisallowInterceptTouchEvent(false)
-                            disallowedParent = false
-                        }
-                        swiped
-                    }
-
-                    else -> false
-                }
-            }
         }
 
         iconView.apply {
@@ -330,21 +293,57 @@ class SmartspaceView @JvmOverloads constructor(
         renderCurrent()
     }
 
-    private fun cycleCard(delta: Int) {
+    fun canSwipeCards(): Boolean =
+        visibility == VISIBLE && pillContainer.visibility == VISIBLE && cards.size > 1
+
+    fun isPointInSwipeArea(xInSmartspace: Float, yInSmartspace: Float): Boolean {
+        if (!canSwipeCards()) return false
+        val top = pillContainer.top.toFloat() - dp(6)
+        val bottom = (if (dotsRow.visibility == VISIBLE) dotsRow.bottom else pillContainer.bottom).toFloat() + dp(8)
+        val left = pillContainer.left.toFloat() - dp(6)
+        val right = pillContainer.right.toFloat() + dp(6)
+        return xInSmartspace in left..right && yInSmartspace in top..bottom
+    }
+
+    private fun cycleCard(delta: Int, fromDrag: Boolean = false) {
         if (cards.size <= 1) return
         currentIndex = (currentIndex + delta + cards.size) % cards.size
         userSelectedCard = currentIndex != 0
         OrbitUi.haptic(this, HapticPreset.TICK)
-        pillContainer.alpha = 0.72f
-        pillContainer.animate().alpha(1f).setDuration(140L).start()
         renderCurrent()
+        SpringPhysics.cancel(pillContainer, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(pillContainer, DynamicAnimation.ALPHA)
+        pillContainer.animate().cancel()
+        pillContainer.translationX = delta * dp(if (fromDrag) 32 else 22).toFloat()
+        pillContainer.alpha = 0.65f
+        SpringPhysics.animate(
+            pillContainer,
+            DynamicAnimation.TRANSLATION_X,
+            0f,
+            dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+            stiffness = SpringForce.STIFFNESS_MEDIUM
+        )
+        SpringPhysics.animate(
+            pillContainer,
+            DynamicAnimation.ALPHA,
+            1f,
+            dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+            stiffness = SpringForce.STIFFNESS_MEDIUM
+        )
     }
 
     fun submitCards(newCards: List<SmartspaceCard>) {
         if (newCards == cards) return
-        val prevCard = cards.getOrNull(currentIndex)
+        val prevCards = cards
+        val prevCard = prevCards.getOrNull(currentIndex)
+        val prevIds = prevCards.mapTo(HashSet(prevCards.size)) { it.id }
         cards = newCards
-        currentIndex = SmartspaceSelection.resolveIndex(prevCard, newCards, userSelectedCard)
+        currentIndex = SmartspaceSelection.resolveIndex(
+            previousCard = prevCard,
+            newCards = newCards,
+            userManuallySelected = userSelectedCard,
+            previousCardIds = prevIds
+        )
         if (currentIndex == 0) userSelectedCard = false
         renderCurrent()
     }
@@ -705,6 +704,173 @@ class SmartspaceView @JvmOverloads constructor(
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+    private inner class SwipeablePillLayout(context: Context) : LinearLayout(context) {
+        private var activePointerId = MotionEvent.INVALID_POINTER_ID
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var dragging = false
+        private var velocityTracker: VelocityTracker? = null
+
+        private fun addRawMovement(ev: MotionEvent) {
+            val tracker = velocityTracker ?: return
+            val copy = MotionEvent.obtain(ev)
+            copy.setLocation(ev.rawX, ev.rawY)
+            tracker.addMovement(copy)
+            copy.recycle()
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (cards.size <= 1) return false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePointerId = ev.getPointerId(0)
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    dragging = false
+                    SpringPhysics.cancel(this, DynamicAnimation.TRANSLATION_X)
+                    SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+                    recycleTracker()
+                    velocityTracker = VelocityTracker.obtain()
+                    addRawMovement(ev)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return false
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    addRawMovement(ev)
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (SmartspaceSwipeMath.shouldInterceptHorizontal(dx, dy, touchSlop.toFloat())) {
+                        dragging = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        return true
+                    }
+                    if (abs(dy) > touchSlop * 0.8f && abs(dy) > abs(dx) * 1.3f) {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    dragging = false
+                    recycleTracker()
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (cards.size <= 1) return super.onTouchEvent(event)
+            addRawMovement(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePointerId = event.getPointerId(0)
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    dragging = false
+                    SpringPhysics.cancel(this, DynamicAnimation.TRANSLATION_X)
+                    SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+                    recycleTracker()
+                    velocityTracker = VelocityTracker.obtain()
+                    addRawMovement(event)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return super.onTouchEvent(event) || true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging) {
+                        if (SmartspaceSwipeMath.shouldInterceptHorizontal(dx, dy, touchSlop.toFloat())) {
+                            dragging = true
+                            isPressed = false
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                        } else if (abs(dy) > touchSlop * 0.8f && abs(dy) > abs(dx) * 1.3f) {
+                            parent?.requestDisallowInterceptTouchEvent(false)
+                            return super.onTouchEvent(event)
+                        } else {
+                            return super.onTouchEvent(event)
+                        }
+                    }
+                    val maxDrag = (width.takeIf { it > 0 }?.toFloat() ?: dp(280).toFloat()) * 0.35f
+                    translationX = (dx * 0.52f).coerceIn(-maxDrag, maxDrag)
+                    val progress = (abs(dx) / max(1f, maxDrag * 1.8f)).coerceIn(0f, 1f)
+                    alpha = 1f - progress * 0.30f
+                    return true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    val wasDragging = dragging
+                    val dx = event.rawX - downRawX
+                    velocityTracker?.computeCurrentVelocity(1000)
+                    val vx = velocityTracker?.xVelocity ?: 0f
+                    recycleTracker()
+                    dragging = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    if (wasDragging) {
+                        isPressed = false
+                        val shouldFlip = SmartspaceSwipeMath.shouldCommitSwipe(
+                            dx = dx,
+                            velocityX = vx,
+                            minDistancePx = dp(22).toFloat(),
+                            minFlickDistancePx = dp(10).toFloat()
+                        )
+                        if (shouldFlip) {
+                            cycleCard(if (dx < 0f) +1 else -1, fromDrag = true)
+                        } else {
+                            settleBack()
+                        }
+                        return true
+                    }
+                    return super.onTouchEvent(event)
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = dragging
+                    recycleTracker()
+                    dragging = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    if (wasDragging) {
+                        settleBack()
+                        return true
+                    }
+                    return super.onTouchEvent(event)
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+
+        private fun settleBack() {
+            SpringPhysics.animate(
+                this,
+                DynamicAnimation.TRANSLATION_X,
+                0f,
+                dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                stiffness = SpringForce.STIFFNESS_MEDIUM
+            )
+            SpringPhysics.animate(
+                this,
+                DynamicAnimation.ALPHA,
+                1f,
+                dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
+                stiffness = SpringForce.STIFFNESS_MEDIUM
+            )
+        }
+
+        private fun recycleTracker() {
+            velocityTracker?.recycle()
+            velocityTracker = null
+        }
+
+        override fun onDetachedFromWindow() {
+            recycleTracker()
+            super.onDetachedFromWindow()
+        }
+    }
 
     /**
      * Pure-View Android 16–18 Live Updates segmented progress track with milestone checkpoints.

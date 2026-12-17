@@ -232,7 +232,12 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
         return hasVerticallyScrollableDescendant(this, -dy)
     }
 
+    fun canScrollVerticallyAt(xInHost: Float, yInHost: Float, dy: Int): Boolean {
+        return hasVerticallyScrollableDescendantAt(this, xInHost, yInHost, -dy)
+    }
+
     private fun hasVerticallyScrollableDescendant(view: View, scrollDirection: Int): Boolean {
+        if (view.visibility != VISIBLE) return false
         if (view !== this && view.canScrollVertically(scrollDirection)) {
             return true
         }
@@ -240,6 +245,36 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
             for (i in 0 until view.childCount) {
                 if (hasVerticallyScrollableDescendant(view.getChildAt(i), scrollDirection)) {
                     return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun hasVerticallyScrollableDescendantAt(
+        view: View,
+        xInView: Float,
+        yInView: Float,
+        scrollDirection: Int
+    ): Boolean {
+        if (view.visibility != VISIBLE) return false
+        if (view !== this && view.canScrollVertically(scrollDirection)) {
+            return true
+        }
+        if (view is ViewGroup) {
+            val sx = xInView + view.scrollX
+            val sy = yInView + view.scrollY
+            for (i in view.childCount - 1 downTo 0) {
+                val child = view.getChildAt(i)
+                if (child.visibility != VISIBLE) continue
+                val left = child.left + child.translationX
+                val top = child.top + child.translationY
+                val right = child.right + child.translationX
+                val bottom = child.bottom + child.translationY
+                if (sx >= left && sx <= right && sy >= top && sy <= bottom) {
+                    if (hasVerticallyScrollableDescendantAt(child, sx - left, sy - top, scrollDirection)) {
+                        return true
+                    }
                 }
             }
         }

@@ -23,6 +23,8 @@ import com.orbit.launcher.smartspace.OtpAlert
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
 import com.orbit.launcher.smartspace.SmartspaceSelection
+import com.orbit.launcher.smartspace.SmartspaceSwipeMath
+import com.orbit.launcher.widgets.WidgetStackSwipeMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -602,5 +604,105 @@ class SmartspacePriorityTest {
         val liveCard = cards.filterIsInstance<SmartspaceCard.LiveActivityCard>().single()
         assertEquals(1, liveCard.priorityRank)
         assertEquals("IND 245/3", liveCard.chipText)
+    }
+
+    @Test
+    fun manualSmartspaceSwipeDoesNotSnapBackWhenExistingUrgentCardUpdatesOrTrackChanges() {
+        val live1 = SmartspaceCard.LiveActivityCard(
+            key = "live_score",
+            packageName = "com.cricbuzz.android",
+            appLabel = "Cricbuzz",
+            title = "IND 245/3",
+            text = "41.2 ov"
+        )
+        val live1Updated = live1.copy(title = "IND 249/3", text = "41.3 ov")
+        val mediaTrack1 = SmartspaceCard.MediaCard("Song A", "Artist A", isPlaying = true)
+        val mediaTrack2 = SmartspaceCard.MediaCard("Song B", "Artist B", isPlaying = true)
+        val bt = SmartspaceCard.BtBatteryCard("Pixel Buds", 85)
+        val newMeeting = SmartspaceCard.MeetingNowCard(99L, "Standup", 1000L, 2000L, null)
+
+        val initialCards = listOf(live1, mediaTrack1, bt)
+        val initialIds = initialCards.map { it.id }.toSet()
+
+        // User swiped past existing rank-1 LiveActivityCard to MediaCard; live score updates -> must NOT snap back to 0!
+        assertEquals(
+            1,
+            SmartspaceSelection.resolveIndex(
+                previousCard = mediaTrack1,
+                newCards = listOf(live1Updated, mediaTrack1, bt),
+                userManuallySelected = true,
+                previousCardIds = initialIds
+            )
+        )
+
+        // While pinned on MediaCard, track advances from Song A to Song B -> stays pinned on MediaCard!
+        assertEquals(
+            1,
+            SmartspaceSelection.resolveIndex(
+                previousCard = mediaTrack1,
+                newCards = listOf(live1Updated, mediaTrack2, bt),
+                userManuallySelected = true,
+                previousCardIds = initialIds
+            )
+        )
+
+        // A genuinely brand-new rank <= 1 urgent card arrives -> surfaces at index 0
+        assertEquals(
+            0,
+            SmartspaceSelection.resolveIndex(
+                previousCard = bt,
+                newCards = listOf(newMeeting, live1Updated, mediaTrack2, bt),
+                userManuallySelected = true,
+                previousCardIds = initialIds
+            )
+        )
+    }
+
+    @Test
+    fun smartspaceAndWidgetStackSwipeMathHandleFlicksAndThumbArcsReliably() {
+        // Smartspace horizontal swipe math
+        assertTrue(SmartspaceSwipeMath.shouldInterceptHorizontal(dx = -16f, dy = 4f, touchSlopPx = 24f))
+        assertFalse(SmartspaceSwipeMath.shouldInterceptHorizontal(dx = 8f, dy = 22f, touchSlopPx = 24f))
+        assertTrue(SmartspaceSwipeMath.shouldCommitSwipe(dx = -70f, velocityX = 0f, minDistancePx = 66f, minFlickDistancePx = 30f))
+        assertTrue(SmartspaceSwipeMath.shouldCommitSwipe(dx = -34f, velocityX = -520f, minDistancePx = 66f, minFlickDistancePx = 30f))
+        // User started swiping left then pulled back right -> velocity disagrees -> do not commit
+        assertFalse(SmartspaceSwipeMath.shouldCommitSwipe(dx = -34f, velocityX = 600f, minDistancePx = 66f, minFlickDistancePx = 30f))
+
+        // WidgetStack vertical swipe math (including slightly angled one-handed thumb swipe up)
+        assertTrue(WidgetStackSwipeMath.shouldInterceptVertical(dx = 16f, dy = -18f, touchSlopPx = 24f))
+        assertFalse(WidgetStackSwipeMath.shouldInterceptVertical(dx = 30f, dy = -12f, touchSlopPx = 24f))
+        assertTrue(
+            WidgetStackSwipeMath.shouldCommitSwipe(
+                rawDy = -30f,
+                velocityY = -450f,
+                stageHeightPx = 540f,
+                minDistanceCapPx = 66f,
+                minFlickDistancePx = 24f
+            )
+        )
+        assertTrue(
+            WidgetStackSwipeMath.shouldCommitSwipe(
+                rawDy = -68f,
+                velocityY = 0f,
+                stageHeightPx = 540f,
+                minDistanceCapPx = 66f,
+                minFlickDistancePx = 24f
+            )
+        )
+        // Reversing direction before lift cancels cleanly
+        assertFalse(
+            WidgetStackSwipeMath.shouldCommitSwipe(
+                rawDy = -30f,
+                velocityY = 500f,
+                stageHeightPx = 540f,
+                minDistanceCapPx = 66f,
+                minFlickDistancePx = 24f
+            )
+        )
+
+        // Edge-rail override lets scrollable widgets still be swiped on the right dot rail or top/bottom edges
+        assertTrue(WidgetStackSwipeMath.isInSwipeEdgeRail(x = 340f, y = 120f, width = 360f, height = 240f, rightRailPx = 36f, verticalEdgePx = 18f))
+        assertTrue(WidgetStackSwipeMath.isInSwipeEdgeRail(x = 180f, y = 12f, width = 360f, height = 240f, rightRailPx = 36f, verticalEdgePx = 18f))
+        assertFalse(WidgetStackSwipeMath.isInSwipeEdgeRail(x = 180f, y = 120f, width = 360f, height = 240f, rightRailPx = 36f, verticalEdgePx = 18f))
     }
 }

@@ -73,6 +73,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private enum class TouchMode {
         IDLE,
         HORIZONTAL_PAGER,
+        SMARTSPACE_HORIZONTAL,
         SWIPE_DOWN,
         SWIPE_UP,
         WIDGET_VERTICAL,
@@ -97,6 +98,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private val spacer = View(context)
     private val unifiedGrid = HomeCellGrid(context)
     private val widgetViews = LinkedHashMap<String, WidgetStackView>()
+    private val boundWidgetsById = HashMap<String, HomeWidgetItem>()
     private val largeFolderViews = LinkedHashMap<String, LargeFolderTileView>()
 
     private var widgetHost: OrbitWidgetHost? = null
@@ -112,6 +114,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private var interceptDownX = 0f
     private var interceptDownY = 0f
     private var interceptDownInWidget = false
+    private var interceptDownInSmartspace = false
     private var interceptDownOnSwipeDownTile = false
     private var swipeDownTriggered = false
     private var touchMode = TouchMode.IDLE
@@ -301,7 +304,7 @@ class HomeCockpitView @JvmOverloads constructor(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                if (editMode || isInWidgetPlacementMode() || e1 == null) return false
+                if (editMode || isInWidgetPlacementMode() || interceptDownInWidget || e1 == null) return false
                 val dy = e2.y - e1.y
                 val dx = e2.x - e1.x
                 if (dy > dp(24) && dy > abs(dx) * 0.65f) {
@@ -979,8 +982,7 @@ class HomeCockpitView @JvmOverloads constructor(
             append(prefs.blurEnabled).append('|')
             for (w in effectiveWidgets) {
                 append("W:").append(w.id).append('@').append(w.col).append(',').append(w.row)
-                    .append(',').append(w.colSpan).append('x').append(w.rowSpan)
-                    .append('#').append(w.activeIndex).append(':')
+                    .append(',').append(w.colSpan).append('x').append(w.rowSpan).append(':')
                 w.widgetIds.forEach { append(it).append(',') }
                 append(';')
             }
@@ -1009,6 +1011,10 @@ class HomeCockpitView @JvmOverloads constructor(
         }
 
         if (sig == lastGridSignature) {
+            for (w in effectiveWidgets) {
+                boundWidgetsById[w.id] = w
+                widgetViews[w.id]?.syncActiveIndexFromStore(w.activeIndex)
+            }
             if (!editMode) {
                 for (i in renderedTiles.indices) {
                     val item = renderedItems.getOrNull(i) ?: continue
@@ -1023,11 +1029,13 @@ class HomeCockpitView @JvmOverloads constructor(
 
         val activeWidgetKeys = effectiveWidgets.mapTo(HashSet()) { it.id }
         widgetViews.keys.retainAll(activeWidgetKeys)
+        boundWidgetsById.keys.retainAll(activeWidgetKeys)
         val colWForWidgets = ((unifiedGrid.width.takeIf { it > 0 } ?: (width - dp(32)).coerceAtLeast(dp(220))) / cols.coerceAtLeast(1)).coerceAtLeast(1)
         val widgetIns = unifiedGrid.widgetInsets(colWForWidgets, cellH)
         val showWidgetLabels = prefs.showHomeLabels
         val widgetLabelBand = if (showWidgetLabels) unifiedGrid.widgetLabelBandPx(colWForWidgets, cellH) else 0
         for (w in effectiveWidgets) {
+            boundWidgetsById[w.id] = w
             val wv = widgetViews.getOrPut(w.id) {
                 WidgetStackView(context).also { created ->
                     val host = widgetHost
@@ -1047,11 +1055,12 @@ class HomeCockpitView @JvmOverloads constructor(
                     dismissedEmpty = true
                 )
             )
-            wv.onOpenStackMenu = { onOpenWidgetMenu?.invoke(w) }
-            wv.onCycleWidget = { nextIdx -> onCycleWidgetItem?.invoke(w.id, nextIdx) }
+            val wid = w.id
+            wv.onOpenStackMenu = { onOpenWidgetMenu?.invoke(boundWidgetsById[wid] ?: w) }
+            wv.onCycleWidget = { nextIdx -> onCycleWidgetItem?.invoke(wid, nextIdx) }
             wv.onWidgetLongPressArmed = { _, _ ->
                 if (!isInWidgetPlacementMode()) {
-                    onWidgetLongPressArmed?.invoke(w, wv)
+                    onWidgetLongPressArmed?.invoke(boundWidgetsById[wid] ?: w, wv)
                 }
             }
             wv.onWidgetLongPressRelease = {
@@ -1062,7 +1071,7 @@ class HomeCockpitView @JvmOverloads constructor(
                 wv.getLocationInWindow(loc)
                 val offX = (rawX - loc[0]).coerceIn(0f, wv.width.toFloat())
                 val offY = (rawY - loc[1]).coerceIn(0f, wv.height.toFloat())
-                onBeginWidgetDrag?.invoke(w, wv, rawX, rawY, offX, offY) == true
+                onBeginWidgetDrag?.invoke(boundWidgetsById[wid] ?: w, wv, rawX, rawY, offX, offY) == true
             }
             applyWidgetEditVisual(wv, editMode)
             unifiedGrid.addView(
@@ -1314,6 +1323,13 @@ class HomeCockpitView @JvmOverloads constructor(
         return false
     }
 
+    private fun isPointInSwipeableSmartspace(x: Float, y: Float): Boolean {
+        if (!isPrimaryPage || !smartspaceView.canSwipeCards()) return false
+        val r = rectInSelf(smartspaceView)
+        if (x !in r.left..r.right || y !in r.top..r.bottom) return false
+        return smartspaceView.isPointInSwipeArea(x - r.left, y - r.top)
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (isInWidgetPlacementMode()) {
             return super.dispatchTouchEvent(ev)
@@ -1376,6 +1392,7 @@ class HomeCockpitView @JvmOverloads constructor(
                     interceptDownX = ev.x
                     interceptDownY = ev.y
                     interceptDownInWidget = isPointInAnyClaimingWidget(ev.x, ev.y)
+                    interceptDownInSmartspace = isPointInSwipeableSmartspace(ev.x, ev.y)
                     interceptDownOnSwipeDownTile = findRenderedTileAt(ev.x, ev.y).let { idx ->
                         idx >= 0 && renderedTiles[idx].hasSwipeDownShortcut
                     }
@@ -1386,9 +1403,24 @@ class HomeCockpitView @JvmOverloads constructor(
                     if (touchMode == TouchMode.IDLE && armedDragIndex < 0) {
                         val dx = ev.x - interceptDownX
                         val dy = ev.y - interceptDownY
-                        if (abs(dx) > touchSlop * 0.55f || abs(dy) > touchSlop * 0.55f) {
+                        if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
                             when {
-                                abs(dx) >= abs(dy) * 1.1f -> {
+                                // Smartspace horizontal card carousel claims horizontal swipes over ViewPager2
+                                interceptDownInSmartspace && abs(dx) > touchSlop * 0.45f && abs(dx) > abs(dy) * 1.05f -> {
+                                    touchMode = TouchMode.SMARTSPACE_HORIZONTAL
+                                    cancelGestureDetector(ev)
+                                    parent?.requestDisallowInterceptTouchEvent(true)
+                                }
+
+                                // Stacked/scrollable widgets claim vertical swipes eagerly even on slightly angled thumb arcs
+                                interceptDownInWidget && abs(dy) > touchSlop * 0.50f && abs(dy) >= abs(dx) * 0.85f -> {
+                                    touchMode = TouchMode.WIDGET_VERTICAL
+                                    cancelGestureDetector(ev)
+                                    parent?.requestDisallowInterceptTouchEvent(true)
+                                }
+
+                                // Inside a stacked widget, require unmistakable horizontal intent before handing off to ViewPager2
+                                interceptDownInWidget && abs(dx) > touchSlop * 1.15f && abs(dx) >= abs(dy) * 1.5f -> {
                                     touchMode = TouchMode.HORIZONTAL_PAGER
                                     cancelGestureDetector(ev)
                                     widgetViews.values.forEach { it.cancelAllPendingTouch() }
@@ -1398,7 +1430,19 @@ class HomeCockpitView @JvmOverloads constructor(
                                     parent?.requestDisallowInterceptTouchEvent(false)
                                 }
 
-                                !interceptDownInWidget && !interceptDownOnSwipeDownTile && dy > 0f && dy > abs(dx) * 0.6f -> {
+                                !interceptDownInWidget && !interceptDownInSmartspace &&
+                                    abs(dx) > touchSlop * 0.55f && abs(dx) >= abs(dy) * 1.1f -> {
+                                    touchMode = TouchMode.HORIZONTAL_PAGER
+                                    cancelGestureDetector(ev)
+                                    widgetViews.values.forEach { it.cancelAllPendingTouch() }
+                                    for (i in renderedTiles.indices) {
+                                        renderedTiles[i].cancelPendingLongPress()
+                                    }
+                                    parent?.requestDisallowInterceptTouchEvent(false)
+                                }
+
+                                !interceptDownInWidget && !interceptDownOnSwipeDownTile &&
+                                    dy > touchSlop * 0.55f && dy > abs(dx) * 0.6f -> {
                                     touchMode = TouchMode.SWIPE_DOWN
                                     swipeDownTriggered = false
                                     cancelGestureDetector(ev)
@@ -1408,15 +1452,10 @@ class HomeCockpitView @JvmOverloads constructor(
                                     }
                                 }
 
-                                !interceptDownInWidget && dy < 0f && abs(dy) > abs(dx) * 1.15f -> {
+                                !interceptDownInWidget && dy < -touchSlop * 0.55f && abs(dy) > abs(dx) * 1.15f -> {
                                     touchMode = TouchMode.SWIPE_UP
                                     cancelGestureDetector(ev)
                                     widgetViews.values.forEach { it.cancelAllPendingTouch() }
-                                }
-
-                                interceptDownInWidget && abs(dy) > touchSlop * 0.7f -> {
-                                    touchMode = TouchMode.WIDGET_VERTICAL
-                                    cancelGestureDetector(ev)
                                 }
                             }
                         }
@@ -1434,6 +1473,7 @@ class HomeCockpitView @JvmOverloads constructor(
             multiTouchActive = false
             multiTouchFired = false
             interceptDownInWidget = false
+            interceptDownInSmartspace = false
             interceptDownOnSwipeDownTile = false
             parent?.requestDisallowInterceptTouchEvent(false)
         }
