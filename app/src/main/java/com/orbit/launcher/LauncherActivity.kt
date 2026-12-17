@@ -1103,6 +1103,8 @@ class LauncherActivity : AppCompatActivity() {
                     appLabel = entry.label,
                     durationMinutes = graceMinutes
                 )
+            } else {
+                graph.mindfulTimer.grantUntimedPass(entry.key.packageName)
             }
             graph.appLauncher.launch(entry, anchor)
         }

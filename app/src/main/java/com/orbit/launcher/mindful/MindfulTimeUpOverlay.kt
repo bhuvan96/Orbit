@@ -1,5 +1,6 @@
 package com.orbit.launcher.mindful
 
+import android.animation.ValueAnimator
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -15,6 +16,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -32,14 +34,16 @@ import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.roundToInt
 
 /**
- * Full-screen frosted/blurred Mindful Time-Up overlay drawn directly over the active timed app
- * (e.g., Instagram) via TYPE_APPLICATION_OVERLAY + Android 12+ hardware cross-window blur.
+ * Full-screen frosted/blurred Mindful overlay drawn directly over the active app
+ * (e.g., Instagram or a deep-linked Threads window) via TYPE_APPLICATION_OVERLAY +
+ * Android 12+ hardware cross-window blur.
  *
- * Mirrors Orbit's Mindful Pause card language and lets the user deliberately choose:
- * - Close & Go Home (primary)
- * - +5 min (starts a fresh 5-minute Mindful timer and unblurs the app)
- * - +15 min (starts a fresh 15-minute Mindful timer and unblurs the app)
- * - Keep Using (dismisses the check-in with no further timer)
+ * Supports two intentional modes:
+ * 1. [show]: "Time's Up" check-in when a timed session finishes
+ *    (Close & Go Home / +5 min / +15 min / Keep using).
+ * 2. [showPauseCheckIn]: "Mindful Pause" entry check-in when a Mindful app is opened via
+ *    deep link (e.g. Threads from Instagram), notification, or Recents
+ *    (2-second breathing bar, Stay Focused / Open 5m / Open 15m / Just once).
  *
  * Safety & zero-drain guarantees:
  * - Zero background services, zero polling loops, zero lingering receivers.
@@ -54,6 +58,7 @@ class MindfulTimeUpOverlay(context: Context) {
 
     private var rootView: FrameLayout? = null
     private var cardView: LinearLayout? = null
+    private var breathAnimator: ValueAnimator? = null
     private var currentTargetPackage: String? = null
     private var screenOffReceiverRegistered = false
     private var foregroundObserver: ((String) -> Unit)? = null
@@ -65,6 +70,8 @@ class MindfulTimeUpOverlay(context: Context) {
     private var isDismissing = false
 
     val isShowing: Boolean get() = isAttached
+
+    fun isShowingFor(packageName: String): Boolean = isAttached && currentTargetPackage == packageName
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -81,6 +88,57 @@ class MindfulTimeUpOverlay(context: Context) {
         onGoHome: () -> Unit,
         onExtend: (Int) -> Unit,
         onKeepUsing: () -> Unit
+    ): Boolean = showInternal(
+        packageName = packageName,
+        appLabel = appLabel,
+        badgeText = "MINDFUL CHECK-IN",
+        titleText = "${durationMinutes}m up in $appLabel",
+        subtitleText = "Take a breath — what would you like to do?",
+        primaryLabel = "Close & Go Home",
+        showBreathBar = false,
+        backAction = onKeepUsing,
+        onPrimary = onGoHome,
+        choices = listOf(
+            "+5 min" to { onExtend(5) },
+            "+15 min" to { onExtend(15) },
+            "Keep using" to onKeepUsing
+        )
+    )
+
+    fun showPauseCheckIn(
+        packageName: String,
+        appLabel: String,
+        onStayFocused: () -> Unit,
+        onOpenTimed: (Int) -> Unit,
+        onOpenOnce: () -> Unit
+    ): Boolean = showInternal(
+        packageName = packageName,
+        appLabel = appLabel,
+        badgeText = "MINDFUL PAUSE",
+        titleText = "Pause before $appLabel",
+        subtitleText = "Take a 2-second breath — is opening this intentional?",
+        primaryLabel = "Stay Focused",
+        showBreathBar = true,
+        backAction = onStayFocused,
+        onPrimary = onStayFocused,
+        choices = listOf(
+            "Open 5m" to { onOpenTimed(5) },
+            "Open 15m" to { onOpenTimed(15) },
+            "Just once" to onOpenOnce
+        )
+    )
+
+    private fun showInternal(
+        packageName: String,
+        appLabel: String,
+        badgeText: String,
+        titleText: String,
+        subtitleText: String,
+        primaryLabel: String,
+        showBreathBar: Boolean,
+        backAction: () -> Unit,
+        onPrimary: () -> Unit,
+        choices: List<Pair<String, () -> Unit>>
     ): Boolean {
         if (!Settings.canDrawOverlays(appContext) || windowManager == null) {
             return false
@@ -102,7 +160,7 @@ class MindfulTimeUpOverlay(context: Context) {
         val root = object : FrameLayout(themedCtx) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    dismiss(immediate = false) { onKeepUsing() }
+                    dismiss(immediate = false) { backAction() }
                     return true
                 }
                 return super.dispatchKeyEvent(event)
@@ -111,7 +169,6 @@ class MindfulTimeUpOverlay(context: Context) {
             isClickable = true
             isFocusable = true
             isFocusableInTouchMode = true
-            // Crisp translucent veil over hardware blur, or rich frosted scrim when system blurs are off
             val scrimColor = when {
                 supportsCrossWindowBlur && palette.isNightMode -> 0x58080A0F
                 supportsCrossWindowBlur -> 0x48EDF0F7
@@ -152,7 +209,7 @@ class MindfulTimeUpOverlay(context: Context) {
 
         // Calm status badge pill
         val badgeView = TextView(themedCtx).apply {
-            text = "MINDFUL CHECK-IN"
+            text = badgeText
             textSize = 11f
             letterSpacing = 0.08f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
@@ -171,25 +228,52 @@ class MindfulTimeUpOverlay(context: Context) {
         })
 
         val titleView = TextView(themedCtx).apply {
-            text = "${durationMinutes}m up in $appLabel"
+            text = titleText
             textSize = 20f
             gravity = Gravity.CENTER
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setTextColor(palette.onSurface)
         }
         val subtitleView = TextView(themedCtx).apply {
-            text = "Take a breath — what would you like to do?"
+            text = subtitleText
             textSize = 13.5f
             gravity = Gravity.CENTER
             setTextColor(palette.onSurfaceVariant)
-            setPadding(dp(8), dp(6), dp(8), dp(20))
+            setPadding(dp(8), dp(6), dp(8), if (showBreathBar) dp(14) else dp(20))
         }
         card.addView(titleView)
         card.addView(subtitleView)
 
-        // Primary CTA: Close & Go Home
-        val goHomeBtn = TextView(themedCtx).apply {
-            text = "Close & Go Home"
+        var breathTrack: FrameLayout? = null
+        var breathFill: View? = null
+        if (showBreathBar) {
+            val track = FrameLayout(themedCtx).apply {
+                clipToOutline = true
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(3).toFloat()
+                    setColor(palette.surfaceContainerHighest)
+                }
+            }
+            val fill = View(themedCtx).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(3).toFloat()
+                    setColor(palette.primary)
+                }
+            }
+            track.addView(fill, FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT))
+            card.addView(track, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(6)
+            ).apply {
+                bottomMargin = dp(18)
+            })
+            breathTrack = track
+            breathFill = fill
+        }
+
+        // Primary CTA (always enabled immediately)
+        val primaryBtn = TextView(themedCtx).apply {
+            text = primaryLabel
             textSize = 15f
             gravity = Gravity.CENTER
             minHeight = dp(52)
@@ -199,26 +283,22 @@ class MindfulTimeUpOverlay(context: Context) {
             setTextColor(palette.onPrimaryContainer)
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.CONFIRM)
-                dismiss(immediate = false) { onGoHome() }
+                dismiss(immediate = false) { onPrimary() }
             }
         }
-        card.addView(goHomeBtn, LinearLayout.LayoutParams(
+        card.addView(primaryBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply {
             bottomMargin = dp(10)
         })
 
-        // Secondary action row: +5 min | +15 min | Keep using
+        // Secondary action row
         val choiceRow = LinearLayout(themedCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val choices = listOf(
-            "+5 min" to { onExtend(5) },
-            "+15 min" to { onExtend(15) },
-            "Keep using" to { onKeepUsing() }
-        )
+        val choiceButtons = ArrayList<TextView>(choices.size)
         choices.forEachIndexed { idx, (label, action) ->
             val btn = TextView(themedCtx).apply {
                 text = label
@@ -229,11 +309,16 @@ class MindfulTimeUpOverlay(context: Context) {
                 setPadding(dp(8), dp(12), dp(8), dp(12))
                 background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
                 setTextColor(palette.onSurfaceVariant)
+                if (showBreathBar) {
+                    isEnabled = false
+                    alpha = 0.42f
+                }
                 setOnClickListener {
                     OrbitUi.haptic(this, HapticPreset.TAP)
                     dismiss(immediate = false) { action() }
                 }
             }
+            choiceButtons += btn
             choiceRow.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (idx < choices.lastIndex) marginEnd = dp(8)
             })
@@ -310,10 +395,39 @@ class MindfulTimeUpOverlay(context: Context) {
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
 
+        if (showBreathBar && breathTrack != null && breathFill != null) {
+            breathAnimator?.cancel()
+            var actionsUnlocked = false
+            breathAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = BREATH_DURATION_MS
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { anim ->
+                    val frac = anim.animatedValue as Float
+                    val w = breathTrack.width
+                    if (w > 0) {
+                        breathFill.layoutParams = breathFill.layoutParams.apply {
+                            width = (w * frac).roundToInt().coerceAtLeast(1)
+                        }
+                        breathFill.requestLayout()
+                    }
+                    if (!actionsUnlocked && frac >= 0.85f) {
+                        actionsUnlocked = true
+                        choiceButtons.forEach { btn ->
+                            btn.isEnabled = true
+                            btn.alpha = 1f
+                        }
+                    }
+                }
+                start()
+            }
+        }
+
         return true
     }
 
     fun dismiss(immediate: Boolean = false, afterDismiss: (() -> Unit)? = null) {
+        breathAnimator?.cancel()
+        breathAnimator = null
         if (!isAttached) {
             afterDismiss?.invoke()
             return
@@ -345,6 +459,8 @@ class MindfulTimeUpOverlay(context: Context) {
     }
 
     private fun detachNow() {
+        breathAnimator?.cancel()
+        breathAnimator = null
         unregisterSafetyGuards()
         val root = rootView
         rootView = null
@@ -393,5 +509,6 @@ class MindfulTimeUpOverlay(context: Context) {
 
     companion object {
         private const val BLUR_BEHIND_RADIUS_PX = 64
+        private const val BREATH_DURATION_MS = 2_200L
     }
 }

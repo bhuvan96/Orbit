@@ -43,7 +43,11 @@ class AppGraph(app: Application) {
     val bluetoothSource = BluetoothBatterySource(app)
     val audioOutputSource = AudioOutputSource(app)
     val localSignalsSource = LocalSystemSignalsSource(app)
-    val mindfulTimer = MindfulTimerManager(app) { store.prefs.value.mindfulAutoReturnHome }
+    val mindfulTimer = MindfulTimerManager(
+        context = app,
+        autoReturnHomeProvider = { store.prefs.value.mindfulAutoReturnHome },
+        mindfulPackagesProvider = { store.prefs.value.mindfulPackages }
+    )
     val appLauncher = AppLauncher(app, store) {
         audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
     }

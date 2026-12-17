@@ -821,11 +821,11 @@ class SettingsActivity : AppCompatActivity() {
         val overlayOn = Settings.canDrawOverlays(this)
         ui.addActionRow(
             iconRes = R.drawable.ic_shield,
-            title = "Blurred Time's Up Check-In",
+            title = "Blurred In-App Mindful Check-In",
             subtitle = if (overlayOn) {
-                "Active — blurs the timed app itself and lets you choose next steps (no notification)"
+                "Active — blurs timed apps when time's up & catches deep links/Recents (60s away reset)"
             } else {
-                "Enable 'Display over other apps' to blur the app instead of posting a notification"
+                "Enable 'Display over other apps' to blur apps on time's up & deep links instead of notifying"
             },
             chipText = if (overlayOn) "Active" else "Enable",
             chipAccent = !overlayOn,

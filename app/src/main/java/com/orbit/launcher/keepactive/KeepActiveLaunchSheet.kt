@@ -42,7 +42,7 @@ object KeepActiveLaunchSheet {
         val hasOverlayPerm = Settings.canDrawOverlays(context)
         val hasAccPerm = OrbitAccessibilityService.isEnabled(context)
 
-        OrbitUi.createBottomSheet(
+        val sheetDialog = OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
             title = "Keep ${entry.label} Active",
@@ -325,11 +325,16 @@ object KeepActiveLaunchSheet {
             }
             col.addView(startBtn, LinearLayout.LayoutParams(LayoutParamsMatch, LinearLayout.LayoutParams.WRAP_CONTENT))
 
+            togglesHost.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
+                if (hasFocus) renderToggles()
+            }
+
             // Suppress unused warning on initial permission snapshots if needed
             if (!hasOverlayPerm && !hasAccPerm) {
                 tipText.append("\nGrant Overlay & Accessibility above for full Pocket Shield + micro-scroll.")
             }
         }
+        sheetDialog.show()
     }
 
     private const val LayoutParamsMatch = LinearLayout.LayoutParams.MATCH_PARENT
