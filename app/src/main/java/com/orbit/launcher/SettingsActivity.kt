@@ -36,7 +36,10 @@ import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SmartspacePosition
 import com.orbit.launcher.core.SpringPhysics
+import com.orbit.launcher.core.TemperaturePlacement
+import com.orbit.launcher.keepactive.KeepActiveLaunchSheet
 import com.orbit.launcher.screenshot.ScreenshotHelper
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.workspace.AppPickerSheet
@@ -684,19 +687,68 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun renderSmartspacePage(prefs: OrbitPrefs) {
+        ui.addActionRow(
+            iconRes = R.drawable.ic_tune,
+            title = "Smartspace Position",
+            subtitle = if (prefs.smartspacePosition == SmartspacePosition.BOTTOM) {
+                "Anchored right above Dock for one-handed thumb reach"
+            } else {
+                "Classic top-of-screen placement"
+            },
+            chipText = prefs.smartspacePosition.displayName,
+            chipAccent = true,
+            pos = OrbitUi.SegmentPos.TOP
+        ) {
+            val next = if (prefs.smartspacePosition == SmartspacePosition.TOP) {
+                SmartspacePosition.BOTTOM
+            } else {
+                SmartspacePosition.TOP
+            }
+            graph.store.updatePrefs { it.copy(smartspacePosition = next) }
+            rebuildUi()
+        }
+
+        val liveWeather = graph.smartspace.weather.value
+        val tempSubtitle = when {
+            prefs.smartspaceTemperaturePlacement == TemperaturePlacement.OFF ->
+                "Hidden — zero internet used"
+            liveWeather != null ->
+                "Detected on-device: ${liveWeather.displayLine()} (zero internet)"
+            OrbitNotificationListener.isEnabled(this) ->
+                "Reads on-device weather notifications (Pixel/Google/Samsung/Breezy)"
+            else ->
+                "Enable Notification Access to read on-device weather notifications"
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_weather,
+            title = "Temperature Display",
+            subtitle = tempSubtitle,
+            chipText = prefs.smartspaceTemperaturePlacement.displayName,
+            chipAccent = prefs.smartspaceTemperaturePlacement != TemperaturePlacement.OFF,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) {
+            val next = when (prefs.smartspaceTemperaturePlacement) {
+                TemperaturePlacement.BELOW_DATE -> TemperaturePlacement.ABOVE_DATE
+                TemperaturePlacement.ABOVE_DATE -> TemperaturePlacement.OFF
+                TemperaturePlacement.OFF -> TemperaturePlacement.BELOW_DATE
+            }
+            graph.store.updatePrefs { it.copy(smartspaceTemperaturePlacement = next) }
+            rebuildUi()
+        }
+
         ui.addSwitch(
             iconRes = R.drawable.ic_sparkle,
             title = "Dashboard Feed Page",
             subtitle = "Swipe left from Home for Media, Agenda, Notes & Battery",
             checked = prefs.showFeedPage,
-            pos = OrbitUi.SegmentPos.TOP
+            pos = OrbitUi.SegmentPos.MIDDLE
         ) { on ->
             graph.store.updatePrefs { it.copy(showFeedPage = on) }
         }
         ui.addSwitch(
             iconRes = R.drawable.ic_calendar,
             title = "Calendar Smartspace",
-            subtitle = "Upcoming meetings with instant Meet / Teams / Zoom Join",
+            subtitle = "Live meeting countdowns with instant Meet / Teams / Zoom Join",
             checked = prefs.smartspaceShowCalendar,
             pos = OrbitUi.SegmentPos.MIDDLE
         ) { on ->
@@ -713,15 +765,33 @@ class SettingsActivity : AppCompatActivity() {
         }
         ui.addSwitch(
             iconRes = R.drawable.ic_sparkle,
-            title = "OTP & Notification Smartspace",
-            subtitle = "1-tap verification code copy + unread badges",
+            title = "Live Activities & Priority Alerts",
+            subtitle = "Rides, sports, timers, calls & top 2 dismissable alerts",
             checked = prefs.smartspaceShowNotifications,
             pos = OrbitUi.SegmentPos.MIDDLE
         ) { on ->
             graph.store.updatePrefs { it.copy(smartspaceShowNotifications = on) }
         }
         ui.addSwitch(
+            iconRes = R.drawable.ic_alarm,
+            title = "Next Alarm",
+            subtitle = "Show upcoming alarm within the next 12 hours",
+            checked = prefs.smartspaceShowAlarm,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(smartspaceShowAlarm = on) }
+        }
+        ui.addSwitch(
             iconRes = R.drawable.ic_battery,
+            title = "Charging ETA & Low Battery",
+            subtitle = "Surface charge time remaining or low-battery warning (≤15%)",
+            checked = prefs.smartspaceShowBattery,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(smartspaceShowBattery = on) }
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_bluetooth,
             title = "Bluetooth Accessory Battery",
             subtitle = "Earbuds & watch battery level when connected",
             checked = prefs.smartspaceShowBluetooth,
@@ -770,6 +840,23 @@ class SettingsActivity : AppCompatActivity() {
                 rebuildUi()
             }
         }
+        val accOn = OrbitAccessibilityService.isEnabled(this)
+        ui.addSwitch(
+            iconRes = R.drawable.ic_timer,
+            title = "Auto-Return Home on Timer End",
+            subtitle = if (accOn) {
+                "Automatically return to Orbit & show Time's Up check-in when 5m/15m ends"
+            } else {
+                "Requires Orbit Accessibility (falls back to Heads-Up notification)"
+            },
+            checked = prefs.mindfulAutoReturnHome,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(mindfulAutoReturnHome = on) }
+            if (on && !OrbitAccessibilityService.isEnabled(this)) {
+                Toast.makeText(this, "Enable Orbit Accessibility in Permissions for Auto-Return Home", Toast.LENGTH_LONG).show()
+            }
+        }
         ui.addSwitch(
             iconRes = R.drawable.ic_headphones,
             title = "Context-Aware Audio Dock",
@@ -778,6 +865,88 @@ class SettingsActivity : AppCompatActivity() {
             pos = OrbitUi.SegmentPos.BOTTOM
         ) { on ->
             graph.store.updatePrefs { it.copy(smartAudioDockEnabled = on) }
+        }
+
+        // Keep-Active Presence Mode controls
+        ui.addSectionHeader("Keep-Active Mode (Pocket-Safe)")
+        ui.addActionRow(
+            iconRes = R.drawable.ic_timer,
+            title = "Start Keep-Active for an App",
+            subtitle = "Pick Webex, Teams, or any app to keep active on a timer",
+            chipText = "Launch",
+            chipAccent = true,
+            pos = OrbitUi.SegmentPos.TOP
+        ) {
+            val allApps = graph.catalog.snapshot.value.apps
+            AppPickerSheet.show(
+                context = this,
+                title = "Choose App to Keep Active",
+                actionLabel = "Continue",
+                apps = allApps,
+                iconPipeline = graph.iconPipeline,
+                showTitleInput = false,
+                preselectedKeys = emptySet(),
+                allowEmptyConfirm = false
+            ) { _, picked ->
+                val key = picked.firstOrNull() ?: return@show
+                val entry = allApps.firstOrNull { it.key == key } ?: return@show
+                KeepActiveLaunchSheet.show(this, entry, graph.store)
+            }
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_tune,
+            title = "Micro-Scroll Pulse Interval",
+            subtitle = "Gentle zero-tap scroll frequency while target app is open",
+            chipText = "Every ${prefs.keepActivePulseIntervalMinutes}m",
+            chipAccent = false,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) {
+            val next = when (prefs.keepActivePulseIntervalMinutes) {
+                1 -> 2
+                2 -> 3
+                3 -> 4
+                else -> 1
+            }
+            graph.store.updatePrefs { it.copy(keepActivePulseIntervalMinutes = next) }
+            rebuildUi()
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_shield,
+            title = "Pocket Touch-Lock Shield",
+            subtitle = if (Settings.canDrawOverlays(this)) {
+                "OLED pure-black overlay blocks accidental pocket touches"
+            } else {
+                "Requires Display Over Other Apps permission"
+            },
+            checked = prefs.keepActivePocketShield,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(keepActivePocketShield = on) }
+            if (on && !Settings.canDrawOverlays(this)) {
+                runCatching {
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                    )
+                }
+            }
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_sparkle,
+            title = "Gentle Micro-Scroll Pulse",
+            subtitle = "Briefly pulses the active app so status stays Green/Active",
+            checked = prefs.keepActiveMicroScroll,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(keepActiveMicroScroll = on) }
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_lock,
+            title = "Auto-Lock Screen When Done",
+            subtitle = "Returns Home & locks screen safely at 0:00 (ideal for pocket)",
+            checked = prefs.keepActiveLockOnFinish,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) { on ->
+            graph.store.updatePrefs { it.copy(keepActiveLockOnFinish = on) }
         }
     }
 
@@ -798,12 +967,28 @@ class SettingsActivity : AppCompatActivity() {
         ui.addActionRow(
             iconRes = R.drawable.ic_sparkle,
             title = "Notification Access",
-            subtitle = "Powers 1-tap OTP copy, media controls & unread dots",
+            subtitle = "Powers on-device weather, live activities, media controls & unread dots",
             chipText = if (notifOn) "Granted" else "Enable",
             chipAccent = !notifOn,
             pos = OrbitUi.SegmentPos.MIDDLE
         ) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+
+        val overlayOn = Settings.canDrawOverlays(this)
+        ui.addActionRow(
+            iconRes = R.drawable.ic_shield,
+            title = "Display Over Other Apps",
+            subtitle = "Optional OLED Pocket Touch-Lock Shield for Keep-Active mode",
+            chipText = if (overlayOn) "Granted" else "Allow",
+            chipAccent = !overlayOn,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                )
+            }
         }
 
         val calGranted = SettingsSystemHelper.hasPermission(this, Manifest.permission.READ_CALENDAR)

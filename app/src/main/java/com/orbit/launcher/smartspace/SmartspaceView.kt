@@ -1,14 +1,13 @@
 package com.orbit.launcher.smartspace
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.text.TextUtils
 import android.util.AttributeSet
@@ -19,7 +18,6 @@ import android.view.ViewConfiguration
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.R
 import com.orbit.launcher.core.HapticPreset
@@ -29,6 +27,8 @@ import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PendingIntentHelper
 import com.orbit.launcher.core.SpringPhysics
+import com.orbit.launcher.core.TemperaturePlacement
+import com.orbit.launcher.keepactive.KeepActiveStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,15 +38,23 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Pixel "At a Glance+" header pill.
- * Shows date line + interactive contextual card strip (tap card to act, tap chip to cycle).
+ * Pixel "At a Glance+" Smartspace 2.0 header & contextual card strip:
+ * - Date line + zero-internet Temperature row (configurable Above Date / Below Date / Hidden)
+ * - Clean collapse when zero contextual cards exist (no static "Orbit Ready" clutter)
+ * - Interactive swipeable cards with subtle dot indicators, quick notification dismiss,
+ *   and live Mindful / Keep-Active / Meeting / Alarm / Battery / Media / Live Activity support.
  */
 class SmartspaceView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : LinearLayout(context, attrs) {
 
+    private val headerColumn = LinearLayout(context)
     private val dateLine = TextView(context)
+    private val weatherRow = LinearLayout(context)
+    private val weatherIcon = ImageView(context)
+    private val weatherText = TextView(context)
+
     private val pillContainer = LinearLayout(context)
     private val iconView = ImageView(context)
     private val textColumn = LinearLayout(context)
@@ -55,23 +63,33 @@ class SmartspaceView @JvmOverloads constructor(
     private val liveProgressBar = LiveProgressBarView(context)
     private val outputChip = TextView(context)
     private val actionChip = TextView(context)
-    private val nextCardChip = TextView(context)
+    private val dismissChip = TextView(context)
+    private val dotsRow = LinearLayout(context)
 
     private var cards: List<SmartspaceCard> = emptyList()
     private var currentIndex = 0
     private var userSelectedCard = false
+    private var temperaturePlacement: TemperaturePlacement = TemperaturePlacement.BELOW_DATE
+    private var weatherReading: WeatherReading? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
+
     var onMediaToggle: (() -> Unit)? = null
     var onMediaNext: (() -> Unit)? = null
     var onOpenAudioOutput: (() -> Unit)? = null
+    var onCancelMindfulTimer: ((String) -> Unit)? = null
+    var onStopKeepActive: (() -> Unit)? = null
+    var onResumeKeepActive: (() -> Unit)? = null
+    var onExtendKeepActive: (() -> Unit)? = null
 
     init {
         orientation = VERTICAL
-        setPadding(dp(4), dp(8), dp(4), dp(6))
+        setPadding(dp(4), dp(6), dp(4), dp(6))
+
+        headerColumn.orientation = VERTICAL
 
         dateLine.apply {
-            textSize = 18f
+            textSize = 18.5f
             letterSpacing = 0.005f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setTextColor(OrbitTheme.homeLabelColor(palette))
@@ -79,7 +97,29 @@ class SmartspaceView @JvmOverloads constructor(
             text = SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
             setOnClickListener { openCalendarApp() }
         }
-        addView(dateLine, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+
+        weatherRow.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = GONE
+            setPadding(0, dp(2), dp(8), dp(2))
+            setOnClickListener { openWeatherApp() }
+        }
+        weatherIcon.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_weather))
+        }
+        weatherText.apply {
+            textSize = 13.5f
+            letterSpacing = 0.01f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        weatherRow.addView(weatherIcon, LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(5) })
+        weatherRow.addView(weatherText)
+
+        rebuildHeaderOrder()
+        addView(headerColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8)
         })
 
@@ -162,7 +202,7 @@ class SmartspaceView @JvmOverloads constructor(
             textSize = 11.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            maxWidth = dp(118)
+            maxWidth = dp(112)
             gravity = Gravity.CENTER_VERTICAL
             compoundDrawablePadding = dp(5)
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
@@ -183,24 +223,77 @@ class SmartspaceView @JvmOverloads constructor(
             marginStart = dp(8)
         })
 
-        nextCardChip.apply {
-            textSize = 11f
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+        dismissChip.apply {
+            text = "×"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            contentDescription = "Dismiss notification"
             visibility = GONE
-            setOnClickListener { cycleCard(+1) }
         }
-        pillContainer.addView(nextCardChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        pillContainer.addView(dismissChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = dp(6)
         })
 
         addView(pillContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        dotsRow.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(6), dp(6), 0)
+            visibility = GONE
+            setOnClickListener { cycleCard(+1) }
+        }
+        addView(dotsRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+
         applyPalette(palette)
+    }
+
+    private fun rebuildHeaderOrder() {
+        headerColumn.removeAllViews()
+        if (temperaturePlacement == TemperaturePlacement.ABOVE_DATE) {
+            headerColumn.addView(weatherRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(2)
+            })
+            headerColumn.addView(dateLine, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        } else {
+            headerColumn.addView(dateLine, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            headerColumn.addView(weatherRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+            })
+        }
+    }
+
+    fun setWeatherConfig(placement: TemperaturePlacement, reading: WeatherReading?) {
+        val placementChanged = temperaturePlacement != placement
+        temperaturePlacement = placement
+        weatherReading = reading
+        if (placementChanged) {
+            rebuildHeaderOrder()
+        }
+        renderWeatherHeader()
+    }
+
+    private fun renderWeatherHeader() {
+        val reading = weatherReading
+        if (temperaturePlacement == TemperaturePlacement.OFF || reading == null) {
+            weatherRow.visibility = GONE
+            return
+        }
+        weatherRow.visibility = VISIBLE
+        weatherText.text = reading.displayLine()
     }
 
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
-        dateLine.setTextColor(OrbitTheme.homeLabelColor(palette))
-        dateLine.setShadowLayer(4f, 0f, 1.5f, OrbitTheme.homeLabelShadowColor(palette))
+        val labelColor = OrbitTheme.homeLabelColor(palette)
+        val shadowColor = OrbitTheme.homeLabelShadowColor(palette)
+        dateLine.setTextColor(labelColor)
+        dateLine.setShadowLayer(4f, 0f, 1.5f, shadowColor)
+        weatherText.setTextColor(labelColor)
+        weatherText.setShadowLayer(3.5f, 0f, 1.2f, shadowColor)
+        weatherIcon.setColorFilter(labelColor)
 
         pillContainer.background = OrbitUi.frostedCard(
             palette = palette,
@@ -225,8 +318,8 @@ class SmartspaceView @JvmOverloads constructor(
         actionChip.background = OrbitUi.rippleCard(palette.primaryContainer, dp(18).toFloat(), palette)
         actionChip.setTextColor(palette.onPrimaryContainer)
 
-        nextCardChip.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(16).toFloat(), palette)
-        nextCardChip.setTextColor(palette.onSurfaceVariant)
+        dismissChip.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(16).toFloat(), palette)
+        dismissChip.setTextColor(palette.onSurfaceVariant)
         renderCurrent()
     }
 
@@ -235,6 +328,8 @@ class SmartspaceView @JvmOverloads constructor(
         currentIndex = (currentIndex + delta + cards.size) % cards.size
         userSelectedCard = currentIndex != 0
         OrbitUi.haptic(this, HapticPreset.TICK)
+        pillContainer.alpha = 0.72f
+        pillContainer.animate().alpha(1f).setDuration(140L).start()
         renderCurrent()
     }
 
@@ -253,47 +348,105 @@ class SmartspaceView @JvmOverloads constructor(
         renderCurrent()
     }
 
+    private fun renderDots() {
+        if (cards.size <= 1) {
+            dotsRow.visibility = GONE
+            return
+        }
+        dotsRow.visibility = VISIBLE
+        dotsRow.removeAllViews()
+        val activeColor = OrbitTheme.homeLabelColor(palette)
+        val inactiveColor = (0x55 shl 24) or (activeColor and 0x00FFFFFF)
+        val count = min(cards.size, 6)
+        for (i in 0 until count) {
+            val active = i == currentIndex
+            val dot = View(context).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(3).toFloat()
+                    setColor(if (active) activeColor else inactiveColor)
+                }
+            }
+            dotsRow.addView(
+                dot,
+                LayoutParams(if (active) dp(16) else dp(5), dp(5)).apply {
+                    if (i < count - 1) marginEnd = dp(5)
+                }
+            )
+        }
+    }
+
     private fun renderCurrent() {
         dateLine.text = SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
+        renderWeatherHeader()
+
         val card = cards.getOrNull(currentIndex)
         if (card == null) {
             pillContainer.visibility = GONE
+            dotsRow.visibility = GONE
             return
         }
         pillContainer.visibility = VISIBLE
-        nextCardChip.visibility = if (cards.size > 1) VISIBLE else GONE
-        nextCardChip.text = "${currentIndex + 1}/${cards.size}"
+        renderDots()
 
         outputChip.visibility = GONE
         outputChip.setOnClickListener(null)
         outputChip.setCompoundDrawablesRelative(null, null, null, null)
         actionChip.visibility = GONE
         actionChip.setOnClickListener(null)
+        actionChip.maxWidth = Int.MAX_VALUE
+        dismissChip.visibility = GONE
+        dismissChip.setOnClickListener(null)
         liveProgressBar.visibility = GONE
         pillContainer.setOnClickListener(null)
+        pillContainer.setOnLongClickListener(null)
 
         when (card) {
-            is SmartspaceCard.OtpCard -> {
-                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_copy))
-                titleView.text = "Code ${card.code}"
-                subtitleView.text = "From ${card.sourceApp}"
+            is SmartspaceCard.KeepActiveCard -> {
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_timer))
+                val stateTag = when (card.status) {
+                    KeepActiveStatus.PAUSED_CALL -> "Paused (Call)"
+                    KeepActiveStatus.PAUSED_SWITCHED_APP -> "Paused"
+                    KeepActiveStatus.RUNNING -> if (card.shieldActive) "Pocket Shield" else "Active"
+                }
+                titleView.text = "${card.appLabel} • ${card.remainingMinutes}m left"
+                subtitleView.text = "Keep Active • $stateTag • Tap to open"
+                subtitleView.visibility = VISIBLE
+
+                outputChip.visibility = VISIBLE
+                outputChip.text = "+10m"
+                outputChip.setOnClickListener {
+                    OrbitUi.haptic(it, HapticPreset.TICK)
+                    onExtendKeepActive?.invoke()
+                }
+                actionChip.visibility = VISIBLE
+                actionChip.text = "Stop"
+                actionChip.setOnClickListener {
+                    OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                    onStopKeepActive?.invoke()
+                }
+                pillContainer.setOnClickListener { onResumeKeepActive?.invoke() }
+            }
+
+            is SmartspaceCard.MindfulTimerCard -> {
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_timer))
+                titleView.text = "${card.appLabel} • ${card.remainingMinutes}m left"
+                subtitleView.text = "Mindful Pause timer active"
                 subtitleView.visibility = VISIBLE
                 actionChip.visibility = VISIBLE
-                actionChip.text = "Copy"
-                val copyAction = {
-                    val cm = context.getSystemService(ClipboardManager::class.java)
-                    cm?.setPrimaryClip(ClipData.newPlainText("OTP", card.code))
-                    OrbitNotificationListener.dismissOtp()
-                    Toast.makeText(context, "Copied ${card.code}", Toast.LENGTH_SHORT).show()
+                actionChip.text = "End"
+                actionChip.setOnClickListener {
+                    OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                    onCancelMindfulTimer?.invoke(card.packageName)
                 }
-                actionChip.setOnClickListener { copyAction() }
-                pillContainer.setOnClickListener { copyAction() }
+                pillContainer.setOnClickListener {
+                    if (cards.size > 1) cycleCard(+1)
+                }
             }
 
             is SmartspaceCard.MeetingNowCard -> {
                 iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_video_call))
                 titleView.text = card.title
-                subtitleView.text = formatTimeRange(card.startMs, card.endMs)
+                subtitleView.text = card.relativeLabel.ifBlank { formatTimeRange(card.startMs, card.endMs) }
                 subtitleView.visibility = VISIBLE
                 if (card.meetingLink != null) {
                     actionChip.visibility = VISIBLE
@@ -304,7 +457,12 @@ class SmartspaceView @JvmOverloads constructor(
             }
 
             is SmartspaceCard.LiveActivityCard -> {
-                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_sparkle))
+                val iconRes = when (card.chipText.uppercase()) {
+                    "CALL" -> R.drawable.ic_phone
+                    "TIMER" -> R.drawable.ic_timer
+                    else -> R.drawable.ic_sparkle
+                }
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, iconRes))
                 titleView.text = card.title
                 subtitleView.text = if (card.text.isNotBlank()) "${card.appLabel} • ${card.text}" else card.appLabel
                 subtitleView.visibility = VISIBLE
@@ -367,6 +525,20 @@ class SmartspaceView @JvmOverloads constructor(
                 titleView.text = card.title
                 subtitleView.text = if (card.text.isNotBlank()) "${card.appLabel} • ${card.text}" else card.appLabel
                 subtitleView.visibility = VISIBLE
+                val dismissAction = {
+                    OrbitUi.haptic(this, HapticPreset.TICK)
+                    if (card.key.isNotBlank()) {
+                        OrbitNotificationListener.dismissNotification(card.key)
+                    }
+                }
+                if (card.isClearable && card.key.isNotBlank()) {
+                    dismissChip.visibility = VISIBLE
+                    dismissChip.setOnClickListener { dismissAction() }
+                    pillContainer.setOnLongClickListener {
+                        dismissAction()
+                        true
+                    }
+                }
                 pillContainer.setOnClickListener {
                     val launched = PendingIntentHelper.sendOrLaunchPackage(context, card.contentIntent, card.packageName)
                     if (launched) {
@@ -385,8 +557,10 @@ class SmartspaceView @JvmOverloads constructor(
             is SmartspaceCard.UpcomingEventCard -> {
                 iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_calendar))
                 titleView.text = card.title
-                val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(card.startMs))
-                subtitleView.text = listOfNotNull("At $time", card.location?.takeIf { it.isNotBlank() }).joinToString(" • ")
+                val timePart = card.relativeLabel.ifBlank {
+                    "At ${SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(card.startMs))}"
+                }
+                subtitleView.text = listOfNotNull(timePart, card.location?.takeIf { it.isNotBlank() }).joinToString(" • ")
                 subtitleView.visibility = VISIBLE
                 if (card.meetingLink != null) {
                     actionChip.visibility = VISIBLE
@@ -394,6 +568,15 @@ class SmartspaceView @JvmOverloads constructor(
                     actionChip.setOnClickListener { openUrl(card.meetingLink.url) }
                 }
                 pillContainer.setOnClickListener { openCalendarEvent(card.eventId) }
+            }
+
+            is SmartspaceCard.NextAlarmCard -> {
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_alarm))
+                val alarmTime = SimpleDateFormat("EEE, h:mm a", Locale.getDefault()).format(Date(card.triggerTimeMs))
+                titleView.text = "Alarm • $alarmTime"
+                subtitleView.text = "Tap to manage alarms"
+                subtitleView.visibility = VISIBLE
+                pillContainer.setOnClickListener { openClockAlarms() }
             }
 
             is SmartspaceCard.BtBatteryCard -> {
@@ -411,21 +594,70 @@ class SmartspaceView @JvmOverloads constructor(
                 pillContainer.setOnClickListener { openOutput() }
             }
 
-            is SmartspaceCard.AmbientDateCard -> {
-                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_sparkle))
-                if (!card.ambientSong.isNullOrBlank()) {
-                    titleView.text = card.ambientSong
-                    subtitleView.text = "Now Playing nearby"
-                    subtitleView.visibility = VISIBLE
+            is SmartspaceCard.BatteryStatusCard -> {
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_battery))
+                if (card.isCharging) {
+                    titleView.text = if (card.percent >= 100) "Charged • 100%" else "Charging • ${card.percent}%"
+                    val etaMins = if (card.chargeTimeRemainingMs > 60_000L) {
+                        (card.chargeTimeRemainingMs / 60_000L).toInt()
+                    } else 0
+                    subtitleView.text = when {
+                        card.percent >= 100 -> "Battery full"
+                        etaMins >= 60 -> "Full in ${etaMins / 60}h ${etaMins % 60}m"
+                        etaMins > 0 -> "Full in ${etaMins}m"
+                        else -> "Plugged in"
+                    }
                 } else {
-                    titleView.text = "Orbit Ready"
-                    subtitleView.text = "Swipe down to search • Swipe right for Feed"
-                    subtitleView.visibility = VISIBLE
+                    titleView.text = "Low Battery • ${card.percent}%"
+                    subtitleView.text = "Consider plugging in soon"
                 }
+                subtitleView.visibility = VISIBLE
+                pillContainer.setOnClickListener { openBatterySettings() }
+            }
+
+            is SmartspaceCard.AmbientSongCard -> {
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_music_note))
+                titleView.text = card.songText
+                subtitleView.text = "Now Playing nearby"
+                subtitleView.visibility = VISIBLE
                 pillContainer.setOnClickListener {
-                    if (cards.size > 1) cycleCard(+1) else openCalendarApp()
+                    if (cards.size > 1) cycleCard(+1)
                 }
             }
+        }
+    }
+
+    private fun openWeatherApp() {
+        val pkg = weatherReading?.sourcePackage.orEmpty()
+        if (pkg.isNotBlank()) {
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launch != null && runCatching { context.startActivity(launch); true }.getOrDefault(false)) {
+                return
+            }
+        }
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("dynact://velour/weather/ProxyActivity"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    private fun openClockAlarms() {
+        runCatching {
+            context.startActivity(
+                Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    private fun openBatterySettings() {
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_POWER_USAGE_SUMMARY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
         }
     }
 
@@ -503,7 +735,6 @@ class SmartspaceView @JvmOverloads constructor(
                 rect.set(0f, top, w, bottom)
                 canvas.drawRoundRect(rect, radius, radius, trackPaint)
                 fillPaint.color = palette.primary
-                // Crisp Material 3 Expressive 3-dash active indicator
                 val dashGap = 4f * density
                 val dashW = (w - dashGap * 2f) * 0.24f
                 var cursor = w * 0.10f
@@ -531,13 +762,11 @@ class SmartspaceView @JvmOverloads constructor(
                     val segRight = if (idx == data.segments.lastIndex) w else min(w, cursor + segW)
                     val segColor = seg.color ?: palette.primary
 
-                    // Draw remaining muted track for this segment
                     val mutedColor = (0x3D shl 24) or (segColor and 0x00FFFFFF)
                     trackPaint.color = mutedColor
                     rect.set(segLeft, top, segRight, bottom)
                     canvas.drawRoundRect(rect, radius, radius, trackPaint)
 
-                    // Draw active completed portion inside this segment
                     val activeRight = min(segRight, filledX)
                     if (activeRight > segLeft + 0.5f) {
                         fillPaint.color = segColor
@@ -556,7 +785,6 @@ class SmartspaceView @JvmOverloads constructor(
                 }
             }
 
-            // Milestone checkpoint dots
             if (data.milestonePositions.isNotEmpty()) {
                 val dotR = min(h * 0.40f, 3.6f * density)
                 val haloR = dotR + 1.2f * density

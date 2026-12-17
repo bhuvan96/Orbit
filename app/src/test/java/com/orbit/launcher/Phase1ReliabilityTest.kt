@@ -203,13 +203,13 @@ class Phase1ReliabilityTest {
     }
 
     @Test
-    fun smartspaceBoundarySchedulerCoversLeadTimeOtpSongAndMidnight() {
+    fun smartspaceBoundarySchedulerCoversLeadTimeSongAndMidnight() {
         val utc = TimeZone.getTimeZone("UTC")
         // 2024-06-15 10:00:00 UTC
         val now = 1_718_445_600_000L
         val prefs = OrbitPrefs()
 
-        // 1. Meeting 45 minutes out -> wakes up at T - 15m (30 minutes from now)
+        // 1. Meeting 45 minutes out -> CalendarSource wakes at T - 15m (30 minutes from now)
         val eventStart = now + 45 * 60_000L
         val eventEnd = now + 75 * 60_000L
         val event = CalendarEventItem(1L, "Design Review", eventStart, eventEnd, null, null)
@@ -218,29 +218,29 @@ class Phase1ReliabilityTest {
             CalendarSource.computeNextBoundaryMs(listOf(event), now)
         )
 
-        // 2. Active OTP captured 30s ago -> wakes up at OTP expiry (before meeting lead)
-        val otpCaptured = now - 30_000L
-        val withOtp = SmartspaceBoundaryScheduler.nextWakeupMs(
+        // 2. Upcoming meeting within 1 hour triggers 1-minute live countdown tick while visible
+        val withUpcoming = SmartspaceBoundaryScheduler.nextWakeupMs(
             nowMs = now,
             prefs = prefs,
-            notifSnapshot = NotificationSnapshot(otpAlert = OtpAlert("654321", "Auth", otpCaptured)),
+            notifSnapshot = NotificationSnapshot(),
             calendarEvents = listOf(event),
             timeZone = utc
         )
-        assertEquals(otpCaptured + OrbitNotificationListener.OTP_TTL_MS + 1L, withOtp)
+        assertEquals(now + 60_000L, withUpcoming)
 
-        // 3. Pixel Now Playing captured 2m ago -> wakes up at 10m TTL expiry (before 30m meeting lead)
+        // 3. Pixel Now Playing captured 2m ago (with far event 3h out) -> wakes up at 10m TTL expiry
+        val farEvent = CalendarEventItem(2L, "Later", now + 3 * 3600_000L, now + 4 * 3600_000L, null, null)
         val songCaptured = now - 2 * 60_000L
         val withSong = SmartspaceBoundaryScheduler.nextWakeupMs(
             nowMs = now,
             prefs = prefs,
             notifSnapshot = NotificationSnapshot(nowPlaying = NowPlayingSong("Intro", "The xx", songCaptured)),
-            calendarEvents = listOf(event),
+            calendarEvents = listOf(farEvent),
             timeZone = utc
         )
         assertEquals(songCaptured + SmartspacePrioritizer.AMBIENT_SONG_TTL_MS + 1L, withSong)
 
-        // 4. No active events/OTPs/songs -> schedules exact next midnight rollover
+        // 4. No active events/songs/timers -> schedules exact next midnight rollover
         val midnight = SmartspaceBoundaryScheduler.nextWakeupMs(
             nowMs = now,
             prefs = prefs,

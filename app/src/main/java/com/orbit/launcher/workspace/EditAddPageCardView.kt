@@ -31,6 +31,7 @@ internal class EditAddPageCardView(context: Context) : FrameLayout(context) {
     private var topInsetPx: Int = 0
     private var bottomInsetPx: Int = 0
     private var bottomReservedPx: Int = 0
+    private var editBottomReservedPx: Int = 0
 
     var onAddPageClick: (() -> Unit)? = null
 
@@ -85,17 +86,29 @@ internal class EditAddPageCardView(context: Context) : FrameLayout(context) {
         applyPalette(palette)
     }
 
-    fun applyCardInsets(topInset: Int, bottomReserved: Int, bottomInset: Int = 0) {
-        if (topInsetPx == topInset && bottomReservedPx == bottomReserved && bottomInsetPx == bottomInset) return
+    fun applyCardInsets(
+        topInset: Int,
+        bottomReserved: Int,
+        bottomInset: Int = 0,
+        editBottomReserved: Int = 0
+    ) {
+        if (topInsetPx == topInset &&
+            bottomReservedPx == bottomReserved &&
+            bottomInsetPx == bottomInset &&
+            editBottomReservedPx == editBottomReserved
+        ) {
+            return
+        }
         topInsetPx = topInset
         bottomInsetPx = bottomInset
         bottomReservedPx = bottomReserved
+        editBottomReservedPx = editBottomReserved
         val lp = cardContainer.layoutParams as LayoutParams
-        lp.topMargin = topInset + dp(88)
-        lp.bottomMargin = if (bottomInset > 0) {
-            bottomInset + dp(106)
-        } else {
-            (bottomReserved - dp(72)).coerceAtLeast(dp(106))
+        lp.topMargin = topInset + dp(52)
+        lp.bottomMargin = when {
+            editBottomReserved > 0 -> editBottomReserved
+            bottomInset > 0 -> bottomInset + dp(152)
+            else -> (bottomReserved - dp(36)).coerceAtLeast(dp(152))
         }
         lp.marginStart = dp(4)
         lp.marginEnd = dp(4)

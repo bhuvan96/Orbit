@@ -3,6 +3,10 @@ package com.orbit.launcher.smartspace
 import android.app.PendingIntent
 import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.core.TemperaturePlacement
+import com.orbit.launcher.keepactive.KeepActiveSession
+import com.orbit.launcher.keepactive.KeepActiveStatus
+import com.orbit.launcher.mindful.MindfulTimerSession
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -11,12 +15,26 @@ sealed interface SmartspaceCard {
     val priorityRank: Int
     val id: String
 
-    data class OtpCard(
-        val code: String,
-        val sourceApp: String
+    data class KeepActiveCard(
+        val packageName: String,
+        val appLabel: String,
+        val expiresAtMs: Long,
+        val remainingMinutes: Int,
+        val status: KeepActiveStatus,
+        val shieldActive: Boolean
     ) : SmartspaceCard {
         override val priorityRank: Int = 0
-        override val id: String = "otp_$code"
+        override val id: String = "keep_active_$packageName"
+    }
+
+    data class MindfulTimerCard(
+        val packageName: String,
+        val appLabel: String,
+        val expiresAtMs: Long,
+        val remainingMinutes: Int
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 0
+        override val id: String = "mindful_$packageName"
     }
 
     data class MeetingNowCard(
@@ -24,7 +42,8 @@ sealed interface SmartspaceCard {
         val title: String,
         val startMs: Long,
         val endMs: Long,
-        val meetingLink: MeetingLink?
+        val meetingLink: MeetingLink?,
+        val relativeLabel: String = ""
     ) : SmartspaceCard {
         override val priorityRank: Int = 1
         override val id: String = "meeting_$eventId"
@@ -62,7 +81,8 @@ sealed interface SmartspaceCard {
         val title: String,
         val text: String,
         val contentIntent: PendingIntent? = null,
-        val autoCancel: Boolean = true
+        val autoCancel: Boolean = true,
+        val isClearable: Boolean = true
     ) : SmartspaceCard {
         override val priorityRank: Int = 3
         override val id: String = "notif_$key"
@@ -73,10 +93,18 @@ sealed interface SmartspaceCard {
         val title: String,
         val startMs: Long,
         val location: String?,
-        val meetingLink: MeetingLink?
+        val meetingLink: MeetingLink?,
+        val relativeLabel: String = ""
     ) : SmartspaceCard {
         override val priorityRank: Int = 4
         override val id: String = "upcoming_$eventId"
+    }
+
+    data class NextAlarmCard(
+        val triggerTimeMs: Long
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 4
+        override val id: String = "next_alarm_$triggerTimeMs"
     }
 
     data class BtBatteryCard(
@@ -87,12 +115,20 @@ sealed interface SmartspaceCard {
         override val id: String = "bt_$deviceName"
     }
 
-    data class AmbientDateCard(
-        val dateText: String,
-        val ambientSong: String? = null
+    data class BatteryStatusCard(
+        val percent: Int,
+        val isCharging: Boolean,
+        val chargeTimeRemainingMs: Long = -1L
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 5
+        override val id: String = if (isCharging) "batt_charging" else "batt_low"
+    }
+
+    data class AmbientSongCard(
+        val songText: String
     ) : SmartspaceCard {
         override val priorityRank: Int = 6
-        override val id: String = "ambient_date"
+        override val id: String = "ambient_song"
     }
 }
 
@@ -115,6 +151,56 @@ object SmartspacePrioritizer {
 
     const val MEETING_NOW_LEAD_MS = 15 * 60 * 1000L
     const val AMBIENT_SONG_TTL_MS = 10 * 60 * 1000L
+    const val NEXT_ALARM_WINDOW_MS = 12L * 60L * 60L * 1000L
+    const val LOW_BATTERY_THRESHOLD = 15
+
+    fun resolveWeather(
+        nowMs: Long,
+        prefs: OrbitPrefs,
+        notifSnapshot: NotificationSnapshot
+    ): WeatherReading? {
+        if (prefs.smartspaceTemperaturePlacement == TemperaturePlacement.OFF) return null
+        val live = notifSnapshot.weather?.takeIf {
+            nowMs - it.capturedAtMs <= WeatherNotificationParser.WEATHER_TTL_MS
+        }
+        if (live != null) return live
+        if (prefs.cachedWeatherTemp.isNotBlank() &&
+            prefs.cachedWeatherTimestampMs > 0L &&
+            (nowMs - prefs.cachedWeatherTimestampMs) <= WeatherNotificationParser.WEATHER_TTL_MS
+        ) {
+            return WeatherReading(
+                temperature = prefs.cachedWeatherTemp,
+                condition = prefs.cachedWeatherCondition,
+                sourcePackage = prefs.cachedWeatherPackage,
+                capturedAtMs = prefs.cachedWeatherTimestampMs
+            )
+        }
+        return null
+    }
+
+    fun formatMeetingRelative(nowMs: Long, startMs: Long, endMs: Long): String {
+        return when {
+            nowMs < startMs -> {
+                val mins = ((startMs - nowMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                if (mins <= 1L) "Starting now" else "Starts in ${mins}m"
+            }
+
+            else -> {
+                val leftMins = ((endMs - nowMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                "Now • ${leftMins}m left"
+            }
+        }
+    }
+
+    fun formatUpcomingRelative(nowMs: Long, startMs: Long): String {
+        val diffMs = startMs - nowMs
+        val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(startMs))
+        if (diffMs in 60_000L..(2L * 60L * 60L * 1000L)) {
+            val mins = ((diffMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+            return if (mins < 60L) "In ${mins}m • $timeFmt" else "At $timeFmt"
+        }
+        return "At $timeFmt"
+    }
 
     fun buildCards(
         nowMs: Long,
@@ -123,19 +209,39 @@ object SmartspacePrioritizer {
         calendarEvents: List<CalendarEventItem>,
         media: MediaInfo?,
         btDevices: List<BluetoothDeviceBattery>,
-        audioOutput: AudioOutputSnapshot = AudioOutputSnapshot()
+        audioOutput: AudioOutputSnapshot = AudioOutputSnapshot(),
+        mindfulSession: MindfulTimerSession? = null,
+        keepActiveSession: KeepActiveSession? = null,
+        nextAlarm: NextAlarmInfo? = null,
+        batteryStatus: BatteryStatusInfo? = null
     ): List<SmartspaceCard> {
-        val cards = ArrayList<SmartspaceCard>(6)
+        val cards = ArrayList<SmartspaceCard>(8)
 
-        // 1. Unexpired OTP alert
-        val otp = notifSnapshot.otpAlert
-        if (prefs.smartspaceShowNotifications && otp != null &&
-            nowMs - otp.capturedAtMs <= OrbitNotificationListener.OTP_TTL_MS
-        ) {
-            cards += SmartspaceCard.OtpCard(otp.code, otp.sourceApp)
+        // 0a. Active Keep-Active presence session
+        if (keepActiveSession != null && keepActiveSession.expiresAtMs > nowMs) {
+            val remMin = ((keepActiveSession.remainingMs(nowMs) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+            cards += SmartspaceCard.KeepActiveCard(
+                packageName = keepActiveSession.packageName,
+                appLabel = keepActiveSession.appLabel,
+                expiresAtMs = keepActiveSession.expiresAtMs,
+                remainingMinutes = remMin,
+                status = keepActiveSession.status,
+                shieldActive = keepActiveSession.shieldActive
+            )
         }
 
-        // 1b. Android Live Activities & Live Sports Scores (e.g., Google / Cricbuzz / Hotstar / rides)
+        // 0b. Active Mindful Pause countdown timer
+        if (mindfulSession != null && mindfulSession.expiresAtMs > nowMs) {
+            val remMin = ((mindfulSession.remainingMs(nowMs) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+            cards += SmartspaceCard.MindfulTimerCard(
+                packageName = mindfulSession.packageName,
+                appLabel = mindfulSession.appLabel,
+                expiresAtMs = mindfulSession.expiresAtMs,
+                remainingMinutes = remMin
+            )
+        }
+
+        // 1a. Live Activities, Sports Scores, Clock Timers & Ongoing Calls
         if (prefs.smartspaceShowNotifications && notifSnapshot.liveActivities.isNotEmpty()) {
             for (live in notifSnapshot.liveActivities.take(2)) {
                 cards += SmartspaceCard.LiveActivityCard(
@@ -151,7 +257,7 @@ object SmartspacePrioritizer {
             }
         }
 
-        // 2 & 5. Calendar: active/imminent meeting vs upcoming event
+        // 1b & 4a. Calendar: active/imminent meeting vs upcoming event
         if (prefs.smartspaceShowCalendar && calendarEvents.isNotEmpty()) {
             val imminentOrActive = calendarEvents.firstOrNull {
                 nowMs in (it.startMs - MEETING_NOW_LEAD_MS)..it.endMs
@@ -162,7 +268,8 @@ object SmartspacePrioritizer {
                     title = imminentOrActive.title,
                     startMs = imminentOrActive.startMs,
                     endMs = imminentOrActive.endMs,
-                    meetingLink = imminentOrActive.meetingLink
+                    meetingLink = imminentOrActive.meetingLink,
+                    relativeLabel = formatMeetingRelative(nowMs, imminentOrActive.startMs, imminentOrActive.endMs)
                 )
             }
             val nextLater = calendarEvents.firstOrNull { it != imminentOrActive && it.startMs > nowMs }
@@ -173,12 +280,13 @@ object SmartspacePrioritizer {
                     title = nextLater.title,
                     startMs = nextLater.startMs,
                     location = nextLater.location,
-                    meetingLink = nextLater.meetingLink
+                    meetingLink = nextLater.meetingLink,
+                    relativeLabel = formatUpcomingRelative(nowMs, nextLater.startMs)
                 )
             }
         }
 
-        // 3. Active MediaSession
+        // 2. Active MediaSession
         if (prefs.smartspaceShowMedia && media != null) {
             cards += SmartspaceCard.MediaCard(
                 title = media.title,
@@ -189,34 +297,60 @@ object SmartspacePrioritizer {
             )
         }
 
-        // 4. Most recent actionable notification (prefer important non-promo alerts)
+        // 3. Up to 2 distinct priority notifications (prefer important non-promo alerts)
         if (prefs.smartspaceShowNotifications && notifSnapshot.notifications.isNotEmpty()) {
-            val latest = notifSnapshot.notifications.firstOrNull { !it.priority.isLowPriority }
-                ?: notifSnapshot.notifications.first()
-            cards += SmartspaceCard.LiveNotificationCard(
-                key = latest.key,
-                packageName = latest.packageName,
-                appLabel = latest.appLabel,
-                title = latest.title.ifBlank { latest.appLabel },
-                text = latest.text,
-                contentIntent = latest.contentIntent,
-                autoCancel = latest.autoCancel
-            )
+            val prioritized = notifSnapshot.notifications.filter { !it.priority.isLowPriority }
+                .ifEmpty { notifSnapshot.notifications }
+            val seenPkgs = HashSet<String>(2)
+            for (item in prioritized) {
+                val pkgKey = item.packageName.ifBlank { item.key }
+                if (!seenPkgs.add(pkgKey)) continue
+                cards += SmartspaceCard.LiveNotificationCard(
+                    key = item.key,
+                    packageName = item.packageName,
+                    appLabel = item.appLabel,
+                    title = item.title.ifBlank { item.appLabel },
+                    text = item.text,
+                    contentIntent = item.contentIntent,
+                    autoCancel = item.autoCancel,
+                    isClearable = item.isClearable
+                )
+                if (seenPkgs.size >= 2) break
+            }
         }
 
-        // 6. Connected Bluetooth accessory battery
+        // 4b. Next Alarm within 12 hours
+        if (prefs.smartspaceShowAlarm && nextAlarm != null) {
+            val delta = nextAlarm.triggerTimeMs - nowMs
+            if (delta in 1L..NEXT_ALARM_WINDOW_MS) {
+                cards += SmartspaceCard.NextAlarmCard(triggerTimeMs = nextAlarm.triggerTimeMs)
+            }
+        }
+
+        // 5a. Connected Bluetooth accessory battery
         if (prefs.smartspaceShowBluetooth && btDevices.isNotEmpty()) {
             val primaryBt = btDevices.first()
             cards += SmartspaceCard.BtBatteryCard(primaryBt.name, primaryBt.batteryPercent)
         }
 
-        // 7. Always include ambient date fallback (plus Pixel Now Playing if fresh)
+        // 5b. Charging ETA or Low Battery (<= 15%)
+        if (prefs.smartspaceShowBattery && batteryStatus != null) {
+            if (batteryStatus.isCharging || batteryStatus.percent <= LOW_BATTERY_THRESHOLD) {
+                cards += SmartspaceCard.BatteryStatusCard(
+                    percent = batteryStatus.percent,
+                    isCharging = batteryStatus.isCharging,
+                    chargeTimeRemainingMs = batteryStatus.chargeTimeRemainingMs
+                )
+            }
+        }
+
+        // 6. Fresh Pixel Now Playing song only (no static "Orbit Ready" fallback!)
         val song = notifSnapshot.nowPlaying
             ?.takeIf { nowMs - it.capturedAtMs <= AMBIENT_SONG_TTL_MS }
             ?.let { if (it.subtitle.isNotBlank()) "${it.title} • ${it.subtitle}" else it.title }
-
-        val dateFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(nowMs))
-        cards += SmartspaceCard.AmbientDateCard(dateText = dateFmt, ambientSong = song)
+        if (!song.isNullOrBlank()) {
+            cards += SmartspaceCard.AmbientSongCard(songText = song)
+        }
 
         return cards.sortedBy { it.priorityRank }
     }

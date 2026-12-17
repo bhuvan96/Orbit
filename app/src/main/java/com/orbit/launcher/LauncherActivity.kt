@@ -47,12 +47,14 @@ import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.WallpaperDepthEngine
 import com.orbit.launcher.core.WorkspaceItem
+import com.orbit.launcher.keepactive.KeepActiveService
 import com.orbit.launcher.search.ClipboardVault
 import com.orbit.launcher.search.CommandPaletteOverlay
 import com.orbit.launcher.search.GoogleSearchHelper
 import com.orbit.launcher.search.SystemCommands
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceCard
+import com.orbit.launcher.smartspace.WeatherReading
 import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
 import com.orbit.launcher.widgets.LauncherWidgetCoordinator
 import com.orbit.launcher.widgets.PopupWidgetOverlay
@@ -109,10 +111,10 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var gestureDispatcher: HomeGestureDispatcher
 
     private val clipboardVault = ClipboardVault()
-    private val mindfulGraceUntilMs = HashMap<String, Long>()
     private val homePageViews = LinkedHashMap<String, HomeCockpitView>()
     private val editModeUndoStack = EditModeUndoStack()
     private var latestSmartspaceCards: List<SmartspaceCard> = emptyList()
+    private var latestSmartspaceWeather: WeatherReading? = null
     private var latestRenderPayload: RenderPayload? = null
 
     private lateinit var editAddPageCard: EditAddPageCardView
@@ -128,7 +130,11 @@ class LauncherActivity : AppCompatActivity() {
     private var lastAppliedHomeTopInset: Int = -1
     private var lastAppliedHomeBottomInset: Int = -1
     private var lastAppliedHomeReservedBottom: Int = -1
+    private var lastAppliedHomeEditBottomReserved: Int = -1
     private var bottomChromeHeight: Int = 0
+    private var editBottomChromeHeight: Int = 0
+    private var indicatorScrubActive: Boolean = false
+    private var lastScrubPageFloat: Float = 0f
     private var iconsPrewarmed: Boolean = false
     private var drawerIconsPrewarmed: Boolean = false
     private var drawerDataDirty: Boolean = true
@@ -229,8 +235,17 @@ class LauncherActivity : AppCompatActivity() {
                 }
             )
             addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                if (v.height > 0 && dockView.visibility == View.VISIBLE && v.height != bottomChromeHeight) {
+                if (v.height <= 0) return@addOnLayoutChangeListener
+                var changed = false
+                if (dockView.visibility == View.VISIBLE && v.height != bottomChromeHeight) {
                     bottomChromeHeight = v.height
+                    changed = true
+                }
+                if (editBottomBar.view.visibility == View.VISIBLE && v.height != editBottomChromeHeight) {
+                    editBottomChromeHeight = v.height
+                    changed = true
+                }
+                if (changed) {
                     applyHomeInsetsToAll()
                 }
             }
@@ -805,21 +820,29 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
+    private fun computeEditBottomReservedPx(): Int =
+        maxOf(editBottomChromeHeight, lastBottomInset + dp(138)) + dp(14)
+
     private fun applyHomeInsetsToAll(force: Boolean = false) {
         val reservedBottom = maxOf(bottomChromeHeight, lastBottomInset + dp(164)) + dp(22)
+        val editBottomReserved = computeEditBottomReservedPx()
         if (!force &&
             lastTopInset == lastAppliedHomeTopInset &&
             lastBottomInset == lastAppliedHomeBottomInset &&
-            reservedBottom == lastAppliedHomeReservedBottom
+            reservedBottom == lastAppliedHomeReservedBottom &&
+            editBottomReserved == lastAppliedHomeEditBottomReserved
         ) {
             return
         }
         lastAppliedHomeTopInset = lastTopInset
         lastAppliedHomeBottomInset = lastBottomInset
         lastAppliedHomeReservedBottom = reservedBottom
-        homePageViews.values.forEach { it.applySystemInsets(lastTopInset, reservedBottom, lastBottomInset) }
+        lastAppliedHomeEditBottomReserved = editBottomReserved
+        homePageViews.values.forEach {
+            it.applySystemInsets(lastTopInset, reservedBottom, lastBottomInset, editBottomReserved)
+        }
         if (::editAddPageCard.isInitialized) {
-            editAddPageCard.applyCardInsets(lastTopInset, reservedBottom, lastBottomInset)
+            editAddPageCard.applyCardInsets(lastTopInset, reservedBottom, lastBottomInset, editBottomReserved)
         }
     }
 
@@ -966,13 +989,24 @@ class LauncherActivity : AppCompatActivity() {
             updateHomeGestureExclusion()
         }
 
+        val onPopupWidgetBlurProgress: (Float) -> Unit = { p ->
+            val otherOpen = hasAnyOverlayOpen(excludePopupWidget = true)
+            setOverlaysOpenState(p > 0f || otherOpen)
+            val resolved = HomeDragMath.resolveOverlayBlurProgress(
+                requestedProgress = p,
+                otherNonClosingOverlayOpen = otherOpen
+            )
+            blurEngine.setProgress(resolved)
+            updateHomeGestureExclusion()
+        }
+
         drawerSheet.onBlurProgress = onDrawerBlurProgress
         drawerSheet.onClosed = updateBlur
         paletteOverlay.onBlurProgress = onProgress
         paletteOverlay.onClosed = updateBlur
         folderOverlay.onBlurProgress = onProgress
         folderOverlay.onClosed = updateBlur
-        popupWidgetOverlay.onBlurProgress = onProgress
+        popupWidgetOverlay.onBlurProgress = onPopupWidgetBlurProgress
         popupWidgetOverlay.onClosed = updateBlur
         mindfulPauseOverlay.onBlurProgress = onProgress
         mindfulPauseOverlay.onClosed = updateBlur
@@ -1020,8 +1054,11 @@ class LauncherActivity : AppCompatActivity() {
 
         mindfulPauseOverlay.onProceedLaunch = { entry, anchor, graceMinutes ->
             if (graceMinutes > 0) {
-                mindfulGraceUntilMs[entry.key.packageName] =
-                    System.currentTimeMillis() + graceMinutes * 60_000L
+                graph.mindfulTimer.startSession(
+                    packageName = entry.key.packageName,
+                    appLabel = entry.label,
+                    durationMinutes = graceMinutes
+                )
             }
             graph.appLauncher.launch(entry, anchor)
         }
@@ -1080,8 +1117,53 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         pageIndicatorView.onPageSelected = { homeIdx ->
-            val targetPos = (if (feedPageEnabled) 1 else 0) + homeIdx
+            val targetPos = (if (feedPageEnabled) 1 else 0) + homeIdx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
             pager.setCurrentItem(targetPos, true)
+        }
+        pageIndicatorView.onScrubStart = {
+            if (currentHomePageCount > 1) {
+                val rv = pager.getChildAt(0) as? RecyclerView
+                rv?.stopScroll()
+                val homeStart = if (feedPageEnabled) 1 else 0
+                val curHome = EditCarouselSlotMath.clampHomeIndex(pager.currentItem, feedPageEnabled, currentHomePageCount)
+                if (pager.currentItem != homeStart + curHome) {
+                    pager.setCurrentItem(homeStart + curHome, false)
+                }
+                lastScrubPageFloat = curHome.toFloat()
+                if (pager.isFakeDragging) pager.endFakeDrag()
+                indicatorScrubActive = pager.beginFakeDrag()
+                PlatformCapabilities.requestHighRefreshRate(pager)
+            }
+        }
+        pageIndicatorView.onScrubProgress = { pageFloat, nearestPage ->
+            if (currentHomePageCount > 1) {
+                val targetFloat = pageFloat.coerceIn(0f, (currentHomePageCount - 1).toFloat())
+                if (indicatorScrubActive && pager.isFakeDragging) {
+                    val rv = pager.getChildAt(0) as? RecyclerView
+                    val pageSpanPx = (pager.width - (rv?.paddingLeft ?: 0) - (rv?.paddingRight ?: 0)).coerceAtLeast(1)
+                    val deltaPages = targetFloat - lastScrubPageFloat
+                    if (deltaPages != 0f) {
+                        pager.fakeDragBy(-deltaPages * pageSpanPx)
+                        lastScrubPageFloat = targetFloat
+                    }
+                } else {
+                    val targetPos = (if (feedPageEnabled) 1 else 0) + nearestPage.coerceIn(0, currentHomePageCount - 1)
+                    if (pager.currentItem != targetPos) {
+                        pager.setCurrentItem(targetPos, true)
+                    }
+                }
+            }
+        }
+        pageIndicatorView.onScrubEnd = { targetPage ->
+            PlatformCapabilities.clearRefreshRateHint(pager)
+            if (pager.isFakeDragging) {
+                pager.endFakeDrag()
+            }
+            indicatorScrubActive = false
+            val safeHome = targetPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+            val targetPos = (if (feedPageEnabled) 1 else 0) + safeHome
+            pager.setCurrentItem(targetPos, true)
+            syncEditCardMetadata()
         }
 
         val launchApp: (AppEntry, View) -> Unit = { entry, view ->
@@ -1303,7 +1385,7 @@ class LauncherActivity : AppCompatActivity() {
                     graph.smartspace.audioOutputSource.releaseUiDiscovery("feed")
                     feedPane.onFeedHidden()
                 }
-                if (position >= homeStart) {
+                if (position >= homeStart && !indicatorScrubActive) {
                     val indicatorIdx = EditCarouselSlotMath.clampHomeIndex(position, feedPageEnabled, currentHomePageCount)
                     pageIndicatorView.setState(currentHomePageCount, indicatorIdx)
                 }
@@ -1343,8 +1425,15 @@ class LauncherActivity : AppCompatActivity() {
         view.smartspaceView.onMediaToggle = { graph.smartspace.mediaSource.playPause() }
         view.smartspaceView.onMediaNext = { graph.smartspace.mediaSource.next() }
         view.smartspaceView.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
+        view.smartspaceView.onCancelMindfulTimer = { pkg -> graph.mindfulTimer.cancelSession(pkg) }
+        view.smartspaceView.onStopKeepActive = { KeepActiveService.stop(this) }
+        view.smartspaceView.onResumeKeepActive = { KeepActiveService.resumeApp(this) }
+        view.smartspaceView.onExtendKeepActive = { KeepActiveService.extend10m(this) }
+        val currentPrefs = graph.store.prefs.value
+        view.setSmartspacePosition(currentPrefs.smartspacePosition)
         if (isPrimary) {
             view.submitSmartspace(latestSmartspaceCards)
+            view.updateSmartspaceWeather(currentPrefs.smartspaceTemperaturePlacement, latestSmartspaceWeather)
         }
 
         view.onOpenWidgetMenu = { widgetItem ->
@@ -1532,7 +1621,7 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         val reservedBottom = maxOf(bottomChromeHeight, lastBottomInset + dp(164)) + dp(22)
-        view.applySystemInsets(lastTopInset, reservedBottom, lastBottomInset)
+        view.applySystemInsets(lastTopInset, reservedBottom, lastBottomInset, computeEditBottomReservedPx())
         view.setUndoRedoState(editModeUndoStack.canUndo, editModeUndoStack.canRedo)
         if (hasActiveEditMode()) {
             view.setEditMode(true)
@@ -1788,6 +1877,39 @@ class LauncherActivity : AppCompatActivity() {
                 }
 
                 launch {
+                    combine(
+                        graph.store.prefs.map { it.smartspacePosition to it.smartspaceTemperaturePlacement }.distinctUntilChanged(),
+                        graph.smartspace.weather
+                    ) { (pos, tempPlacement), weather ->
+                        Triple(pos, tempPlacement, weather)
+                    }.collect { (pos, tempPlacement, weather) ->
+                        latestSmartspaceWeather = weather
+                        homePageViews.values.forEach { it.setSmartspacePosition(pos) }
+                        val primaryIdx = graph.store.layout.value.primaryPageIndex()
+                        val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
+                            ?: homePageViews.values.firstOrNull()
+                        primaryPage?.updateSmartspaceWeather(tempPlacement, weather)
+                    }
+                }
+
+                launch {
+                    graph.mindfulTimer.pendingExpiredAlert.collect { expired ->
+                        if (expired != null) {
+                            val consumed = graph.mindfulTimer.consumeExpiredAlert() ?: return@collect
+                            val entry = graph.catalog.snapshot.value.apps.firstOrNull {
+                                it.key.packageName == consumed.packageName
+                            }
+                            mindfulPauseOverlay.openTimeUp(
+                                entry = entry,
+                                appLabel = consumed.appLabel,
+                                durationMinutes = consumed.durationMinutes,
+                                iconPipeline = graph.iconPipeline
+                            )
+                        }
+                    }
+                }
+
+                launch {
                     graph.smartspace.calendarSource.events.collect { events ->
                         feedPane.updateAgenda(events)
                     }
@@ -1873,9 +1995,7 @@ class LauncherActivity : AppCompatActivity() {
     private fun launchAppWithMindfulCheck(entry: AppEntry, source: View?) {
         val prefs = graph.store.prefs.value
         val pkg = entry.key.packageName
-        val now = System.currentTimeMillis()
-        val graceUntil = mindfulGraceUntilMs[pkg] ?: 0L
-        if (pkg in prefs.mindfulPackages && now > graceUntil) {
+        if (pkg in prefs.mindfulPackages && !graph.mindfulTimer.hasActiveGraceFor(pkg)) {
             mindfulPauseOverlay.open(entry, source, graph.iconPipeline)
             return
         }
@@ -1933,9 +2053,12 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun hasActiveEditMode(): Boolean = homePageViews.values.any { it.isEditMode() }
 
-    private fun hasAnyOverlayOpen(excludeDrawer: Boolean = false): Boolean =
+    private fun hasAnyOverlayOpen(
+        excludeDrawer: Boolean = false,
+        excludePopupWidget: Boolean = false
+    ): Boolean =
         (!excludeDrawer && drawerSheet.isOpen) || paletteOverlay.isOpen || folderOverlay.isOpen ||
-            popupWidgetOverlay.isOpen || mindfulPauseOverlay.isOpen ||
+            (!excludePopupWidget && popupWidgetOverlay.isOpen) || mindfulPauseOverlay.isOpen ||
             (::pageManagerOverlay.isInitialized && pageManagerOverlay.isOpen) ||
             (::widgetPickerOverlay.isInitialized && widgetPickerOverlay.isOpen) ||
             (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive)

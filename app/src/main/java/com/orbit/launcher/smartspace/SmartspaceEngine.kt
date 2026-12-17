@@ -9,6 +9,10 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
+import com.orbit.launcher.keepactive.KeepActiveRegistry
+import com.orbit.launcher.keepactive.KeepActiveSession
+import com.orbit.launcher.mindful.MindfulTimerManager
+import com.orbit.launcher.mindful.MindfulTimerSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,10 +26,11 @@ import java.util.TimeZone
 
 /**
  * Pure calculator for the next exact Smartspace state-transition timestamp:
- * - OTP expiry (3 minutes)
+ * - Active Mindful Pause & Keep-Active minute countdown boundaries
  * - Pixel Now Playing ambient song TTL (10 minutes)
- * - Upcoming calendar event lead/start/end boundaries (including 15-min pre-meeting lead)
- * - Local midnight rollover for the AmbientDateCard
+ * - Upcoming calendar event lead/start/end & minute urgency boundaries
+ * - Next Alarm 12h window boundary
+ * - Local midnight rollover for the date header
  */
 object SmartspaceBoundaryScheduler {
 
@@ -34,16 +39,32 @@ object SmartspaceBoundaryScheduler {
         prefs: OrbitPrefs,
         notifSnapshot: NotificationSnapshot,
         calendarEvents: List<CalendarEventItem>,
+        mindfulSession: MindfulTimerSession? = null,
+        keepActiveSession: KeepActiveSession? = null,
+        nextAlarm: NextAlarmInfo? = null,
         timeZone: TimeZone = TimeZone.getDefault()
     ): Long {
         var earliest = nextMidnightMs(nowMs, timeZone)
 
-        val otp = notifSnapshot.otpAlert
-        if (prefs.smartspaceShowNotifications && otp != null) {
-            val otpExpiry = otp.capturedAtMs + OrbitNotificationListener.OTP_TTL_MS + 1L
-            if (otpExpiry > nowMs && otpExpiry < earliest) {
-                earliest = otpExpiry
-            }
+        // Minute ticks while live countdown cards are displayed on Home
+        val hasMinuteCountdown = (mindfulSession != null && mindfulSession.expiresAtMs > nowMs) ||
+            (keepActiveSession != null && keepActiveSession.expiresAtMs > nowMs) ||
+            (prefs.smartspaceShowCalendar && calendarEvents.any {
+                nowMs in (it.startMs - SmartspacePrioritizer.MEETING_NOW_LEAD_MS)..it.endMs ||
+                    (it.startMs - nowMs) in 1L..(60L * 60L * 1000L)
+            })
+        if (hasMinuteCountdown) {
+            val nextMin = nowMs + 60_000L
+            if (nextMin < earliest) earliest = nextMin
+        }
+
+        if (mindfulSession != null && mindfulSession.expiresAtMs > nowMs) {
+            val exp = mindfulSession.expiresAtMs + 1L
+            if (exp < earliest) earliest = exp
+        }
+        if (keepActiveSession != null && keepActiveSession.expiresAtMs > nowMs) {
+            val exp = keepActiveSession.expiresAtMs + 1L
+            if (exp < earliest) earliest = exp
         }
 
         val song = notifSnapshot.nowPlaying
@@ -59,6 +80,13 @@ object SmartspaceBoundaryScheduler {
             if (calBoundary != null && calBoundary > nowMs && calBoundary < earliest) {
                 earliest = calBoundary
             }
+        }
+
+        if (prefs.smartspaceShowAlarm && nextAlarm != null) {
+            val enterWindow = nextAlarm.triggerTimeMs - SmartspacePrioritizer.NEXT_ALARM_WINDOW_MS + 1L
+            if (enterWindow > nowMs && enterWindow < earliest) earliest = enterWindow
+            val alarmEnd = nextAlarm.triggerTimeMs + 1L
+            if (alarmEnd > nowMs && alarmEnd < earliest) earliest = alarmEnd
         }
 
         return earliest
@@ -78,7 +106,7 @@ object SmartspaceBoundaryScheduler {
 }
 
 /**
- * Orchestrates all Smartspace sources under strict onStart/onStop gating.
+ * Orchestrates all Smartspace 2.0 sources under strict onStart/onStop gating.
  * Uses a single exact boundary wakeup while active; zero wake locks and zero polling when inactive.
  */
 class SmartspaceEngine(
@@ -87,6 +115,8 @@ class SmartspaceEngine(
     val mediaSource: MediaSource,
     val bluetoothSource: BluetoothBatterySource,
     val audioOutputSource: AudioOutputSource,
+    val localSignalsSource: LocalSystemSignalsSource? = null,
+    val mindfulTimer: MindfulTimerManager? = null,
     private val context: Context? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -110,8 +140,30 @@ class SmartspaceEngine(
             if (store.prefs.value.smartspaceShowCalendar) {
                 calendarSource.refresh()
             }
+            localSignalsSource?.refreshAlarm()
         }
     }
+
+    private val mindfulFlow: StateFlow<MindfulTimerSession?> =
+        mindfulTimer?.activeSession ?: MutableStateFlow(null)
+
+    private val alarmFlow: StateFlow<NextAlarmInfo?> =
+        localSignalsSource?.nextAlarm ?: MutableStateFlow(null)
+
+    private val batteryFlow: StateFlow<BatteryStatusInfo?> =
+        localSignalsSource?.battery ?: MutableStateFlow(null)
+
+    val weather: StateFlow<WeatherReading?> = combine(
+        store.prefs,
+        OrbitNotificationListener.snapshot,
+        clockTick
+    ) { prefs, notifs, _ ->
+        SmartspacePrioritizer.resolveWeather(System.currentTimeMillis(), prefs, notifs)
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 1000L),
+        initialValue = null
+    )
 
     val cards: StateFlow<List<SmartspaceCard>> = combine(
         combine(
@@ -126,13 +178,20 @@ class SmartspaceEngine(
             audioOutputSource.snapshot,
             ::Triple
         ),
+        combine(
+            mindfulFlow,
+            KeepActiveRegistry.session,
+            alarmFlow,
+            ::Triple
+        ),
+        batteryFlow,
         clockTick
-    ) { (prefs, notifs, events), (media, bt, audioOut), _ ->
+    ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), batt, _ ->
         val nowMs = System.currentTimeMillis()
         if (active) {
             audioOutputSource.setMediaDiscoveryActive(media != null)
         }
-        scheduleNextBoundary(nowMs, prefs, notifs, events)
+        scheduleNextBoundary(nowMs, prefs, notifs, events, mindful, keepActive, alarm)
         SmartspacePrioritizer.buildCards(
             nowMs = nowMs,
             prefs = prefs,
@@ -140,12 +199,16 @@ class SmartspaceEngine(
             calendarEvents = events,
             media = media,
             btDevices = bt,
-            audioOutput = audioOut
+            audioOutput = audioOut,
+            mindfulSession = mindful,
+            keepActiveSession = keepActive,
+            nextAlarm = alarm,
+            batteryStatus = batt
         )
     }.stateIn(
         scope = scope,
         started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 1000L),
-        initialValue = listOf(SmartspaceCard.AmbientDateCard(dateText = ""))
+        initialValue = emptyList()
     )
 
     fun onActive() {
@@ -154,6 +217,9 @@ class SmartspaceEngine(
         if (prefs.smartspaceShowCalendar) calendarSource.onActive()
         if (prefs.smartspaceShowMedia) mediaSource.onActive()
         if (prefs.smartspaceShowBluetooth) bluetoothSource.onActive()
+        if (prefs.smartspaceShowAlarm || prefs.smartspaceShowBattery) {
+            localSignalsSource?.onActive()
+        }
         audioOutputSource.onActive(fullDiscovery = mediaSource.media.value != null)
         registerTimeReceiver()
         clockTick.value = System.currentTimeMillis()
@@ -166,6 +232,7 @@ class SmartspaceEngine(
         calendarSource.onInactive()
         mediaSource.onInactive()
         bluetoothSource.onInactive()
+        localSignalsSource?.onInactive()
         audioOutputSource.onInactive()
     }
 
@@ -178,11 +245,22 @@ class SmartspaceEngine(
         nowMs: Long,
         prefs: OrbitPrefs,
         notifs: NotificationSnapshot,
-        events: List<CalendarEventItem>
+        events: List<CalendarEventItem>,
+        mindful: MindfulTimerSession?,
+        keepActive: KeepActiveSession?,
+        alarm: NextAlarmInfo?
     ) {
         mainHandler.removeCallbacks(boundaryRunnable)
         if (!active) return
-        val nextAt = SmartspaceBoundaryScheduler.nextWakeupMs(nowMs, prefs, notifs, events)
+        val nextAt = SmartspaceBoundaryScheduler.nextWakeupMs(
+            nowMs = nowMs,
+            prefs = prefs,
+            notifSnapshot = notifs,
+            calendarEvents = events,
+            mindfulSession = mindful,
+            keepActiveSession = keepActive,
+            nextAlarm = alarm
+        )
         val delayMs = (nextAt - nowMs + 250L).coerceIn(500L, 6L * 60L * 60L * 1000L)
         mainHandler.postDelayed(boundaryRunnable, delayMs)
     }

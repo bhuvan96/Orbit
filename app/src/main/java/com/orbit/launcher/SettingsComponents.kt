@@ -33,6 +33,24 @@ internal class SettingsComponents(
 ) {
     private val palette: OrbitPalette get() = paletteProvider()
 
+    fun addSectionHeader(title: String) {
+        val header = TextView(context).apply {
+            text = title.uppercase()
+            textSize = 11.5f
+            letterSpacing = 0.08f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.primary)
+            setPadding(dp(8), dp(18), dp(8), dp(8))
+        }
+        contentCol.addView(
+            header,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+    }
+
     fun addFocusModeCard(
         active: FocusMode,
         pos: OrbitUi.SegmentPos,

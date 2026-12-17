@@ -73,7 +73,8 @@ object AppActionMenu {
         hasSwipeDownShortcut: Boolean = false,
         onToggleMindful: ((AppEntry) -> Unit)? = null,
         onConfigureSwipeDown: ((AppEntry) -> Unit)? = null,
-        onPinShortcut: ((ShortcutInfo) -> Unit)? = null
+        onPinShortcut: ((ShortcutInfo) -> Unit)? = null,
+        onKeepActive: ((AppEntry) -> Unit)? = null
     ) {
         val palette = OrbitTheme.resolve(context)
         fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
@@ -210,6 +211,30 @@ object AppActionMenu {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
+
+            if (onKeepActive != null) {
+                val keepActiveRow = OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = R.drawable.ic_timer,
+                    title = "Keep Active…",
+                    subtitle = "Timed presence with Pocket Shield & micro-scroll",
+                    pos = OrbitUi.SegmentPos.SINGLE,
+                    tintPrimary = true,
+                    showChevron = true,
+                    bottomMarginDp = 0
+                ) {
+                    sheet.dismiss()
+                    onKeepActive(entry)
+                }
+                root.addView(
+                    keepActiveRow,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(10) }
+                )
+            }
 
             // Dynamic App Shortcuts (up to 3) loaded asynchronously
             val shortcutsContainer = LinearLayout(context).apply {

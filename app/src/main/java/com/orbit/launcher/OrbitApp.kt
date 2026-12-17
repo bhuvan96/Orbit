@@ -12,9 +12,11 @@ import com.orbit.launcher.search.ContactSearchProvider
 import com.orbit.launcher.search.QuickCaptureStore
 import com.orbit.launcher.search.ShortcutSearchProvider
 import com.orbit.launcher.search.SystemCommands
+import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.smartspace.AudioOutputSource
 import com.orbit.launcher.smartspace.BluetoothBatterySource
 import com.orbit.launcher.smartspace.CalendarSource
+import com.orbit.launcher.smartspace.LocalSystemSignalsSource
 import com.orbit.launcher.smartspace.MediaSource
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceEngine
@@ -40,6 +42,8 @@ class AppGraph(app: Application) {
     val mediaSource = MediaSource(app)
     val bluetoothSource = BluetoothBatterySource(app)
     val audioOutputSource = AudioOutputSource(app)
+    val localSignalsSource = LocalSystemSignalsSource(app)
+    val mindfulTimer = MindfulTimerManager(app) { store.prefs.value.mindfulAutoReturnHome }
     val appLauncher = AppLauncher(app, store) {
         audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
     }
@@ -50,6 +54,8 @@ class AppGraph(app: Application) {
         mediaSource = mediaSource,
         bluetoothSource = bluetoothSource,
         audioOutputSource = audioOutputSource,
+        localSignalsSource = localSignalsSource,
+        mindfulTimer = mindfulTimer,
         context = app
     )
     val screenshotWatcher = ScreenshotWatcher(app) { store.prefs.value }

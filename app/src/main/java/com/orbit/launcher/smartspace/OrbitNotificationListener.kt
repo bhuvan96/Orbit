@@ -91,7 +91,8 @@ data class NotificationSnapshot(
     val liveActivities: List<LiveActivityItem> = emptyList(),
     val packageSystemSummaries: Map<String, String> = emptyMap(),
     val otpAlert: OtpAlert? = null,
-    val nowPlaying: NowPlayingSong? = null
+    val nowPlaying: NowPlayingSong? = null,
+    val weather: WeatherReading? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -149,15 +150,35 @@ class OrbitNotificationListener : NotificationListenerService() {
     }
 
     private fun checkOtpAndAmbient(sbn: StatusBarNotification) {
-        val extras = sbn.notification.extras ?: return
+        val n = sbn.notification
+        val extras = n.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val channel = n.channelId.orEmpty()
+
+        // Incoming or active phone/VoIP call detection -> immediately notify Keep-Active safety hook
+        if (n.category == Notification.CATEGORY_CALL && sbn.packageName != packageName) {
+            onCallNotificationDetected?.invoke(sbn.packageName)
+        }
+
+        // Zero-internet on-device weather extraction
+        val parsedWeather = WeatherNotificationParser.parse(
+            packageName = sbn.packageName,
+            channelId = channel,
+            title = title,
+            text = text,
+            nowMs = System.currentTimeMillis()
+        )
+        if (parsedWeather != null) {
+            latestWeather = parsedWeather
+            persistWeatherToStore(parsedWeather)
+        }
 
         // Pixel ambient "Now Playing" from Android System Intelligence
         if (sbn.packageName == PIXEL_ASI_PACKAGE && (title.isNotEmpty() || text.isNotEmpty())) {
-            val channel = sbn.notification.channelId.orEmpty().lowercase()
-            if (channel.contains("music") || channel.contains("ambient") || title.contains("•") || text.contains("by ")) {
+            val chanLower = channel.lowercase()
+            if (chanLower.contains("music") || chanLower.contains("ambient") || title.contains("•") || text.contains("by ")) {
                 ambientSong = NowPlayingSong(
                     title = title.ifEmpty { text },
                     subtitle = if (title.isNotEmpty()) text else "",
@@ -165,14 +186,24 @@ class OrbitNotificationListener : NotificationListenerService() {
                 )
             }
         }
+    }
 
-        val otp = OtpAndMeetingParser.extractOtp(title, text)
-        if (otp != null) {
-            val label = resolveAppLabel(sbn.packageName, sbn.user)
-            latestOtp = OtpAlert(
-                code = otp,
-                sourceApp = label,
-                capturedAtMs = System.currentTimeMillis()
+    private fun persistWeatherToStore(reading: WeatherReading) {
+        val store = (application as? com.orbit.launcher.OrbitApp)?.graph?.store ?: return
+        val cur = store.prefs.value
+        if (cur.cachedWeatherTemp == reading.temperature &&
+            cur.cachedWeatherCondition == reading.condition &&
+            cur.cachedWeatherPackage == reading.sourcePackage &&
+            (reading.capturedAtMs - cur.cachedWeatherTimestampMs) < 10 * 60_000L
+        ) {
+            return
+        }
+        store.updatePrefs {
+            it.copy(
+                cachedWeatherTemp = reading.temperature,
+                cachedWeatherCondition = reading.condition,
+                cachedWeatherPackage = reading.sourcePackage,
+                cachedWeatherTimestampMs = reading.capturedAtMs
             )
         }
     }
@@ -218,6 +249,18 @@ class OrbitNotificationListener : NotificationListenerService() {
             val template = extras?.getString(Notification.EXTRA_TEMPLATE).orEmpty()
             val shortCritical = extractShortCriticalText(n)
 
+            val parsedWeather = WeatherNotificationParser.parse(
+                packageName = sbn.packageName,
+                channelId = channelId,
+                title = title,
+                text = text,
+                nowMs = now
+            )
+            if (parsedWeather != null) {
+                latestWeather = parsedWeather
+                persistWeatherToStore(parsedWeather)
+            }
+
             if (sbn.isOngoing) {
                 if ((title.isNotEmpty() || text.isNotEmpty()) &&
                     isLiveActivityNotification(
@@ -231,13 +274,19 @@ class OrbitNotificationListener : NotificationListenerService() {
                         shortCriticalText = shortCritical
                     )
                 ) {
+                    val chip = shortCritical ?: when {
+                        n.category == Notification.CATEGORY_CALL -> "CALL"
+                        n.category == Notification.CATEGORY_STOPWATCH -> "TIMER"
+                        n.category == Notification.CATEGORY_ALARM || sbn.packageName in clockPackages -> "TIMER"
+                        else -> "LIVE"
+                    }
                     liveItems += LiveActivityItem(
                         key = sbn.key,
                         packageName = sbn.packageName,
                         appLabel = resolveAppLabel(sbn.packageName, sbn.user),
                         title = title.ifBlank { text },
                         text = if (title.isNotBlank()) text else "",
-                        chipText = shortCritical ?: "LIVE",
+                        chipText = chip,
                         postTimeMs = sbn.postTime,
                         contentIntent = n.contentIntent,
                         progress = LiveUpdatesParser.extract(n)
@@ -280,13 +329,16 @@ class OrbitNotificationListener : NotificationListenerService() {
         val validOtp = latestOtp?.takeIf { now - it.capturedAtMs <= OTP_TTL_MS }
         if (validOtp == null) latestOtp = null
 
+        val validWeather = latestWeather?.takeIf { now - it.capturedAtMs <= WeatherNotificationParser.WEATHER_TTL_MS }
+
         _snapshot.value = NotificationSnapshot(
             badgeCounts = counts,
             notifications = items,
             liveActivities = liveItems,
             packageSystemSummaries = pkgSummaries,
             otpAlert = validOtp,
-            nowPlaying = ambientSong
+            nowPlaying = ambientSong,
+            weather = validWeather
         )
     }
 
@@ -330,6 +382,12 @@ class OrbitNotificationListener : NotificationListenerService() {
 
         @Volatile
         private var ambientSong: NowPlayingSong? = null
+
+        @Volatile
+        private var latestWeather: WeatherReading? = null
+
+        @Volatile
+        var onCallNotificationDetected: ((String) -> Unit)? = null
 
         private val labelCache = ConcurrentHashMap<String, String>()
         private val recentlyDismissedKeys = ConcurrentHashMap<String, Long>()
@@ -456,6 +514,12 @@ class OrbitNotificationListener : NotificationListenerService() {
             "com.jio.media.ondemand",
             "com.willow.tv"
         )
+        private val clockPackages = setOf(
+            "com.google.android.deskclock",
+            "com.android.deskclock",
+            "com.sec.android.app.clockpackage",
+            "com.oneplus.deskclock"
+        )
         private val systemNoisePackages = setOf(
             "android",
             "com.android.systemui",
@@ -483,7 +547,10 @@ class OrbitNotificationListener : NotificationListenerService() {
                 chanLower.contains("charging") ||
                 chanLower.contains("battery") ||
                 chanLower.contains("usb") ||
-                chanLower.contains("ime") ||
+                chanLower == "ime" ||
+                chanLower.startsWith("ime_") ||
+                chanLower.endsWith("_ime") ||
+                chanLower.contains("input_method") ||
                 chanLower.contains("keyboard") ||
                 chanLower.contains("foreground_service") ||
                 chanLower.contains("download")
@@ -523,11 +590,19 @@ class OrbitNotificationListener : NotificationListenerService() {
                 }
             }
 
+            if (packageName in clockPackages &&
+                (chanLower.contains("timer") || chanLower.contains("stopwatch") || combined.contains("timer") || combined.contains("stopwatch") || combined.contains(":"))
+            ) {
+                return true
+            }
+
             val catLower = category.lowercase()
             return catLower == Notification.CATEGORY_PROGRESS ||
                 catLower == Notification.CATEGORY_TRANSPORT ||
                 catLower == Notification.CATEGORY_NAVIGATION ||
-                catLower == Notification.CATEGORY_STOPWATCH
+                catLower == Notification.CATEGORY_STOPWATCH ||
+                catLower == Notification.CATEGORY_CALL ||
+                catLower == Notification.CATEGORY_ALARM
         }
 
         private val getSummarizationMethod: Method? by lazy {

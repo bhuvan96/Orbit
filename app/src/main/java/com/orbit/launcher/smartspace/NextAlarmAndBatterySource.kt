@@ -1,0 +1,111 @@
+package com.orbit.launcher.smartspace
+
+import android.app.AlarmManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class NextAlarmInfo(
+    val triggerTimeMs: Long
+)
+
+data class BatteryStatusInfo(
+    val percent: Int,
+    val isCharging: Boolean,
+    val chargeTimeRemainingMs: Long = -1L
+)
+
+/**
+ * Strictly onActive/onInactive gated local source for Next Alarm (AlarmManager)
+ * and Battery / Charging ETA (ACTION_BATTERY_CHANGED). Zero background wake locks.
+ */
+class LocalSystemSignalsSource(private val context: Context) {
+
+    private val appContext = context.applicationContext
+    private val _nextAlarm = MutableStateFlow<NextAlarmInfo?>(null)
+    val nextAlarm: StateFlow<NextAlarmInfo?> = _nextAlarm.asStateFlow()
+
+    private val _battery = MutableStateFlow<BatteryStatusInfo?>(null)
+    val battery: StateFlow<BatteryStatusInfo?> = _battery.asStateFlow()
+
+    @Volatile
+    private var registered = false
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_BATTERY_CHANGED -> parseBatteryIntent(intent)
+                AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED -> refreshAlarm()
+            }
+        }
+    }
+
+    fun onActive() {
+        refreshAlarm()
+        if (registered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
+        }
+        val sticky = runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }.getOrNull()
+        registered = true
+        if (sticky != null) {
+            parseBatteryIntent(sticky)
+        } else {
+            val batt = runCatching {
+                appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }.getOrNull()
+            if (batt != null) parseBatteryIntent(batt)
+        }
+    }
+
+    fun onInactive() {
+        if (!registered) return
+        registered = false
+        runCatching { appContext.unregisterReceiver(receiver) }
+    }
+
+    fun refreshAlarm() {
+        val am = appContext.getSystemService(AlarmManager::class.java)
+        val info = runCatching { am?.nextAlarmClock }.getOrNull()
+        _nextAlarm.value = info?.triggerTime?.takeIf { it > 0L }?.let { NextAlarmInfo(it) }
+    }
+
+    private fun parseBatteryIntent(intent: Intent) {
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        if (level < 0) return
+        val pct = ((level * 100f) / scale.toFloat()).toInt().coerceIn(0, 100)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL ||
+            plugged != 0
+        val etaMs = if (charging && pct < 100 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                appContext.getSystemService(BatteryManager::class.java)?.computeChargeTimeRemaining() ?: -1L
+            }.getOrDefault(-1L)
+        } else {
+            -1L
+        }
+        _battery.value = BatteryStatusInfo(
+            percent = pct,
+            isCharging = charging,
+            chargeTimeRemainingMs = etaMs
+        )
+    }
+}

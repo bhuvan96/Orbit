@@ -22,6 +22,7 @@ import com.orbit.launcher.widgets.WidgetLabelFormatter
 import com.orbit.launcher.workspace.DockResolver
 import com.orbit.launcher.workspace.DrawerBackAction
 import com.orbit.launcher.workspace.DrawerChromeRules
+import com.orbit.launcher.workspace.PageIndicatorScrubMath
 import com.orbit.launcher.workspace.ResolvedDockSlot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -152,6 +153,19 @@ class Phase7ThumbDrawerAndEfficiencyTest {
         assertTrue(GoogleSearchHelper.isGeminiCandidate("sc_gemini", "Ask Gemini", null))
         assertFalse(GoogleSearchHelper.isGeminiCandidate("lens_shortcut", "Lens", "Visual search"))
         assertFalse(GoogleSearchHelper.isGeminiCandidate(null, "  ", null))
+    }
+
+    @Test
+    fun pageIndicatorScrubMathMapsContinuousPositionAndTapStepping() {
+        assertEquals(0f, PageIndicatorScrubMath.touchXToPageFloat(0f, 20f, 120f, 3), 0.001f)
+        assertEquals(1f, PageIndicatorScrubMath.touchXToPageFloat(70f, 20f, 120f, 3), 0.001f)
+        assertEquals(2f, PageIndicatorScrubMath.touchXToPageFloat(150f, 20f, 120f, 3), 0.001f)
+        assertEquals(1, PageIndicatorScrubMath.touchXToPageIndex(65f, 20f, 120f, 3))
+        assertEquals(2, PageIndicatorScrubMath.touchXToPageIndex(115f, 20f, 120f, 3))
+        // Tapping another dot jumps directly; tapping right half of current dot steps forward
+        assertEquals(2, PageIndicatorScrubMath.resolveTapTarget(110f, 20f, 120f, 3, currentIndex = 0))
+        assertEquals(2, PageIndicatorScrubMath.resolveTapTarget(80f, 20f, 120f, 3, currentIndex = 1))
+        assertEquals(0, PageIndicatorScrubMath.resolveTapTarget(60f, 20f, 120f, 3, currentIndex = 1))
     }
 
     @Test

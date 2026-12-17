@@ -23,6 +23,7 @@ import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.WorkspaceItem
+import com.orbit.launcher.keepactive.KeepActiveLaunchSheet
 import com.orbit.launcher.smartspace.AudioOutputController
 import com.orbit.launcher.smartspace.AudioOutputDevice
 import kotlinx.coroutines.CoroutineScope
@@ -187,6 +188,9 @@ internal class WorkspaceActionsCoordinator(
             },
             onPinShortcut = { shortcutInfo ->
                 pinShortcutToHome(shortcutInfo)
+            },
+            onKeepActive = { targetApp ->
+                KeepActiveLaunchSheet.show(context, targetApp, graph.store)
             }
         )
     }

@@ -603,6 +603,19 @@ enum class HomeGestureAction(val displayName: String, val subtitle: String) {
 }
 
 @Serializable
+enum class SmartspacePosition(val displayName: String) {
+    TOP("Top of Home"),
+    BOTTOM("Bottom (One-Handed)")
+}
+
+@Serializable
+enum class TemperaturePlacement(val displayName: String) {
+    BELOW_DATE("Below Date"),
+    ABOVE_DATE("Above Date"),
+    OFF("Hidden")
+}
+
+@Serializable
 data class OrbitPrefs(
     val gridColumns: Int = 4,
     val gridRows: Int = 4,
@@ -633,9 +646,23 @@ data class OrbitPrefs(
     val smartspaceShowMedia: Boolean = true,
     val smartspaceShowNotifications: Boolean = true,
     val smartspaceShowBluetooth: Boolean = true,
+    val smartspaceShowAlarm: Boolean = true,
+    val smartspaceShowBattery: Boolean = true,
+    val smartspacePosition: SmartspacePosition = SmartspacePosition.TOP,
+    val smartspaceTemperaturePlacement: TemperaturePlacement = TemperaturePlacement.BELOW_DATE,
+    val cachedWeatherTemp: String = "",
+    val cachedWeatherCondition: String = "",
+    val cachedWeatherPackage: String = "",
+    val cachedWeatherTimestampMs: Long = 0L,
     val focusMode: FocusMode = FocusMode.ALL,
     val hiddenApps: Set<String> = emptySet(),
     val appAliases: Map<String, String> = emptyMap(),
     val mindfulPackages: Set<String> = emptySet(),
+    val mindfulAutoReturnHome: Boolean = false,
+    val keepActiveDefaultMinutes: Int = 15,
+    val keepActivePulseIntervalMinutes: Int = 2,
+    val keepActivePocketShield: Boolean = true,
+    val keepActiveMicroScroll: Boolean = true,
+    val keepActiveLockOnFinish: Boolean = true,
     val quickPopupShortcutsCollapsed: Boolean = false
 )

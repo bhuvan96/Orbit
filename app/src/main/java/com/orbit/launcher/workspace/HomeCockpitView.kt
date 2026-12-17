@@ -39,11 +39,14 @@ import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SmartspacePosition
 import com.orbit.launcher.core.SpringPhysics
+import com.orbit.launcher.core.TemperaturePlacement
 import com.orbit.launcher.core.WidgetStackConfig
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspaceView
+import com.orbit.launcher.smartspace.WeatherReading
 import com.orbit.launcher.widgets.OrbitWidgetHost
 import com.orbit.launcher.widgets.WidgetStackView
 import kotlin.math.abs
@@ -104,6 +107,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private var lastTopInset = 0
     private var lastBottomInset = 0
     private var lastBottomReservedPx = dp(184)
+    private var lastEditBottomReservedPx = 0
 
     private var interceptDownX = 0f
     private var interceptDownY = 0f
@@ -113,6 +117,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private var touchMode = TouchMode.IDLE
 
     private var editMode = false
+    private var smartspacePosition: SmartspacePosition = SmartspacePosition.TOP
     private var editCardFocused = true
     private var editPageIndex = 0
     private var editTotalPages = 1
@@ -534,10 +539,10 @@ class HomeCockpitView @JvmOverloads constructor(
 
     private fun editCardTopMarginPx(): Int = lastTopInset + dp(52)
 
-    private fun editCardBottomMarginPx(): Int = if (lastBottomInset > 0) {
-        lastBottomInset + dp(106)
-    } else {
-        (lastBottomReservedPx - dp(72)).coerceAtLeast(dp(106))
+    private fun editCardBottomMarginPx(): Int = when {
+        lastEditBottomReservedPx > 0 -> lastEditBottomReservedPx
+        lastBottomInset > 0 -> lastBottomInset + dp(152)
+        else -> (lastBottomReservedPx - dp(36)).coerceAtLeast(dp(152))
     }
 
     private fun effectiveBottomReservePx(): Int =
@@ -594,16 +599,23 @@ class HomeCockpitView @JvmOverloads constructor(
         }
     }
 
-    fun applySystemInsets(topInset: Int, bottomReservedPx: Int, bottomInsetPx: Int = 0) {
+    fun applySystemInsets(
+        topInset: Int,
+        bottomReservedPx: Int,
+        bottomInsetPx: Int = 0,
+        editBottomReservedPx: Int = 0
+    ) {
         if (lastTopInset == topInset &&
             lastBottomReservedPx == bottomReservedPx &&
-            lastBottomInset == bottomInsetPx
+            lastBottomInset == bottomInsetPx &&
+            lastEditBottomReservedPx == editBottomReservedPx
         ) {
             return
         }
         lastTopInset = topInset
         lastBottomInset = bottomInsetPx
         lastBottomReservedPx = bottomReservedPx
+        lastEditBottomReservedPx = editBottomReservedPx
         syncContentPaddingAndGrid(forceRelayoutGrid = true)
     }
 
@@ -730,6 +742,43 @@ class HomeCockpitView @JvmOverloads constructor(
 
     fun submitSmartspace(cards: List<SmartspaceCard>) {
         if (isPrimaryPage) smartspaceView.submitCards(cards)
+    }
+
+    fun updateSmartspaceWeather(placement: TemperaturePlacement, reading: WeatherReading?) {
+        if (isPrimaryPage) {
+            smartspaceView.setWeatherConfig(placement, reading)
+        }
+    }
+
+    fun setSmartspacePosition(position: SmartspacePosition) {
+        if (smartspacePosition == position) return
+        smartspacePosition = position
+        reorderSmartspaceSlot()
+    }
+
+    private fun reorderSmartspaceSlot() {
+        contentCol.removeAllViews()
+        if (smartspacePosition == SmartspacePosition.BOTTOM) {
+            contentCol.addView(spacer, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+            contentCol.addView(unifiedGrid, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            contentCol.addView(
+                smartspaceView,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                    bottomMargin = 0
+                }
+            )
+        } else {
+            contentCol.addView(
+                smartspaceView,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = 0
+                    bottomMargin = dp(8)
+                }
+            )
+            contentCol.addView(spacer, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+            contentCol.addView(unifiedGrid, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
     }
 
     fun isEditMode(): Boolean = editMode

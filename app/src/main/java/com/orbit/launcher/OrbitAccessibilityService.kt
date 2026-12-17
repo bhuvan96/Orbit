@@ -1,36 +1,131 @@
 package com.orbit.launcher
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Minimal AccessibilityService used exclusively for biometric-safe screen lock
- * via performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN). Reads zero window content.
+ * Minimal AccessibilityService used exclusively for biometric-safe screen lock,
+ * system global actions (Home, Notifications, Recents, Screenshot), package-name-only
+ * foreground awareness (zero window content read), and gentle Keep-Active micro-scroll pulses.
  */
 class OrbitAccessibilityService : AccessibilityService() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString()?.trim().orEmpty()
+        if (pkg.isEmpty() || pkg in IGNORED_OVERLAY_PACKAGES) return
+        if (_foregroundPackage.value != pkg) {
+            _foregroundPackage.value = pkg
+            foregroundListener?.invoke(pkg)
+        }
+    }
 
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         super.onDestroy()
     }
 
+    private fun performSafeMicroScrollInternal(onComplete: ((Boolean) -> Unit)?) {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(360f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(640f)
+        val density = dm.density.coerceAtLeast(1f)
+        val x = w * 0.50f
+        val deltaY = (42f * density).coerceIn(48f, h * 0.08f)
+        val startY = (h * 0.54f).coerceIn(h * 0.30f, h * 0.70f)
+        val upY = (startY - deltaY).coerceAtLeast(h * 0.25f)
+
+        val downStroke = Path().apply {
+            moveTo(x, startY)
+            lineTo(x, upY)
+        }
+        val firstGesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(downStroke, 0L, 260L))
+            .build()
+
+        val dispatchedFirst = runCatching {
+            dispatchGesture(firstGesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    mainHandler.postDelayed({
+                        val returnStroke = Path().apply {
+                            moveTo(x, upY)
+                            lineTo(x, startY)
+                        }
+                        val secondGesture = GestureDescription.Builder()
+                            .addStroke(GestureDescription.StrokeDescription(returnStroke, 0L, 260L))
+                            .build()
+                        val dispatchedSecond = runCatching {
+                            dispatchGesture(secondGesture, object : GestureResultCallback() {
+                                override fun onCompleted(gestureDescription: GestureDescription?) {
+                                    onComplete?.invoke(true)
+                                }
+
+                                override fun onCancelled(gestureDescription: GestureDescription?) {
+                                    onComplete?.invoke(false)
+                                }
+                            }, mainHandler)
+                        }.getOrDefault(false)
+                        if (!dispatchedSecond) {
+                            onComplete?.invoke(false)
+                        }
+                    }, 220L)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    onComplete?.invoke(false)
+                }
+            }, mainHandler)
+        }.getOrDefault(false)
+
+        if (!dispatchedFirst) {
+            onComplete?.invoke(false)
+        }
+    }
+
     companion object {
+        private val IGNORED_OVERLAY_PACKAGES = setOf(
+            "com.android.systemui",
+            "com.google.android.inputmethod.latin",
+            "com.samsung.android.honeyboard",
+            "com.android.inputmethod.latin"
+        )
+
         @Volatile
         private var instance: OrbitAccessibilityService? = null
 
+        private val _foregroundPackage = MutableStateFlow<String?>(null)
+        val foregroundPackage: StateFlow<String?> = _foregroundPackage.asStateFlow()
+
+        @Volatile
+        var foregroundListener: ((String) -> Unit)? = null
+
+        fun currentForegroundPackage(): String? = _foregroundPackage.value
+
         fun lockScreen(): Boolean {
             return instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
+        }
+
+        fun goHome(): Boolean {
+            return instance?.performGlobalAction(GLOBAL_ACTION_HOME) == true
         }
 
         fun expandNotifications(): Boolean {
@@ -47,6 +142,12 @@ class OrbitAccessibilityService : AccessibilityService() {
 
         fun takeScreenshot(): Boolean {
             return instance?.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) == true
+        }
+
+        fun dispatchSafeMicroScroll(onComplete: ((Boolean) -> Unit)? = null): Boolean {
+            val svc = instance ?: return false
+            svc.mainHandler.post { svc.performSafeMicroScrollInternal(onComplete) }
+            return true
         }
 
         fun isEnabled(context: Context): Boolean {

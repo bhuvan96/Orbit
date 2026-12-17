@@ -32,7 +32,7 @@ import org.junit.Test
 class SmartspacePriorityTest {
 
     @Test
-    fun ordersCardsByPriorityAndExpiresOtp() {
+    fun ordersCardsByPriorityWithoutOtpOrOrbitReadyClutter() {
         val now = 1_700_000_000_000L
         val prefs = OrbitPrefs()
 
@@ -50,20 +50,12 @@ class SmartspacePriorityTest {
         val bt = listOf(BluetoothDeviceBattery("Pixel Buds Pro", "00:11", 85))
 
         val cards = SmartspacePrioritizer.buildCards(now, prefs, notifs, events, media, bt)
-        assertTrue(cards[0] is SmartspaceCard.OtpCard)
-        assertTrue(cards[1] is SmartspaceCard.MeetingNowCard)
-        assertTrue(cards[2] is SmartspaceCard.MediaCard)
-        assertTrue(cards[3] is SmartspaceCard.LiveNotificationCard)
-        assertTrue(cards[4] is SmartspaceCard.UpcomingEventCard)
-        assertTrue(cards[5] is SmartspaceCard.BtBatteryCard)
-        assertTrue(cards[6] is SmartspaceCard.AmbientDateCard)
-
-        val expiredOtpNotifs = notifs.copy(
-            otpAlert = OtpAlert("123456", "Auth", now - OrbitNotificationListener.OTP_TTL_MS - 1L)
-        )
-        val afterExpiry = SmartspacePrioritizer.buildCards(now, prefs, expiredOtpNotifs, events, media, bt)
-        assertTrue(afterExpiry.none { it is SmartspaceCard.OtpCard })
-        assertEquals(6, afterExpiry.size)
+        assertEquals(5, cards.size)
+        assertTrue(cards[0] is SmartspaceCard.MeetingNowCard)
+        assertTrue(cards[1] is SmartspaceCard.MediaCard)
+        assertTrue(cards[2] is SmartspaceCard.LiveNotificationCard)
+        assertTrue(cards[3] is SmartspaceCard.UpcomingEventCard)
+        assertTrue(cards[4] is SmartspaceCard.BtBatteryCard)
     }
 
     @Test
@@ -73,13 +65,14 @@ class SmartspacePriorityTest {
             smartspaceShowCalendar = false,
             smartspaceShowMedia = false,
             smartspaceShowNotifications = false,
-            smartspaceShowBluetooth = false
+            smartspaceShowBluetooth = false,
+            smartspaceShowAlarm = false,
+            smartspaceShowBattery = false
         )
         val notifs = NotificationSnapshot(
             notifications = listOf(
                 ActiveNotificationItem("k1", "com.chat", "Chat", "Alex", "Hi", now, null)
             ),
-            otpAlert = OtpAlert("9999", "Bank", now),
             nowPlaying = NowPlayingSong("Midnight City", "M83", now - 60_000L)
         )
         val events = listOf(
@@ -90,10 +83,10 @@ class SmartspacePriorityTest {
 
         val suppressed = SmartspacePrioritizer.buildCards(now, disabledPrefs, notifs, events, media, bt)
         assertEquals(1, suppressed.size)
-        val ambient = suppressed.first() as SmartspaceCard.AmbientDateCard
-        assertEquals("Midnight City • M83", ambient.ambientSong)
+        val ambient = suppressed.first() as SmartspaceCard.AmbientSongCard
+        assertEquals("Midnight City • M83", ambient.songText)
 
-        // 45 minutes out is UpcomingEventCard, not MeetingNowCard
+        // 45 minutes out is UpcomingEventCard, not MeetingNowCard; stale ambient song is omitted
         val upcomingOnly = SmartspacePrioritizer.buildCards(
             now,
             OrbitPrefs(),
@@ -104,18 +97,17 @@ class SmartspacePriorityTest {
         )
         assertTrue(upcomingOnly.any { it is SmartspaceCard.UpcomingEventCard })
         assertTrue(upcomingOnly.none { it is SmartspaceCard.MeetingNowCard })
-        val staleAmbient = upcomingOnly.filterIsInstance<SmartspaceCard.AmbientDateCard>().first()
-        assertNull(staleAmbient.ambientSong)
+        assertTrue(upcomingOnly.none { it is SmartspaceCard.AmbientSongCard })
     }
 
     @Test
     fun selectionDefaultsToHighestPriorityAndPrioritizerPrefersImportantNotifications() {
-        val ambient = SmartspaceCard.AmbientDateCard("Wed, Dec 9")
+        val ambient = SmartspaceCard.AmbientSongCard("Midnight City • M83")
         val notif = SmartspaceCard.LiveNotificationCard("k1", "com.chat", "Chat", "Alex", "On my way")
         val bt = SmartspaceCard.BtBatteryCard("Pixel Buds", 85)
-        val otp = SmartspaceCard.OtpCard("482910", "Messages")
+        val urgent = SmartspaceCard.MindfulTimerCard("com.instagram.android", "Instagram", 1000L, 4)
 
-        // Initial load starts on AmbientDateCard -> when higher priority cards load, defaults to index 0 (1/3)
+        // Initial load starts on AmbientSongCard -> when higher priority cards load, defaults to index 0
         assertEquals(
             0,
             SmartspaceSelection.resolveIndex(
@@ -135,12 +127,12 @@ class SmartspacePriorityTest {
             )
         )
 
-        // Urgent rank <= 1 (OTP or imminent meeting) jumps straight to index 0
+        // Urgent rank <= 1 (Mindful timer / Keep-Active / MeetingNow) jumps straight to index 0
         assertEquals(
             0,
             SmartspaceSelection.resolveIndex(
                 previousCard = bt,
-                newCards = listOf(otp, notif, bt, ambient),
+                newCards = listOf(urgent, notif, bt, ambient),
                 userManuallySelected = true
             )
         )
@@ -344,8 +336,7 @@ class SmartspacePriorityTest {
             btDevices = emptyList()
         )
         assertTrue(cards.none { it is SmartspaceCard.LiveNotificationCard })
-        assertEquals(1, cards.size)
-        assertTrue(cards.single() is SmartspaceCard.AmbientDateCard)
+        assertTrue(cards.isEmpty())
     }
 
     @Test

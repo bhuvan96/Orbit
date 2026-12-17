@@ -195,6 +195,12 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         pendingEntry = entry
         pendingAnchor = anchor
         titleView.text = "Pause before ${entry.label}"
+        subtitleView.text = "Take a 2-second breath — is opening this intentional?"
+        stayFocusedBtn.text = "Stay Focused"
+        open5mBtn.text = "Open 5m"
+        open15mBtn.text = "Open 15m"
+        openOnceBtn.visibility = VISIBLE
+        breathTrack.visibility = VISIBLE
         iconPipeline.bind(iconView, entry, dp(58))
 
         visibility = VISIBLE
@@ -234,6 +240,50 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             }
             start()
         }
+    }
+
+    fun openTimeUp(
+        entry: AppEntry?,
+        appLabel: String,
+        durationMinutes: Int,
+        iconPipeline: IconPipeline
+    ) {
+        PlatformCapabilities.requestHighRefreshRate(this)
+        breathAnimator?.cancel()
+        breathAnimator = null
+        pendingEntry = entry
+        pendingAnchor = null
+        titleView.text = "${durationMinutes}m up in $appLabel"
+        subtitleView.text = "Nice job pausing — ready to stay on Home or extend?"
+        stayFocusedBtn.text = "Stay on Home"
+        open5mBtn.text = "+5 min"
+        open15mBtn.text = "+15 min"
+        openOnceBtn.visibility = GONE
+        breathTrack.visibility = GONE
+        if (entry != null) {
+            iconView.visibility = VISIBLE
+            iconPipeline.bind(iconView, entry, dp(58))
+        } else {
+            iconView.visibility = GONE
+        }
+
+        visibility = VISIBLE
+        alpha = 0f
+        card.scaleX = 0.88f
+        card.scaleY = 0.88f
+        card.translationX = 0f
+        setActionsReady(entry != null)
+        onBlurProgress?.invoke(1f)
+
+        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
+        SpringPhysics.animate(
+            card,
+            DynamicAnimation.SCALE_Y,
+            1f,
+            dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY,
+            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+        )
     }
 
     private fun setActionsReady(ready: Boolean) {
