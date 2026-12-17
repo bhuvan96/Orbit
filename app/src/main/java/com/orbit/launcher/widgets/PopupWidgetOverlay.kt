@@ -64,6 +64,8 @@ class PopupWidgetOverlay @JvmOverloads constructor(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(14))
             elevation = dp(12).toFloat()
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
         }
 
         header.apply {

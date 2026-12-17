@@ -27,7 +27,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.widget.AppCompatEditText
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import com.orbit.launcher.R
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
@@ -442,7 +444,7 @@ class FeedPaneView @JvmOverloads constructor(
         }
 
         val displayBody = note.text.ifBlank {
-            if (note.attachmentPaths.size == 1) "Screenshot" else "${note.attachmentPaths.size} screenshots"
+            if (note.attachmentPaths.size == 1) "Photo" else "${note.attachmentPaths.size} photos"
         }
         val prefix = when {
             note.isTask && note.done -> "☑ "
@@ -616,7 +618,7 @@ class FeedPaneView @JvmOverloads constructor(
                     note.attachmentPaths.forEachIndexed { idx, fileName ->
                         val thumb = buildRoundedThumbImage(dp(56), dp(12))
                         bindAttachmentThumbnail(thumb, fileName, maxPx = 192)
-                        thumb.contentDescription = "Attached screenshot ${idx + 1}"
+                        thumb.contentDescription = "Attached photo ${idx + 1}"
                         thumb.setOnClickListener {
                             if (notesSelectionMode) {
                                 toggleSelect()
@@ -1129,7 +1131,7 @@ class FeedPaneView @JvmOverloads constructor(
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = if (note.isTask) "Task Screenshot" else "Note Screenshot",
+            title = if (note.isTask) "Task Photo" else "Note Photo",
             subtitle = note.text.takeIf { it.isNotBlank() }
         ) { sheet, col ->
             val preview = ImageView(context).apply {
@@ -1142,7 +1144,7 @@ class FeedPaneView @JvmOverloads constructor(
                         outline.setRoundRect(0, 0, view.width, view.height, dp(18).toFloat())
                     }
                 }
-                contentDescription = "Screenshot preview"
+                contentDescription = "Photo preview"
             }
             preview.tag = fileName
             val appCtx = context.applicationContext
@@ -1189,7 +1191,7 @@ class FeedPaneView @JvmOverloads constructor(
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     val uri = NoteAttachmentStore.toContentUri(context, fileName)
                     sheet.dismiss()
-                    ShareHelper.shareTextAndImages(context, note.text, listOfNotNull(uri), "Share Screenshot")
+                    ShareHelper.shareTextAndImages(context, note.text, listOfNotNull(uri), "Share Photo")
                 }
             }
             btnRow.addView(
@@ -1217,8 +1219,8 @@ class FeedPaneView @JvmOverloads constructor(
             title = "Quick Capture",
             subtitle = "Save in Orbit or hand off offline to Keep & Tasks"
         ) { sheet, col ->
-            val input = EditText(context).apply {
-                hint = "Write a quick note or task…"
+            val input = AppCompatEditText(context).apply {
+                hint = "Write or paste a note, task, or photo…"
                 textSize = 15f
                 inputType = android.text.InputType.TYPE_CLASS_TEXT or
                     android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
@@ -1301,14 +1303,14 @@ class FeedPaneView @JvmOverloads constructor(
                         val holder = FrameLayout(context)
                         val thumb = buildRoundedThumbImage(dp(68), dp(14))
                         bindAttachmentThumbnail(thumb, fileName, maxPx = 256)
-                        thumb.contentDescription = "Draft screenshot ${idx + 1}"
+                        thumb.contentDescription = "Draft photo ${idx + 1}"
                         holder.addView(thumb, FrameLayout.LayoutParams(dp(68), dp(68)))
 
                         val removeBtn = ImageView(context).apply {
                             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
                             setColorFilter(palette.onPrimaryContainer)
                             setPadding(dp(4), dp(4), dp(4), dp(4))
-                            contentDescription = "Remove screenshot"
+                            contentDescription = "Remove photo"
                             background = GradientDrawable().apply {
                                 shape = GradientDrawable.OVAL
                                 setColor((0xE6 shl 24) or (palette.primaryContainer and 0x00FFFFFF))
@@ -1341,14 +1343,65 @@ class FeedPaneView @JvmOverloads constructor(
                 }
             }
 
-            val addScreenshotBtn = buildChip("Add Screenshot", R.drawable.ic_image).apply {
+            fun importImagesFromClip(clip: ClipData?, keepAliveToken: Any? = null): Boolean {
+                val remaining = NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE - draftAttachments.size
+                if (remaining <= 0) {
+                    Toast.makeText(
+                        context,
+                        "Up to ${NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE} photos per note",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return false
+                }
+                val opened = NoteAttachmentStore.openImageDescriptorsFromClip(context, clip, remaining)
+                if (opened.isEmpty()) return false
+                val appCtx = context.applicationContext
+                thumbExecutor.execute {
+                    // Hold keepAliveToken (ContentInfoCompat) until descriptors finish copying
+                    val tokenRef = keepAliveToken
+                    val added = NoteAttachmentStore.importOpenedDescriptors(appCtx, opened, remaining)
+                    tokenRef?.hashCode()
+                    post {
+                        if (added.isNotEmpty() && sheet.isShowing) {
+                            val slotsNow = NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE - draftAttachments.size
+                            val accepted = added.take(slotsNow.coerceAtLeast(0))
+                            val overflow = added.drop(accepted.size)
+                            if (overflow.isNotEmpty()) {
+                                thumbExecutor.execute { NoteAttachmentStore.deleteFiles(appCtx, overflow) }
+                            }
+                            if (accepted.isNotEmpty()) {
+                                OrbitUi.haptic(input, HapticFeedbackConstants.KEYBOARD_TAP)
+                                draftAttachments.addAll(accepted)
+                                renderDraftThumbs()
+                            }
+                        } else if (added.isNotEmpty()) {
+                            thumbExecutor.execute { NoteAttachmentStore.deleteFiles(appCtx, added) }
+                        }
+                    }
+                }
+                return true
+            }
+
+            // Accept pasted screenshots/photos from Gboard/Samsung keyboard clipboard bar,
+            // long-press Paste, and drag-and-drop directly into the Quick Capture input box.
+            ViewCompat.setOnReceiveContentListener(input, arrayOf("image/*")) { _, payload ->
+                val split = payload.partition { item -> item.uri != null }
+                val uriContent = split.first
+                val remainingText = split.second
+                if (uriContent != null) {
+                    importImagesFromClip(uriContent.clip, keepAliveToken = uriContent)
+                }
+                remainingText
+            }
+
+            val addPhotosBtn = buildChip("Add photos", R.drawable.ic_image).apply {
                 setOnClickListener {
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     val remaining = NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE - draftAttachments.size
                     if (remaining <= 0) {
                         Toast.makeText(
                             context,
-                            "Up to ${NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE} screenshots per note",
+                            "Up to ${NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE} photos per note",
                             Toast.LENGTH_SHORT
                         ).show()
                         return@setOnClickListener
@@ -1367,11 +1420,32 @@ class FeedPaneView @JvmOverloads constructor(
                 }
             }
             attachToolbar.addView(
-                addScreenshotBtn,
+                addPhotosBtn,
                 LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = dp(8)
                 }
             )
+
+            if (NoteAttachmentStore.hasClipboardImage(context)) {
+                val pastePhotoBtn = buildChip("Paste", R.drawable.ic_copy).apply {
+                    setOnClickListener {
+                        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        val clip = runCatching { cm?.primaryClip }.getOrNull()
+                        if (!importImagesFromClip(clip)) {
+                            if (draftAttachments.size < NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE) {
+                                Toast.makeText(context, "No copied photo in clipboard", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                attachToolbar.addView(
+                    pastePhotoBtn,
+                    LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(8)
+                    }
+                )
+            }
 
             if (ScreenshotHelper.hasMediaReadPermission(context) && onAttachLatestScreenshot != null) {
                 val latestBtn = buildChip("Latest", R.drawable.ic_sparkle).apply {
@@ -1380,7 +1454,7 @@ class FeedPaneView @JvmOverloads constructor(
                         if (draftAttachments.size >= NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE) {
                             Toast.makeText(
                                 context,
-                                "Up to ${NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE} screenshots per note",
+                                "Up to ${NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE} photos per note",
                                 Toast.LENGTH_SHORT
                             ).show()
                             return@setOnClickListener
@@ -1469,7 +1543,7 @@ class FeedPaneView @JvmOverloads constructor(
                 setOnClickListener {
                     val raw = input.text?.toString().orEmpty().trim()
                     if (raw.isEmpty() && draftAttachments.isEmpty()) {
-                        Toast.makeText(context, "Add text or a screenshot first", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Add text or a photo first", Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1488,7 +1562,7 @@ class FeedPaneView @JvmOverloads constructor(
                 setOnClickListener {
                     val raw = input.text?.toString().orEmpty().trim()
                     if (raw.isEmpty() && draftAttachments.isEmpty()) {
-                        Toast.makeText(context, "Add text or a screenshot first", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Add text or a photo first", Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1579,7 +1653,7 @@ class FeedPaneView @JvmOverloads constructor(
                 setOnClickListener {
                     val raw = input.text?.toString().orEmpty().trim()
                     if (raw.isEmpty() && draftAttachments.isEmpty()) {
-                        Toast.makeText(context, "Add text or a screenshot first", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Add text or a photo first", Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)

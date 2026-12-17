@@ -87,6 +87,8 @@ class FolderOverlay @JvmOverloads constructor(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(16), dp(18), dp(18))
             elevation = dp(12).toFloat()
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
         }
 
         header.apply {

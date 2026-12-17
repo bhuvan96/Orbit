@@ -90,6 +90,8 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
             elevation = dp(18).toFloat()
             setPadding(dp(10), dp(10), dp(10), dp(10))
             isClickable = true
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
         }
         addView(card, LayoutParams(dp(276), LayoutParams.WRAP_CONTENT))
     }

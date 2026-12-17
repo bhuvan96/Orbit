@@ -190,6 +190,8 @@ class MindfulTimeUpOverlay(context: Context) {
                 elevated = true,
                 blurActive = supportsCrossWindowBlur
             )
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
         }
 
         // App icon (with graceful fallback to timer icon)

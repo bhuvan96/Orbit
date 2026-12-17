@@ -1,10 +1,13 @@
 package com.orbit.launcher.core
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.LruCache
 import androidx.core.content.FileProvider
@@ -14,7 +17,7 @@ import java.util.UUID
 
 /**
  * Local app-private storage, thumbnail cache, and FileProvider URI resolution for
- * Quick Note & Task screenshot attachments (100% offline, zero extra permissions).
+ * Quick Note & Task photo attachments (100% offline, zero extra permissions).
  */
 object NoteAttachmentStore {
 
@@ -50,7 +53,105 @@ object NoteAttachmentStore {
         fileNames.mapNotNull { toContentUri(context, it) }
 
     /**
-     * Copies picked image/screenshot URIs into app-private storage so they survive reboots
+     * Checks clipboard MIME metadata only (never reads clip contents or triggers Android 13+ paste toast).
+     */
+    fun hasClipboardImage(context: Context): Boolean {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return false
+        val desc = runCatching { cm.primaryClipDescription }.getOrNull() ?: return false
+        if (desc.hasMimeType("image/*")) return true
+        for (i in 0 until desc.mimeTypeCount) {
+            if (desc.getMimeType(i).startsWith("image/", ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    /**
+     * Opens read-only ParcelFileDescriptors immediately on the caller thread while temporary
+     * clipboard / keyboard InputContentInfo URI permissions are guaranteed valid.
+     */
+    fun openImageDescriptorsFromClip(
+        context: Context,
+        clip: ClipData?,
+        maxCount: Int = MAX_ATTACHMENTS_PER_NOTE
+    ): List<Pair<ParcelFileDescriptor, String>> {
+        if (clip == null || clip.itemCount <= 0 || maxCount <= 0) return emptyList()
+        val resolver = context.contentResolver
+        val desc = clip.description
+        val fallbackImageMime = (0 until desc.mimeTypeCount)
+            .map { desc.getMimeType(it) }
+            .firstOrNull { it.startsWith("image/", ignoreCase = true) }
+            .orEmpty()
+        val opened = ArrayList<Pair<ParcelFileDescriptor, String>>(clip.itemCount.coerceAtMost(maxCount))
+        for (i in 0 until clip.itemCount) {
+            if (opened.size >= maxCount) break
+            val uri = clip.getItemAt(i)?.uri ?: continue
+            val resolvedMime = runCatching { resolver.getType(uri) }.getOrNull().orEmpty()
+            val mime = when {
+                resolvedMime.startsWith("image/", ignoreCase = true) -> resolvedMime
+                fallbackImageMime.isNotEmpty() -> fallbackImageMime
+                else -> {
+                    val lower = uri.toString().lowercase()
+                    when {
+                        lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+                        lower.endsWith(".webp") -> "image/webp"
+                        lower.endsWith(".png") -> "image/png"
+                        lower.endsWith(".gif") -> "image/gif"
+                        else -> ""
+                    }
+                }
+            }
+            if (!mime.startsWith("image/", ignoreCase = true)) continue
+            val pfd = runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull() ?: continue
+            opened += pfd to mime
+        }
+        return opened
+    }
+
+    /**
+     * Copies already-opened image file descriptors into app-private storage (call on background thread).
+     * Always closes every descriptor.
+     */
+    fun importOpenedDescriptors(
+        context: Context,
+        items: List<Pair<ParcelFileDescriptor, String>>,
+        maxCount: Int = MAX_ATTACHMENTS_PER_NOTE
+    ): List<String> {
+        if (items.isEmpty()) return emptyList()
+        val appCtx = context.applicationContext
+        val targetDir = dir(appCtx)
+        val saved = ArrayList<String>(items.size.coerceAtMost(maxCount.coerceAtLeast(0)))
+        for ((pfd, mimeRaw) in items) {
+            if (saved.size >= maxCount) {
+                runCatching { pfd.close() }
+                continue
+            }
+            val mime = mimeRaw.lowercase()
+            val ext = when {
+                mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+                mime.contains("webp") -> "webp"
+                mime.contains("gif") -> "gif"
+                else -> "png"
+            }
+            val fileName = "att_${UUID.randomUUID()}.$ext"
+            val dest = File(targetDir, fileName)
+            val copied = runCatching {
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                dest.exists() && dest.length() > 0L
+            }.getOrDefault(false)
+            if (copied) {
+                saved += fileName
+            } else {
+                runCatching { pfd.close() }
+                runCatching { dest.delete() }
+            }
+        }
+        return saved
+    }
+
+    /**
+     * Copies picked image URIs into app-private storage so they survive reboots
      * and can be handed off cleanly via FileProvider to Google Keep or Android Share.
      */
     fun importUris(

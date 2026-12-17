@@ -74,6 +74,8 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(22), dp(24), dp(22), dp(20))
             elevation = dp(14).toFloat()
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
         }
 
         iconView.scaleType = ImageView.ScaleType.FIT_CENTER

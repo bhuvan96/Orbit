@@ -198,16 +198,19 @@ object OrbitUi {
         fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
 
         val dialog = BottomSheetDialog(context)
-        val topRadius = dp(28).toFloat()
+        val sheetRadius = dp(28).toFloat()
         val sheetBlurSupported = blurEnabled && PlatformCapabilities.isCrossWindowBlurSupported(context)
+
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(22))
+            setPadding(dp(16), dp(10), dp(16), dp(18))
             background = GradientDrawable().apply {
-                cornerRadii = floatArrayOf(topRadius, topRadius, topRadius, topRadius, 0f, 0f, 0f, 0f)
+                cornerRadius = sheetRadius
                 setColor(frostedSurfaceFill(palette, elevated = false, blurActive = sheetBlurSupported))
                 setStroke(dp(1), frostedStrokeColor(palette))
             }
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
         }
 
         val handle = View(context).apply {
@@ -278,13 +281,42 @@ object OrbitUi {
             )
         }
 
+        val sheetHost = FrameLayout(context).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(dp(10), 0, dp(10), dp(10))
+            clipChildren = false
+            clipToPadding = false
+            addView(
+                root,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
         dialog.setOnShowListener {
+            dialog.window?.let { win ->
+                win.navigationBarColor = Color.TRANSPARENT
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    win.isNavigationBarContrastEnforced = false
+                }
+            }
             dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
-                sheet.setBackgroundColor(Color.TRANSPARENT)
+                sheet.background = null
+                if (sheet is ViewGroup) {
+                    sheet.clipChildren = false
+                    sheet.clipToPadding = false
+                }
                 // Android 17 large-screen/foldable resizability: cap sheet width neatly on wide windows
                 val maxWidthPx = dp(560)
                 if (sheet.width > maxWidthPx) {
-                    sheet.layoutParams = sheet.layoutParams.apply { width = maxWidthPx }
+                    val lp = sheet.layoutParams
+                    lp.width = maxWidthPx
+                    if (lp is androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams) {
+                        lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    }
+                    sheet.layoutParams = lp
                 }
             }
             PlatformCapabilities.applyWindowBlurBehind(
@@ -297,7 +329,7 @@ object OrbitUi {
             dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
             dialog.behavior.skipCollapsed = true
         }
-        dialog.setContentView(root)
+        dialog.setContentView(sheetHost)
         return dialog
     }
 

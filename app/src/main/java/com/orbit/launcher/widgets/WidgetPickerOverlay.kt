@@ -631,6 +631,9 @@ class WidgetPickerOverlay @JvmOverloads constructor(
             sheetContainer,
             LayoutParams(MATCH, MATCH, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
                 topMargin = dp(64)
+                marginStart = dp(10)
+                marginEnd = dp(10)
+                bottomMargin = dp(10)
             }
         )
 
@@ -642,18 +645,20 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         bottomInsetPx = bottomPx
         val lp = sheetContainer.layoutParams as LayoutParams
         val targetTop = topPx + dp(56)
-        if (lp.topMargin != targetTop) {
+        val targetBottom = bottomPx + dp(10)
+        if (lp.topMargin != targetTop || lp.bottomMargin != targetBottom) {
             lp.topMargin = targetTop
+            lp.bottomMargin = targetBottom
             sheetContainer.layoutParams = lp
         }
-        recycler.setPadding(0, 0, 0, bottomPx + dp(20))
+        recycler.setPadding(0, 0, 0, dp(16))
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val availW = MeasureSpec.getSize(widthMeasureSpec)
         val maxSheetW = dp(600)
         val lp = sheetContainer.layoutParams as LayoutParams
-        val targetW = if (availW > maxSheetW) maxSheetW else MATCH
+        val targetW = if (availW > maxSheetW + dp(20)) maxSheetW else MATCH
         if (lp.width != targetW) {
             lp.width = targetW
             sheetContainer.layoutParams = lp
@@ -668,12 +673,13 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         }
         palette = newPalette
         val surfaceBg = GradientDrawable().apply {
-            val topR = dp(28).toFloat()
-            cornerRadii = floatArrayOf(topR, topR, topR, topR, 0f, 0f, 0f, 0f)
+            cornerRadius = dp(28).toFloat()
             setColor(palette.surface)
             setStroke(dp(1), (0x2A shl 24) or (palette.outlineVariant and 0x00FFFFFF))
         }
         sheetContainer.background = surfaceBg
+        sheetContainer.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+        sheetContainer.clipToOutline = true
         handlePill.background = GradientDrawable().apply {
             cornerRadius = dp(2).toFloat()
             setColor((0x66 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
