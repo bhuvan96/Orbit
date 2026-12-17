@@ -346,6 +346,44 @@ class OrbitStore internal constructor(
         }
     }
 
+    fun updateQuickNote(
+        id: String,
+        text: String,
+        isTask: Boolean,
+        attachmentPaths: List<String> = emptyList()
+    ) {
+        val formatted = com.orbit.launcher.search.QuickNoteFormatter.capitalizeSentences(text)
+        val cleanAttachments = attachmentPaths
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE)
+            .toList()
+        if (formatted.isEmpty() && cleanAttachments.isEmpty()) return
+        mutateAndPersist {
+            var removedAttachments: List<String> = emptyList()
+            val updated = _notes.value.map { existing ->
+                if (existing.id == id) {
+                    removedAttachments = existing.attachmentPaths.filterNot { it in cleanAttachments }
+                    existing.copy(
+                        text = formatted,
+                        isTask = isTask,
+                        done = if (isTask) existing.done else false,
+                        attachmentPaths = cleanAttachments
+                    )
+                } else {
+                    existing
+                }
+            }
+            _notes.value = updated
+            if (removedAttachments.isNotEmpty()) {
+                scope.launch { onDeleteAttachments?.invoke(removedAttachments) }
+            }
+            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+        }
+    }
+
     fun toggleNoteDone(id: String) {
         mutateAndPersist {
             val updated = _notes.value.map {

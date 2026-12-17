@@ -159,31 +159,11 @@ internal class WorkspaceActionsCoordinator(
                 graph.store.updatePrefs { p -> p.copy(hiddenApps = p.hiddenApps + targetApp.key.storageKey) }
             },
             isMindful = entry.key.packageName in graph.store.prefs.value.mindfulPackages,
-            hasSwipeDownShortcut = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey),
             onToggleMindful = { targetApp ->
                 val pkg = targetApp.key.packageName
                 graph.store.updatePrefs { p ->
                     val next = if (pkg in p.mindfulPackages) p.mindfulPackages - pkg else p.mindfulPackages + pkg
                     p.copy(mindfulPackages = next)
-                }
-            },
-            onConfigureSwipeDown = { targetApp ->
-                val curBinding = graph.store.layout.value.iconSwipeDownShortcuts[targetApp.key.storageKey]
-                SwipeShortcutPickerSheet.show(
-                    context = context,
-                    sourceApp = targetApp,
-                    currentBinding = curBinding,
-                    allApps = graph.catalog.snapshot.value.apps,
-                    iconPipeline = graph.iconPipeline
-                ) { assigned ->
-                    graph.store.updateLayout { cur ->
-                        val nextMap = if (assigned == null) {
-                            cur.iconSwipeDownShortcuts - targetApp.key.storageKey
-                        } else {
-                            cur.iconSwipeDownShortcuts + (targetApp.key.storageKey to assigned)
-                        }
-                        cur.copy(iconSwipeDownShortcuts = nextMap)
-                    }
                 }
             },
             onPinShortcut = { shortcutInfo ->
@@ -674,25 +654,6 @@ internal class WorkspaceActionsCoordinator(
                     "Screen ${srcPageIdx + 1} is full — moved $label to Screen ${dstIdx + 1}",
                     Toast.LENGTH_SHORT
                 ).show()
-            }
-        }
-    }
-
-    fun executeSwipeDownShortcut(entry: AppEntry, source: View?) {
-        val target = graph.store.layout.value.iconSwipeDownShortcuts[entry.key.storageKey] ?: return
-        when (target) {
-            SwipeShortcutPickerSheet.ACTION_SEARCH -> onOpenPalette("")
-            SwipeShortcutPickerSheet.ACTION_NOTE -> onOpenPalette("n ")
-            SwipeShortcutPickerSheet.ACTION_AUDIO -> openAudioSheet()
-            SwipeShortcutPickerSheet.ACTION_LOCK -> {
-                if (!OrbitAccessibilityService.lockScreen()) {
-                    Toast.makeText(context, "Enable Orbit Screen Lock in Settings › Accessibility", Toast.LENGTH_SHORT).show()
-                }
-            }
-            else -> {
-                val targetKey = AppKey.parse(target) ?: return
-                val targetEntry = graph.catalog.find(targetKey) ?: return
-                onLaunchAppWithMindfulCheck(targetEntry, source)
             }
         }
     }

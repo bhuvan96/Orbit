@@ -100,6 +100,7 @@ class FeedPaneView @JvmOverloads constructor(
     private val notesAddBtn = TextView(context)
     private val notesList = LinearLayout(context)
     private val notesSelectionBar = WrapChipLayout(context)
+    private val notesEditSelBtn = TextView(context)
     private val notesSelectAllBtn = TextView(context)
     private val notesKeepSelBtn = TextView(context)
     private val notesCopySelBtn = TextView(context)
@@ -142,6 +143,7 @@ class FeedPaneView @JvmOverloads constructor(
     var onMediaToggle: (() -> Unit)? = null
     var onMediaNext: (() -> Unit)? = null
     var onAddQuickNote: ((String, Boolean, List<String>) -> Unit)? = null
+    var onUpdateQuickNote: ((String, String, Boolean, List<String>) -> Unit)? = null
     var onPickNoteImages: ((Int, (List<String>) -> Unit) -> Unit)? = null
     var onAttachLatestScreenshot: (((String?) -> Unit) -> Unit)? = null
     var onToggleNoteDone: ((String) -> Unit)? = null
@@ -269,10 +271,12 @@ class FeedPaneView @JvmOverloads constructor(
         notesShareBtn.setColorFilter(palette.primary)
         notesAddBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
         notesAddBtn.setTextColor(palette.primary)
+        notesEditSelBtn.background = OrbitUi.rippleCard(palette.primaryContainer, dp(14).toFloat(), palette)
+        notesEditSelBtn.setTextColor(palette.onPrimaryContainer)
         notesSelectAllBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
         notesSelectAllBtn.setTextColor(palette.onSurface)
-        notesKeepSelBtn.background = OrbitUi.rippleCard(palette.primaryContainer, dp(14).toFloat(), palette)
-        notesKeepSelBtn.setTextColor(palette.onPrimaryContainer)
+        notesKeepSelBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
+        notesKeepSelBtn.setTextColor(palette.onSurface)
         notesCopySelBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
         notesCopySelBtn.setTextColor(palette.onSurface)
         notesShareSelBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
@@ -650,6 +654,7 @@ class FeedPaneView @JvmOverloads constructor(
             notesSelectionBar.visibility = VISIBLE
             val selCount = selectedNoteIds.size
             val allSelected = visibleNotes.isNotEmpty() && visibleNotes.all { it.id in selectedNoteIds }
+            notesEditSelBtn.visibility = if (selCount == 1) VISIBLE else GONE
             notesSelectAllBtn.text = if (allSelected) "None" else "All"
             notesKeepSelBtn.isEnabled = selCount > 0
             notesKeepSelBtn.alpha = if (selCount > 0) 1f else 0.45f
@@ -1029,6 +1034,15 @@ class FeedPaneView @JvmOverloads constructor(
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
+        styleBarBtn(notesEditSelBtn, "Edit").setOnClickListener {
+            val targetId = selectedNoteIds.singleOrNull() ?: return@setOnClickListener
+            val target = currentNotes.firstOrNull { n -> n.id == targetId } ?: return@setOnClickListener
+            OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+            notesSelectionMode = false
+            selectedNoteIds.clear()
+            renderNotes()
+            showAddNoteSheet(editingNote = target)
+        }
         styleBarBtn(notesSelectAllBtn, "All").setOnClickListener {
             val visible = currentNotes.take(20)
             val allSelected = visible.isNotEmpty() && visible.all { it.id in selectedNoteIds }
@@ -1071,6 +1085,7 @@ class FeedPaneView @JvmOverloads constructor(
             selectedNoteIds.clear()
             renderNotes()
         }
+        notesSelectionBar.addView(notesEditSelBtn)
         notesSelectionBar.addView(notesSelectAllBtn)
         notesSelectionBar.addView(notesKeepSelBtn)
         notesSelectionBar.addView(notesCopySelBtn)
@@ -1208,19 +1223,32 @@ class FeedPaneView @JvmOverloads constructor(
         }.show()
     }
 
-    private fun showAddNoteSheet() {
+    private fun showAddNoteSheet(editingNote: QuickNote? = null) {
         var dialogInput: EditText? = null
-        var alsoSaveLocally = false
-        val draftAttachments = ArrayList<String>()
+        var alsoSaveLocally = editingNote != null
+        val originalAttachments = editingNote?.attachmentPaths?.toSet().orEmpty()
+        val draftAttachments = ArrayList<String>(editingNote?.attachmentPaths.orEmpty())
         var committedDraft = false
         val sheet = OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Quick Capture",
-            subtitle = "Save in Orbit or hand off offline to Keep & Tasks"
+            title = when {
+                editingNote == null -> "Quick Capture"
+                editingNote.isTask -> "Edit Task"
+                else -> "Edit Note"
+            },
+            subtitle = if (editingNote == null) {
+                "Save in Orbit or hand off offline to Keep & Tasks"
+            } else {
+                "Update text, photos, or hand off offline to Keep & Tasks"
+            }
         ) { sheet, col ->
             val input = AppCompatEditText(context).apply {
                 hint = "Write or paste a note, task, or photo…"
+                if (editingNote != null && editingNote.text.isNotEmpty()) {
+                    setText(editingNote.text)
+                    setSelection(editingNote.text.length)
+                }
                 textSize = 15f
                 inputType = android.text.InputType.TYPE_CLASS_TEXT or
                     android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
@@ -1318,9 +1346,12 @@ class FeedPaneView @JvmOverloads constructor(
                             setOnClickListener {
                                 OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                                 if (draftAttachments.remove(fileName)) {
-                                    val appCtx = context.applicationContext
-                                    thumbExecutor.execute {
-                                        NoteAttachmentStore.deleteFiles(appCtx, listOf(fileName))
+                                    // Preserve original attachments on disk until Edit is saved so Cancel never loses photos
+                                    if (fileName !in originalAttachments) {
+                                        val appCtx = context.applicationContext
+                                        thumbExecutor.execute {
+                                            NoteAttachmentStore.deleteFiles(appCtx, listOf(fileName))
+                                        }
                                     }
                                     renderDraftThumbs()
                                 }
@@ -1499,6 +1530,9 @@ class FeedPaneView @JvmOverloads constructor(
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(10) }
             )
+            if (draftAttachments.isNotEmpty()) {
+                renderDraftThumbs()
+            }
 
             fun buildActionButton(
                 label: String,
@@ -1529,6 +1563,18 @@ class FeedPaneView @JvmOverloads constructor(
                 setCompoundDrawablesRelative(icon, null, null, null)
             }
 
+            fun commitLocal(asTask: Boolean, raw: String) {
+                val attachments = draftAttachments.toList()
+                if (editingNote != null) {
+                    onUpdateQuickNote?.invoke(editingNote.id, raw, asTask, attachments)
+                } else {
+                    onAddQuickNote?.invoke(raw, asTask, attachments)
+                }
+            }
+
+            val notePrimary = editingNote != null && !editingNote.isTask
+            val taskPrimary = editingNote == null || editingNote.isTask
+
             val localBtnRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1536,9 +1582,9 @@ class FeedPaneView @JvmOverloads constructor(
             val saveNote = buildActionButton(
                 label = "Save Note",
                 iconRes = R.drawable.ic_note,
-                fillColor = palette.surfaceContainerHighest,
-                textColor = palette.onSurface,
-                iconTint = palette.primary
+                fillColor = if (notePrimary) palette.primaryContainer else palette.surfaceContainerHighest,
+                textColor = if (notePrimary) palette.onPrimaryContainer else palette.onSurface,
+                iconTint = if (notePrimary) palette.onPrimaryContainer else palette.primary
             ).apply {
                 setOnClickListener {
                     val raw = input.text?.toString().orEmpty().trim()
@@ -1549,15 +1595,15 @@ class FeedPaneView @JvmOverloads constructor(
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     committedDraft = true
                     sheet.dismiss()
-                    onAddQuickNote?.invoke(raw, false, draftAttachments.toList())
+                    commitLocal(asTask = false, raw = raw)
                 }
             }
             val saveTask = buildActionButton(
                 label = "Save Task",
                 iconRes = R.drawable.ic_check,
-                fillColor = palette.primaryContainer,
-                textColor = palette.onPrimaryContainer,
-                iconTint = palette.onPrimaryContainer
+                fillColor = if (taskPrimary) palette.primaryContainer else palette.surfaceContainerHighest,
+                textColor = if (taskPrimary) palette.onPrimaryContainer else palette.onSurface,
+                iconTint = if (taskPrimary) palette.onPrimaryContainer else palette.primary
             ).apply {
                 setOnClickListener {
                     val raw = input.text?.toString().orEmpty().trim()
@@ -1568,7 +1614,7 @@ class FeedPaneView @JvmOverloads constructor(
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     committedDraft = true
                     sheet.dismiss()
-                    onAddQuickNote?.invoke(raw, true, draftAttachments.toList())
+                    commitLocal(asTask = true, raw = raw)
                 }
             }
             localBtnRow.addView(
@@ -1660,7 +1706,7 @@ class FeedPaneView @JvmOverloads constructor(
                     committedDraft = true
                     val attachments = draftAttachments.toList()
                     if (alsoSaveLocally) {
-                        onAddQuickNote?.invoke(raw, false, attachments)
+                        commitLocal(asTask = false, raw = raw)
                     }
                     val uris = NoteAttachmentStore.toContentUris(context, attachments)
                     sheet.dismiss()
@@ -1689,7 +1735,7 @@ class FeedPaneView @JvmOverloads constructor(
                     }
                     if (alsoSaveLocally) {
                         committedDraft = true
-                        onAddQuickNote?.invoke(raw, true, attachments)
+                        commitLocal(asTask = true, raw = raw)
                     }
                     sheet.dismiss()
                     ShareHelper.sendToGoogleTasks(context, raw, hasAttachments = attachments.isNotEmpty())
@@ -1709,10 +1755,12 @@ class FeedPaneView @JvmOverloads constructor(
             dialogInput = input
         }
         sheet.setOnDismissListener {
-            if (!committedDraft && draftAttachments.isNotEmpty()) {
-                val unused = draftAttachments.toList()
-                val appCtx = context.applicationContext
-                thumbExecutor.execute { NoteAttachmentStore.deleteFiles(appCtx, unused) }
+            if (!committedDraft) {
+                val newlyAddedUnused = draftAttachments.filterNot { it in originalAttachments }
+                if (newlyAddedUnused.isNotEmpty()) {
+                    val appCtx = context.applicationContext
+                    thumbExecutor.execute { NoteAttachmentStore.deleteFiles(appCtx, newlyAddedUnused) }
+                }
             }
         }
         sheet.show()

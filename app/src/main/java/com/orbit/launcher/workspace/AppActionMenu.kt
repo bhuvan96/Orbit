@@ -70,9 +70,7 @@ object AppActionMenu {
         onRemoveFromDock: ((AppEntry) -> Unit)? = null,
         onHideApp: (AppEntry) -> Unit,
         isMindful: Boolean = false,
-        hasSwipeDownShortcut: Boolean = false,
         onToggleMindful: ((AppEntry) -> Unit)? = null,
-        onConfigureSwipeDown: ((AppEntry) -> Unit)? = null,
         onPinShortcut: ((ShortcutInfo) -> Unit)? = null,
         onKeepActive: ((AppEntry) -> Unit)? = null
     ) {
@@ -165,10 +163,8 @@ object AppActionMenu {
                         homePageCount = homePageCount,
                         currentPageIndex = currentPageIndex,
                         isMindful = isMindful,
-                        hasSwipeDownShortcut = hasSwipeDownShortcut,
                         onBindPopupWidget = onBindPopupWidget,
                         onRemovePopupWidget = onRemovePopupWidget,
-                        onConfigureSwipeDown = onConfigureSwipeDown,
                         onToggleMindful = onToggleMindful,
                         onAddToDock = onAddToDock,
                         onRemoveFromDock = onRemoveFromDock,
@@ -311,10 +307,8 @@ object AppActionMenu {
         homePageCount: Int,
         currentPageIndex: Int,
         isMindful: Boolean,
-        hasSwipeDownShortcut: Boolean,
         onBindPopupWidget: (AppEntry) -> Unit,
         onRemovePopupWidget: (AppEntry) -> Unit,
-        onConfigureSwipeDown: ((AppEntry) -> Unit)?,
         onToggleMindful: ((AppEntry) -> Unit)?,
         onAddToDock: (AppEntry) -> Unit,
         onRemoveFromDock: ((AppEntry) -> Unit)?,
@@ -325,7 +319,7 @@ object AppActionMenu {
             context = context,
             palette = palette,
             title = "Customize ${entry.label}",
-            subtitle = "Gestures, focus, widgets & placement"
+            subtitle = "Focus, widgets & placement"
         ) { sheet, root ->
             val actions = ArrayList<ActionSpec>()
             val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
@@ -347,18 +341,6 @@ object AppActionMenu {
                 ) {
                     sheet.dismiss()
                     onRemovePopupWidget(entry)
-                }
-            }
-            if (onConfigureSwipeDown != null) {
-                actions += ActionSpec(
-                    iconRes = R.drawable.ic_tune,
-                    title = if (hasSwipeDownShortcut) "Edit Swipe-Down Shortcut" else "Assign Swipe-Down Shortcut",
-                    subtitle = "Quick launch on icon swipe-down",
-                    tintPrimary = false,
-                    showChevron = true
-                ) {
-                    sheet.dismiss()
-                    onConfigureSwipeDown(entry)
                 }
             }
             if (onToggleMindful != null) {

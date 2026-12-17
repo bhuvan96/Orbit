@@ -140,7 +140,6 @@ class IconTileView @JvmOverloads constructor(
     private var longPressArmed = false
     private var longPressFired = false
     private var swipeUpFired = false
-    private var swipeDownFired = false
     private var pressed = false
     private var editMode = false
     private var batchSelected = false
@@ -153,8 +152,6 @@ class IconTileView @JvmOverloads constructor(
     var onLongPressArmed: (() -> Unit)? = null
     var onLongPressRelease: (() -> Unit)? = null
     var onSwipeUp: (() -> Unit)? = null
-    var onSwipeDown: (() -> Unit)? = null
-    val hasSwipeDownShortcut: Boolean get() = onSwipeDown != null
 
     private val openArmedMenuRunnable = Runnable {
         if (longPressArmed && !editMode && !useAnchoredPopupOnArm) {
@@ -646,7 +643,6 @@ class IconTileView @JvmOverloads constructor(
                 longPressArmed = false
                 longPressFired = false
                 swipeUpFired = false
-                swipeDownFired = false
                 pressed = true
                 SpringPhysics.pressDown(this)
                 mainHandler.removeCallbacks(longPressRunnable)
@@ -662,7 +658,7 @@ class IconTileView @JvmOverloads constructor(
                 if (!longPressArmed && (abs(dx) > touchSlop * 0.65f || abs(dy) > touchSlop * 0.65f)) {
                     mainHandler.removeCallbacks(longPressRunnable)
                 }
-                if (!longPressArmed && !swipeUpFired && !swipeDownFired && !longPressFired && onSwipeUp != null &&
+                if (!longPressArmed && !swipeUpFired && !longPressFired && onSwipeUp != null &&
                     dy < -swipeTriggerPx && abs(dy) > abs(dx) * 1.3f
                 ) {
                     swipeUpFired = true
@@ -672,16 +668,6 @@ class IconTileView @JvmOverloads constructor(
                     SpringPhysics.releaseBounce(this)
                     OrbitUi.haptic(this, HapticPreset.GESTURE_START)
                     onSwipeUp?.invoke()
-                } else if (!longPressArmed && !swipeUpFired && !swipeDownFired && !longPressFired && onSwipeDown != null &&
-                    dy > swipeTriggerPx && dy > abs(dx) * 1.35f
-                ) {
-                    swipeDownFired = true
-                    pressed = false
-                    mainHandler.removeCallbacks(longPressRunnable)
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    SpringPhysics.releaseBounce(this)
-                    OrbitUi.haptic(this, HapticPreset.GESTURE_START)
-                    onSwipeDown?.invoke()
                 }
                 return true
             }
@@ -704,7 +690,7 @@ class IconTileView @JvmOverloads constructor(
                 val wasPressed = pressed
                 pressed = false
                 SpringPhysics.releaseBounce(this)
-                if (wasPressed && !longPressFired && !swipeUpFired && !swipeDownFired) {
+                if (wasPressed && !longPressFired && !swipeUpFired) {
                     onClick?.invoke()
                 }
                 return true

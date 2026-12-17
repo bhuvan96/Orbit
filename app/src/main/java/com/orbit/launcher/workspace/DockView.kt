@@ -197,7 +197,6 @@ class DockView @JvmOverloads constructor(
     var onAppClick: ((AppEntry, View) -> Unit)? = null
     var onAppLongPress: ((AppEntry, WorkspaceItem, View) -> Unit)? = null
     var onAppSwipeUp: ((AppEntry, View) -> Unit)? = null
-    var onAppSwipeDown: ((AppEntry, View) -> Unit)? = null
     var onFolderClick: ((WorkspaceItem.Folder, View) -> Unit)? = null
     var onFolderLongPress: ((WorkspaceItem.Folder, View) -> Unit)? = null
     var onShortcutClick: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
@@ -527,8 +526,7 @@ class DockView @JvmOverloads constructor(
                             val key = entry!!.key.storageKey
                             append("P:").append(item.id).append(':').append(key)
                                 .append(':').append(entry.isPaused)
-                                .append(':').append(layout.popupWidgets.containsKey(key))
-                                .append(':').append(layout.iconSwipeDownShortcuts[key].orEmpty()).append(';')
+                                .append(':').append(layout.popupWidgets.containsKey(key)).append(';')
                         }
                         is WorkspaceItem.Folder -> {
                             append("F:").append(item.id).append(':').append(item.title)
@@ -546,8 +544,7 @@ class DockView @JvmOverloads constructor(
                         val key = slot.entry.key.storageKey
                         append("R:").append(key).append(':').append(slot.isAudioContext)
                             .append(':').append(slot.entry.isPaused)
-                            .append(':').append(layout.popupWidgets.containsKey(key))
-                            .append(':').append(layout.iconSwipeDownShortcuts[key].orEmpty()).append(';')
+                            .append(':').append(layout.popupWidgets.containsKey(key)).append(';')
                     }
                 }
             }
@@ -600,7 +597,6 @@ class DockView @JvmOverloads constructor(
                         val entry = resolvedApp ?: continue
                         val count = badges[entry.key.packageName] ?: 0
                         val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
-                        val hasSwipeDown = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey)
                         tile.enableLongPressDrag = true
                         tile.useAnchoredPopupOnArm = (onItemLongPressArmed != null)
                         tile.onLongPressArmed = {
@@ -625,7 +621,6 @@ class DockView @JvmOverloads constructor(
                         tile.onClick = { onAppClick?.invoke(entry, tile) }
                         tile.onLongPress = { onAppLongPress?.invoke(entry, item, tile) }
                         tile.onSwipeUp = { onAppSwipeUp?.invoke(entry, tile) }
-                        tile.onSwipeDown = if (hasSwipeDown) { { onAppSwipeDown?.invoke(entry, tile) } } else null
                         dockTileItems += item
                     }
 
@@ -661,7 +656,6 @@ class DockView @JvmOverloads constructor(
                             tile.onClick = { onFolderClick?.invoke(item, tile) }
                             tile.onSwipeUp = null
                         }
-                        tile.onSwipeDown = null
                         tile.onLongPress = { onFolderLongPress?.invoke(item, tile) }
                         dockTileItems += item
                     }
@@ -691,7 +685,6 @@ class DockView @JvmOverloads constructor(
                         tile.onClick = { onShortcutClick?.invoke(item, tile) }
                         tile.onLongPress = { onShortcutLongPress?.invoke(item, tile) }
                         tile.onSwipeUp = null
-                        tile.onSwipeDown = null
                         dockTileItems += item
                     }
                 }
@@ -700,7 +693,6 @@ class DockView @JvmOverloads constructor(
                     val entry = slot.entry
                     val count = badges[entry.key.packageName] ?: 0
                     val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
-                    val hasSwipeDown = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey)
                     tile.enableLongPressDrag = false
                     tile.onLongPressArmed = null
                     tile.bindApp(
@@ -721,7 +713,6 @@ class DockView @JvmOverloads constructor(
                     tile.onClick = { onAppClick?.invoke(entry, tile) }
                     tile.onLongPress = { onAppLongPress?.invoke(entry, syntheticItem, tile) }
                     tile.onSwipeUp = { onAppSwipeUp?.invoke(entry, tile) }
-                    tile.onSwipeDown = if (hasSwipeDown) { { onAppSwipeDown?.invoke(entry, tile) } } else null
                     dockTileItems += null
                 }
             }

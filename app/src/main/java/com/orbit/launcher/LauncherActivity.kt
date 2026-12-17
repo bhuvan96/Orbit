@@ -1155,6 +1155,9 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.onAddQuickNote = { text, isTask, attachmentPaths ->
             graph.store.addQuickNote(text, isTask, attachmentPaths)
         }
+        feedPane.onUpdateQuickNote = { id, text, isTask, attachmentPaths ->
+            graph.store.updateQuickNote(id, text, isTask, attachmentPaths)
+        }
         feedPane.onPickNoteImages = { remainingSlots, onPicked ->
             val safeSlots = remainingSlots.coerceIn(1, NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE)
             pendingNoteImagePickSlots = safeSlots
@@ -1280,7 +1283,6 @@ class LauncherActivity : AppCompatActivity() {
 
         dockView.onAppClick = launchApp
         dockView.onAppSwipeUp = swipeUpPopup
-        dockView.onAppSwipeDown = { entry, v -> workspaceActions.executeSwipeDownShortcut(entry, v) }
         dockView.onAppLongPress = openAppMenu
         dockView.onItemLongPressArmed = { item, entry, anchor ->
             showAnchoredItemPopup(item, entry, anchor, isDock = true, pageIndex = currentHomePageIndex())
@@ -1585,7 +1587,6 @@ class LauncherActivity : AppCompatActivity() {
                 openDrawerSheet()
             }
         }
-        view.onAppSwipeDown = { entry, source -> workspaceActions.executeSwipeDownShortcut(entry, source) }
         view.onAppLongPress = { entry, _, _ -> workspaceActions.showAppActionMenu(entry) }
         view.onFolderClick = { folder, source -> openFolderOverlay(folder, source) }
         view.onFolderLongPress = { folder, _ -> workspaceActions.showFolderMenu(folder) }

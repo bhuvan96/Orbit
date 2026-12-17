@@ -113,7 +113,6 @@ class HomeCockpitView @JvmOverloads constructor(
     private var interceptDownY = 0f
     private var interceptDownInWidget = false
     private var interceptDownInSmartspace = false
-    private var interceptDownOnSwipeDownTile = false
     private var swipeDownTriggered = false
     private var touchMode = TouchMode.IDLE
 
@@ -174,7 +173,6 @@ class HomeCockpitView @JvmOverloads constructor(
     var onAppClick: ((AppEntry, View) -> Unit)? = null
     var onAppLongPress: ((AppEntry, WorkspaceItem, View) -> Unit)? = null
     var onAppSwipeUp: ((AppEntry, View) -> Unit)? = null
-    var onAppSwipeDown: ((AppEntry, View) -> Unit)? = null
     var onFolderClick: ((WorkspaceItem.Folder, View) -> Unit)? = null
     var onFolderLongPress: ((WorkspaceItem.Folder, View) -> Unit)? = null
     var onShortcutClick: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
@@ -983,8 +981,7 @@ class HomeCockpitView @JvmOverloads constructor(
                 when (item) {
                     is WorkspaceItem.App -> {
                         append(item.id).append(':').append(item.key.storageKey)
-                        append(':').append(layout.popupWidgets.containsKey(item.key.storageKey))
-                        append(':').append(layout.iconSwipeDownShortcuts[item.key.storageKey].orEmpty()).append(';')
+                        append(':').append(layout.popupWidgets.containsKey(item.key.storageKey)).append(';')
                     }
                     is WorkspaceItem.Folder -> {
                         append(item.id).append(':').append(item.title).append(':')
@@ -1154,7 +1151,6 @@ class HomeCockpitView @JvmOverloads constructor(
                     val entry = resolvedApp ?: continue
                     val count = badges[entry.key.packageName] ?: 0
                     val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
-                    val hasSwipeDown = layout.iconSwipeDownShortcuts.containsKey(entry.key.storageKey)
                     tile.bindApp(
                         entry = entry,
                         iconPipeline = iconPipeline,
@@ -1168,7 +1164,6 @@ class HomeCockpitView @JvmOverloads constructor(
                     tile.onClick = { onAppClick?.invoke(entry, tile) }
                     tile.onLongPress = { onAppLongPress?.invoke(entry, item, tile) }
                     tile.onSwipeUp = { onAppSwipeUp?.invoke(entry, tile) }
-                    tile.onSwipeDown = if (hasSwipeDown) { { onAppSwipeDown?.invoke(entry, tile) } } else null
                 }
 
                 is WorkspaceItem.Folder -> {
@@ -1193,7 +1188,6 @@ class HomeCockpitView @JvmOverloads constructor(
                         tile.onClick = { onFolderClick?.invoke(item, tile) }
                         tile.onSwipeUp = null
                     }
-                    tile.onSwipeDown = null
                     tile.onLongPress = { onFolderLongPress?.invoke(item, tile) }
                 }
 
@@ -1212,7 +1206,6 @@ class HomeCockpitView @JvmOverloads constructor(
                     tile.onClick = { onShortcutClick?.invoke(item, tile) }
                     tile.onLongPress = { onShortcutLongPress?.invoke(item, tile) }
                     tile.onSwipeUp = null
-                    tile.onSwipeDown = null
                 }
             }
 
@@ -1385,9 +1378,6 @@ class HomeCockpitView @JvmOverloads constructor(
                     interceptDownY = ev.y
                     interceptDownInWidget = isPointInAnyClaimingWidget(ev.x, ev.y)
                     interceptDownInSmartspace = isPointInSwipeableSmartspace(ev.x, ev.y)
-                    interceptDownOnSwipeDownTile = findRenderedTileAt(ev.x, ev.y).let { idx ->
-                        idx >= 0 && renderedTiles[idx].hasSwipeDownShortcut
-                    }
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
 
@@ -1433,7 +1423,7 @@ class HomeCockpitView @JvmOverloads constructor(
                                     parent?.requestDisallowInterceptTouchEvent(false)
                                 }
 
-                                !interceptDownInWidget && !interceptDownOnSwipeDownTile &&
+                                !interceptDownInWidget &&
                                     dy > touchSlop * 0.55f && dy > abs(dx) * 0.6f -> {
                                     touchMode = TouchMode.SWIPE_DOWN
                                     swipeDownTriggered = false
@@ -1466,7 +1456,6 @@ class HomeCockpitView @JvmOverloads constructor(
             multiTouchFired = false
             interceptDownInWidget = false
             interceptDownInSmartspace = false
-            interceptDownOnSwipeDownTile = false
             parent?.requestDisallowInterceptTouchEvent(false)
         }
         return handled

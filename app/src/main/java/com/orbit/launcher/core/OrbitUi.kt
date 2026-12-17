@@ -283,7 +283,7 @@ object OrbitUi {
 
         val sheetHost = FrameLayout(context).apply {
             setBackgroundColor(Color.TRANSPARENT)
-            setPadding(dp(10), 0, dp(10), dp(10))
+            setPadding(dp(4), 0, dp(4), dp(6))
             clipChildren = false
             clipToPadding = false
             addView(
@@ -309,7 +309,7 @@ object OrbitUi {
                     sheet.clipToPadding = false
                 }
                 // Android 17 large-screen/foldable resizability: cap sheet width neatly on wide windows
-                val maxWidthPx = dp(560)
+                val maxWidthPx = dp(600)
                 if (sheet.width > maxWidthPx) {
                     val lp = sheet.layoutParams
                     lp.width = maxWidthPx

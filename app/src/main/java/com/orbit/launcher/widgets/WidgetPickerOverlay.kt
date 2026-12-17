@@ -631,9 +631,9 @@ class WidgetPickerOverlay @JvmOverloads constructor(
             sheetContainer,
             LayoutParams(MATCH, MATCH, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
                 topMargin = dp(64)
-                marginStart = dp(10)
-                marginEnd = dp(10)
-                bottomMargin = dp(10)
+                marginStart = dp(4)
+                marginEnd = dp(4)
+                bottomMargin = dp(6)
             }
         )
 
@@ -645,7 +645,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         bottomInsetPx = bottomPx
         val lp = sheetContainer.layoutParams as LayoutParams
         val targetTop = topPx + dp(56)
-        val targetBottom = bottomPx + dp(10)
+        val targetBottom = bottomPx + dp(6)
         if (lp.topMargin != targetTop || lp.bottomMargin != targetBottom) {
             lp.topMargin = targetTop
             lp.bottomMargin = targetBottom
@@ -658,7 +658,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         val availW = MeasureSpec.getSize(widthMeasureSpec)
         val maxSheetW = dp(600)
         val lp = sheetContainer.layoutParams as LayoutParams
-        val targetW = if (availW > maxSheetW + dp(20)) maxSheetW else MATCH
+        val targetW = if (availW > maxSheetW + dp(8)) maxSheetW else MATCH
         if (lp.width != targetW) {
             lp.width = targetW
             sheetContainer.layoutParams = lp
