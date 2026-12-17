@@ -1,5 +1,6 @@
 package com.orbit.launcher.core
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.WallpaperManager
 import android.content.Context
@@ -8,6 +9,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.Parcelable
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.Window
@@ -138,8 +140,7 @@ object LiveUpdatesParser {
 
         if (Build.VERSION.SDK_INT >= PlatformCapabilities.API_ANDROID_16) {
             runCatching {
-                @Suppress("DEPRECATION")
-                val rawSegList = extras.getParcelableArrayList<android.os.Parcelable>(EXTRA_PROGRESS_SEGMENTS)
+                val rawSegList = extras.getParcelableArrayList(EXTRA_PROGRESS_SEGMENTS, Parcelable::class.java)
                 if (rawSegList != null) {
                     for (seg in rawSegList) {
                         val len = invokeIntGetter(seg, "getLength") ?: continue
@@ -149,8 +150,7 @@ object LiveUpdatesParser {
                 }
             }
             runCatching {
-                @Suppress("DEPRECATION")
-                val rawPtList = extras.getParcelableArrayList<android.os.Parcelable>(EXTRA_PROGRESS_POINTS)
+                val rawPtList = extras.getParcelableArrayList(EXTRA_PROGRESS_POINTS, Parcelable::class.java)
                 if (rawPtList != null) {
                     for (pt in rawPtList) {
                         val pos = invokeIntGetter(pt, "getPosition") ?: continue
@@ -185,10 +185,51 @@ object PlatformCapabilities {
     const val API_ANDROID_15 = 35
     const val API_ANDROID_16 = 36
     const val API_ANDROID_17 = 37
+    const val API_ANDROID_18 = 38
+
+    /**
+     * Android 16+ (API 36+) ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS (= 3),
+     * replacing deprecated MODE_BACKGROUND_ACTIVITY_START_ALLOWED on Android 16/17/18.
+     */
+    const val MODE_BAL_ALLOW_ALWAYS = 3
 
     val isAndroid15Plus: Boolean get() = Build.VERSION.SDK_INT >= API_ANDROID_15
     val isAndroid16Plus: Boolean get() = Build.VERSION.SDK_INT >= API_ANDROID_16
     val isAndroid17Plus: Boolean get() = Build.VERSION.SDK_INT >= API_ANDROID_17
+    val isAndroid18Plus: Boolean get() = Build.VERSION.SDK_INT >= API_ANDROID_18
+
+    /**
+     * Builds sender-side ActivityOptions Bundle opting into Background Activity Launch (BAL)
+     * across Android 14–18 without calling deprecated constants on API 36+.
+     */
+    fun createBalSenderOptionsBundle(): Bundle {
+        val options = ActivityOptions.makeBasic()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val mode = if (Build.VERSION.SDK_INT >= API_ANDROID_16) {
+                MODE_BAL_ALLOW_ALWAYS
+            } else {
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+            }
+            options.setPendingIntentBackgroundActivityStartMode(mode)
+        }
+        return options.toBundle()
+    }
+
+    /**
+     * Builds creator-side ActivityOptions Bundle delegating BAL privileges when creating
+     * activity PendingIntents on Android 15–18 (API 35+).
+     */
+    fun createBalCreatorOptionsBundle(): Bundle? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return null
+        val options = ActivityOptions.makeBasic()
+        val mode = if (Build.VERSION.SDK_INT >= API_ANDROID_16) {
+            MODE_BAL_ALLOW_ALWAYS
+        } else {
+            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+        }
+        options.setPendingIntentCreatorBackgroundActivityStartMode(mode)
+        return options.toBundle()
+    }
 
     @Volatile
     private var zoomOutMethodChecked = false

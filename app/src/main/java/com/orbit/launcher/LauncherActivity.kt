@@ -941,6 +941,9 @@ class LauncherActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         OrbitTheme.invalidateCache()
         applyPaletteToAll()
+        rootFrame.requestApplyInsets()
+        applyHomeInsetsToAll(force = true)
+        updateHomeGestureExclusion()
     }
 
     private fun openFolderOverlay(folder: WorkspaceItem.Folder, sourceView: View) {

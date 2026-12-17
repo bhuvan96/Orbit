@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.orbit.launcher.LauncherActivity
 import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
+import com.orbit.launcher.core.PlatformCapabilities
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -313,11 +314,13 @@ class MindfulTimerManager(
             putExtra(EXTRA_CANCEL_MINDFUL_NOTIF, true)
             putExtra(EXTRA_PACKAGE, packageName)
         }
+        val creatorOpts = PlatformCapabilities.createBalCreatorOptionsBundle()
         val goHomePi = PendingIntent.getActivity(
             appContext,
             REQ_GO_HOME,
             goHomeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            creatorOpts
         )
 
         val extendIntent = Intent(appContext, MindfulTimerReceiver::class.java).apply {
@@ -343,7 +346,8 @@ class MindfulTimerManager(
             appContext,
             REQ_CONTENT_HOME,
             contentIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            creatorOpts
         )
 
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)

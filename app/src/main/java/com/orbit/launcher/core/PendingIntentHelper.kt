@@ -1,16 +1,14 @@
 package com.orbit.launcher.core
 
-import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
-import android.os.Build
 
 /**
- * Safely launches notification PendingIntents on Android 14–17 (where background activity
- * starts require explicit opt-in) and falls back to launching the source app package if
- * the PendingIntent is null, canceled, or blocked.
+ * Safely launches notification PendingIntents on Android 14–18 (using Android 16+
+ * MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS on API 36+) and falls back to launching
+ * the source app package if the PendingIntent is null, canceled, or blocked.
  */
 object PendingIntentHelper {
 
@@ -21,13 +19,15 @@ object PendingIntentHelper {
     ): Boolean {
         if (pendingIntent != null) {
             val sent = runCatching {
-                val options = ActivityOptions.makeBasic()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    options.setPendingIntentBackgroundActivityStartMode(
-                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                    )
-                }
-                pendingIntent.send(context, 0, null, null, null, null, options.toBundle())
+                pendingIntent.send(
+                    context,
+                    0,
+                    null,
+                    null,
+                    null,
+                    null,
+                    PlatformCapabilities.createBalSenderOptionsBundle()
+                )
                 true
             }.getOrDefault(false)
             if (sent) return true
