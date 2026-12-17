@@ -516,12 +516,24 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         ui.addActionRow(
+            iconRes = R.drawable.ic_video_call,
+            title = "Picture-in-Picture & Mini-Players",
+            subtitle = "Pixel gesture PiP guide, app PiP permissions & Smartspace quick-resume",
+            chipText = "Guide",
+            chipAccent = true,
+            pos = OrbitUi.SegmentPos.TOP
+        ) {
+            OrbitUi.haptic(contentCol, HapticPreset.TAP)
+            showPipHelperSheet()
+        }
+
+        ui.addActionRow(
             iconRes = R.drawable.ic_reorder,
             title = "Reset Gestures to Defaults",
             subtitle = "Restore Orbit's recommended bindings for all 6 Home gestures",
             chipText = "Reset",
             chipAccent = false,
-            pos = OrbitUi.SegmentPos.TOP
+            pos = OrbitUi.SegmentPos.MIDDLE
         ) {
             OrbitUi.haptic(contentCol, HapticPreset.TAP)
             graph.store.updatePrefs { HomeGestureResolver.resetToDefaults(it) }
@@ -531,14 +543,184 @@ class SettingsActivity : AppCompatActivity() {
 
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
-            title = "Per-Icon Swipe-Down & Pinned Shortcuts",
-            subtitle = "Long-press any app › Swipe-Down Shortcut or Pin dynamic shortcuts directly to Home",
+            title = "Pinned App Shortcuts",
+            subtitle = "Long-press any app icon to pin quick shortcuts directly to Home",
             chipText = "Tip",
             chipAccent = false,
             pos = OrbitUi.SegmentPos.BOTTOM
         ) {
-            Toast.makeText(this, "Long-press an app icon to pin shortcuts or set a swipe-down action", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Long-press any app icon to pin shortcuts to Home", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun showPipHelperSheet() {
+        val notifGranted = OrbitNotificationListener.isEnabled(this)
+        val sheet = OrbitUi.createBottomSheet(
+            context = this,
+            palette = palette,
+            title = "Picture-in-Picture & Mini-Players",
+            subtitle = "How floating players behave on Google Pixel with third-party launchers",
+            scrollable = true
+        ) { dialog, col ->
+            val infoCard = TextView(this).apply {
+                text = "Orbit uses PiP-safe Home transitions so Android can shrink YouTube or Webex cleanly.\n\n" +
+                    "On Google Pixel, Android's bottom swipe-up gesture is handled by Pixel Launcher and can sometimes hide mini-players on third-party launchers while audio keeps playing.\n\n" +
+                    "Tip: Tap the active Media or Meeting pill in Orbit Smartspace at the top of Home to jump right back into YouTube or Webex in one tap."
+                textSize = 13f
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setTextColor(palette.onSurfaceVariant)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(palette.surfaceContainerHighest)
+                    cornerRadius = dp(18).toFloat()
+                }
+            }
+            col.addView(
+                infoCard,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(12)
+                }
+            )
+
+            fun addHelperAction(
+                iconRes: Int,
+                title: String,
+                subtitle: String,
+                chipText: String,
+                pos: OrbitUi.SegmentPos,
+                onClick: () -> Unit
+            ) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    minimumHeight = dp(56)
+                    setPadding(dp(14), dp(11), dp(14), dp(11))
+                    background = OrbitUi.segmentedCard(
+                        fillColor = palette.surfaceContainerHighest,
+                        pos = pos,
+                        largePx = dp(20).toFloat(),
+                        smallPx = dp(6).toFloat(),
+                        palette = palette
+                    )
+                    setOnClickListener {
+                        OrbitUi.haptic(this, HapticPreset.TAP)
+                        dialog.dismiss()
+                        onClick()
+                    }
+                }
+                val icon = ImageView(this).apply {
+                    setImageDrawable(ContextCompat.getDrawable(this@SettingsActivity, iconRes))
+                    setColorFilter(palette.primary)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(palette.primaryContainer)
+                        cornerRadius = dp(12).toFloat()
+                    }
+                }
+                val textCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                val titleTv = TextView(this).apply {
+                    text = title
+                    textSize = 14.5f
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    setTextColor(palette.onSurface)
+                }
+                val subTv = TextView(this).apply {
+                    text = subtitle
+                    textSize = 12f
+                    setTextColor(palette.onSurfaceVariant)
+                }
+                textCol.addView(titleTv)
+                textCol.addView(subTv)
+                val chip = TextView(this).apply {
+                    text = chipText
+                    textSize = 12f
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    setTextColor(palette.onPrimaryContainer)
+                    setPadding(dp(11), dp(5), dp(11), dp(5))
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(palette.primaryContainer)
+                        cornerRadius = dp(12).toFloat()
+                    }
+                }
+                row.addView(icon, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(12) })
+                row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(8)
+                })
+                col.addView(
+                    row,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = if (pos == OrbitUi.SegmentPos.BOTTOM) 0 else dp(3)
+                    }
+                )
+            }
+
+            addHelperAction(
+                iconRes = R.drawable.ic_video_call,
+                title = "Picture-in-Picture App Permissions",
+                subtitle = "Confirm YouTube, Webex & video apps are allowed to enter PiP",
+                chipText = "Open",
+                pos = OrbitUi.SegmentPos.TOP
+            ) {
+                openSystemSettingsWithFallback(
+                    Intent("android.settings.PICTURE_IN_PICTURE_SETTINGS"),
+                    Intent(Settings.ACTION_APPLICATION_SETTINGS),
+                    Intent(Settings.ACTION_SETTINGS)
+                )
+            }
+
+            addHelperAction(
+                iconRes = R.drawable.ic_tune,
+                title = "Android System Navigation",
+                subtitle = "3-button navigation avoids Pixel's third-party gesture PiP bug",
+                chipText = "Open",
+                pos = OrbitUi.SegmentPos.MIDDLE
+            ) {
+                openSystemSettingsWithFallback(
+                    Intent("com.android.settings.SYSTEM_NAVIGATION_SETTINGS"),
+                    Intent("android.settings.GESTURE_NAVIGATION_SETTINGS"),
+                    Intent(Settings.ACTION_SETTINGS)
+                )
+            }
+
+            addHelperAction(
+                iconRes = R.drawable.ic_sparkle,
+                title = if (notifGranted) "Smartspace Quick-Resume Settings" else "Enable Notification Access",
+                subtitle = if (notifGranted) {
+                    "Make sure Live Media & Notifications are enabled for 1-tap Return"
+                } else {
+                    "Required for 1-tap Webex meeting & YouTube return in Smartspace"
+                },
+                chipText = if (notifGranted) "Review" else "Enable",
+                pos = OrbitUi.SegmentPos.BOTTOM
+            ) {
+                if (notifGranted) {
+                    navigateTo(SettingsPage.SMARTSPACE)
+                } else {
+                    openSystemSettingsWithFallback(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                        Intent(Settings.ACTION_SETTINGS)
+                    )
+                }
+            }
+        }
+        sheet.show()
+    }
+
+    private fun openSystemSettingsWithFallback(vararg intents: Intent) {
+        for (candidate in intents) {
+            val started = runCatching {
+                candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(candidate)
+                true
+            }.getOrDefault(false)
+            if (started) return
+        }
+        Toast.makeText(this, "Could not open Android Settings", Toast.LENGTH_SHORT).show()
     }
 
     private fun showGestureActionPicker(slot: HomeGestureSlot, prefs: OrbitPrefs) {

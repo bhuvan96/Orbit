@@ -142,6 +142,7 @@ class FeedPaneView @JvmOverloads constructor(
 
     var onMediaToggle: (() -> Unit)? = null
     var onMediaNext: (() -> Unit)? = null
+    var onMediaOpen: (() -> Unit)? = null
     var onAddQuickNote: ((String, Boolean, List<String>) -> Unit)? = null
     var onUpdateQuickNote: ((String, String, Boolean, List<String>) -> Unit)? = null
     var onPickNoteImages: ((Int, (List<String>) -> Unit) -> Unit)? = null
@@ -233,13 +234,20 @@ class FeedPaneView @JvmOverloads constructor(
 
         val cardBg = (0xDA shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
         val stroke = (0x2A shl 24) or (palette.outlineVariant and 0x00FFFFFF)
-        listOf(mediaCard, focusCard, agendaCard, notesCard, widgetCard).forEach { card ->
+        listOf(focusCard, agendaCard, notesCard, widgetCard).forEach { card ->
             card.background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
                 setColor(cardBg)
                 setStroke(dp(1), stroke)
             }
         }
+        mediaCard.background = OrbitUi.rippleCard(
+            cardBg,
+            dp(24).toFloat(),
+            palette,
+            strokeColor = stroke,
+            strokePx = dp(1)
+        )
         focusTitle.setTextColor(palette.primary)
         focusDescView.setTextColor(palette.onSurfaceVariant)
         audioOutputCard.background = OrbitUi.rippleCard(
@@ -848,6 +856,11 @@ class FeedPaneView @JvmOverloads constructor(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(14), dp(14), dp(14))
             visibility = GONE
+            contentDescription = "Return to playing media"
+            setOnClickListener {
+                OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+                onMediaOpen?.invoke()
+            }
         }
         mediaArt.apply {
             scaleType = ImageView.ScaleType.CENTER_CROP

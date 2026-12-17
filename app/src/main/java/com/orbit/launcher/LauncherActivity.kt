@@ -151,6 +151,8 @@ class LauncherActivity : AppCompatActivity() {
     private var pendingTapToMove: PendingTapToMove? = null
     private val transientDragPageIds = HashSet<String>()
     private val transientTapToMovePageIds = HashSet<String>()
+    private var pendingGestureExclusionRunnable: Runnable? = null
+    private var pendingClipboardRunnable: Runnable? = null
 
     private val bindWidgetLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -875,6 +877,7 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        cancelPendingHomeSettleCallbacks()
         blurEngine.clear()
         if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.clearZoom()
         PlatformCapabilities.clearRefreshRateHint(pager)
@@ -888,7 +891,9 @@ class LauncherActivity : AppCompatActivity() {
         val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
             ?: homePageViews.values.firstOrNull()
         primaryPage?.smartspaceView?.refreshDateHeader()
-        updateHomeGestureExclusion()
+        // Defer gesture-exclusion updates past the swipe-up-to-Home / PiP settle window
+        // so SystemUI's PiP leash animation isn't perturbed on the first resume frame.
+        scheduleDeferredHomeGestureExclusion()
     }
 
     private fun handleMindfulNotificationIntent(incoming: Intent?) {
@@ -901,9 +906,39 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        pendingClipboardRunnable?.let { rootFrame.removeCallbacks(it) }
+        pendingClipboardRunnable = null
         if (hasFocus) {
-            clipboardVault.captureFromClipboard(this)
+            val runnable = Runnable {
+                pendingClipboardRunnable = null
+                if (!isFinishing && !isDestroyed && hasWindowFocus()) {
+                    clipboardVault.captureFromClipboard(this)
+                }
+            }
+            pendingClipboardRunnable = runnable
+            rootFrame.postDelayed(runnable, HOME_SETTLE_DELAY_MS)
         }
+    }
+
+    private fun scheduleDeferredHomeGestureExclusion(delayMs: Long = HOME_SETTLE_DELAY_MS) {
+        if (!::rootFrame.isInitialized) return
+        pendingGestureExclusionRunnable?.let { rootFrame.removeCallbacks(it) }
+        val runnable = Runnable {
+            pendingGestureExclusionRunnable = null
+            if (!isFinishing && !isDestroyed) {
+                updateHomeGestureExclusion()
+            }
+        }
+        pendingGestureExclusionRunnable = runnable
+        rootFrame.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelPendingHomeSettleCallbacks() {
+        if (!::rootFrame.isInitialized) return
+        pendingGestureExclusionRunnable?.let { rootFrame.removeCallbacks(it) }
+        pendingGestureExclusionRunnable = null
+        pendingClipboardRunnable?.let { rootFrame.removeCallbacks(it) }
+        pendingClipboardRunnable = null
     }
 
     override fun onStart() {
@@ -944,6 +979,7 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingHomeSettleCallbacks()
         unregisterWallpaperColors?.invoke()
         unregisterWallpaperColors = null
         if (::dragController.isInitialized) dragController.destroy()
@@ -965,7 +1001,7 @@ class LauncherActivity : AppCompatActivity() {
             if (pager.currentItem != homeIndex) {
                 pager.setCurrentItem(homeIndex, true)
             }
-            updateHomeGestureExclusion()
+            scheduleDeferredHomeGestureExclusion()
         }
     }
 
@@ -1118,6 +1154,7 @@ class LauncherActivity : AppCompatActivity() {
 
         feedPane.onMediaToggle = { graph.smartspace.mediaSource.playPause() }
         feedPane.onMediaNext = { graph.smartspace.mediaSource.next() }
+        feedPane.onMediaOpen = { graph.smartspace.mediaSource.openActiveSession() }
         feedPane.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
         feedPane.onRefreshAudioOutput = { graph.smartspace.audioOutputSource.refresh() }
         feedPane.onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
@@ -2921,5 +2958,6 @@ class LauncherActivity : AppCompatActivity() {
 
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        const val HOME_SETTLE_DELAY_MS = 240L
     }
 }

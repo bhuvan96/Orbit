@@ -56,7 +56,8 @@ sealed interface SmartspaceCard {
         val text: String,
         val chipText: String = "LIVE",
         val contentIntent: PendingIntent? = null,
-        val progress: LiveProgressInfo? = null
+        val progress: LiveProgressInfo? = null,
+        val isCallOrMeeting: Boolean = false
     ) : SmartspaceCard {
         override val priorityRank: Int = 1
         override val id: String = "live_$key"
@@ -67,7 +68,9 @@ sealed interface SmartspaceCard {
         val artist: String,
         val isPlaying: Boolean,
         val outputDeviceName: String = "Phone",
-        val outputKind: AudioRouteKind = AudioRouteKind.PHONE
+        val outputKind: AudioRouteKind = AudioRouteKind.PHONE,
+        val packageName: String = "",
+        val sessionActivity: PendingIntent? = null
     ) : SmartspaceCard {
         override val priorityRank: Int = 2
         override val id: String = "media_session"
@@ -148,7 +151,11 @@ object SmartspaceSelection {
         val isNewlyArrivedUrgent = top.priorityRank <= 1 &&
             top.id != previousCard.id &&
             top.id !in previousCardIds
-        if (isNewlyArrivedUrgent) return 0
+        val isNewlyArrivedPlayingMedia = top is SmartspaceCard.MediaCard &&
+            top.isPlaying &&
+            top.id != previousCard.id &&
+            top.id !in previousCardIds
+        if (isNewlyArrivedUrgent || isNewlyArrivedPlayingMedia) return 0
         val kept = newCards.indexOfFirst { it.id == previousCard.id }
         return if (kept >= 0) kept else 0
     }
@@ -336,7 +343,8 @@ object SmartspacePrioritizer {
                     text = live.text,
                     chipText = live.chipText,
                     contentIntent = live.contentIntent,
-                    progress = live.progress
+                    progress = live.progress,
+                    isCallOrMeeting = live.isCallOrMeeting
                 )
             }
         }
@@ -377,7 +385,9 @@ object SmartspacePrioritizer {
                 artist = media.artist,
                 isPlaying = media.isPlaying,
                 outputDeviceName = audioOutput.activeDeviceName,
-                outputKind = audioOutput.activeKind
+                outputKind = audioOutput.activeKind,
+                packageName = media.packageName,
+                sessionActivity = media.sessionActivity
             )
         }
 

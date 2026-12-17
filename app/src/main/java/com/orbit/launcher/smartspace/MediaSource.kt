@@ -1,5 +1,6 @@
 package com.orbit.launcher.smartspace
 
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
@@ -9,6 +10,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import com.orbit.launcher.core.PendingIntentHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -44,7 +46,8 @@ data class MediaInfo(
     val title: String,
     val artist: String,
     val isPlaying: Boolean,
-    val art: Bitmap? = null
+    val art: Bitmap? = null,
+    val sessionActivity: PendingIntent? = null
 )
 
 /**
@@ -167,6 +170,15 @@ class MediaSource(private val context: Context) {
         }
     }
 
+    fun openActiveSession(): Boolean {
+        val cur = _media.value
+        val controller = activeController
+        val intent = cur?.sessionActivity ?: runCatching { controller?.sessionActivity }.getOrNull()
+        val pkg = cur?.packageName?.takeIf { it.isNotBlank() }
+            ?: controller?.packageName?.takeIf { it.isNotBlank() }
+        return PendingIntentHelper.sendOrLaunchPackage(context, intent, pkg)
+    }
+
     private fun attachBestSession(controllers: List<MediaController>) {
         val best = controllers.firstOrNull {
             val st = it.playbackState?.state
@@ -204,8 +216,10 @@ class MediaSource(private val context: Context) {
             return
         }
         val meta = c.metadata
-        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
-        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
+        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim()?.ifEmpty { null }
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.trim().orEmpty()
+        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim()?.ifEmpty { null }
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.trim().orEmpty()
         if (title.isEmpty()) {
             cachedArtKey = null
             cachedArtBitmap = null
@@ -236,12 +250,15 @@ class MediaSource(private val context: Context) {
             optimisticUntilMs = 0L
         }
 
+        val sessionActivity = runCatching { c.sessionActivity }.getOrNull()
+
         _media.value = MediaInfo(
             packageName = c.packageName,
             title = title,
             artist = artist,
             isPlaying = effectivePlaying,
-            art = art
+            art = art,
+            sessionActivity = sessionActivity
         )
     }
 }

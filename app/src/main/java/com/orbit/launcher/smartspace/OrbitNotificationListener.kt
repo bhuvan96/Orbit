@@ -87,7 +87,8 @@ data class LiveActivityItem(
     val chipText: String,
     val postTimeMs: Long,
     val contentIntent: PendingIntent?,
-    val progress: LiveProgressInfo? = null
+    val progress: LiveProgressInfo? = null,
+    val isCallOrMeeting: Boolean = false
 )
 
 data class OtpAlert(
@@ -275,8 +276,16 @@ class OrbitNotificationListener : NotificationListenerService() {
             val shortCritical = extractShortCriticalText(n)
 
             if (sbn.isOngoing) {
+                val isCallOrMeeting = isActiveMeetingOrCallNotification(
+                    packageName = sbn.packageName,
+                    category = n.category.orEmpty(),
+                    channelId = channelId,
+                    template = template,
+                    title = title,
+                    text = text
+                )
                 if ((title.isNotEmpty() || text.isNotEmpty()) &&
-                    isLiveActivityNotification(
+                    (isCallOrMeeting || isLiveActivityNotification(
                         packageName = sbn.packageName,
                         category = n.category.orEmpty(),
                         channelId = channelId,
@@ -285,10 +294,10 @@ class OrbitNotificationListener : NotificationListenerService() {
                         text = text,
                         flags = n.flags,
                         shortCriticalText = shortCritical
-                    )
+                    ))
                 ) {
                     val chip = shortCritical ?: when {
-                        n.category == Notification.CATEGORY_CALL -> "CALL"
+                        isCallOrMeeting -> "Return"
                         n.category == Notification.CATEGORY_STOPWATCH -> "TIMER"
                         n.category == Notification.CATEGORY_ALARM || sbn.packageName in clockPackages -> "TIMER"
                         else -> "LIVE"
@@ -302,7 +311,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                         chipText = chip,
                         postTimeMs = sbn.postTime,
                         contentIntent = n.contentIntent,
-                        progress = LiveUpdatesParser.extract(n)
+                        progress = LiveUpdatesParser.extract(n),
+                        isCallOrMeeting = isCallOrMeeting
                     )
                 }
                 continue
@@ -574,6 +584,26 @@ class OrbitNotificationListener : NotificationListenerService() {
             "com.sec.android.app.clockpackage",
             "com.oneplus.deskclock"
         )
+        private val conferencingPackages = setOf(
+            "com.cisco.wx2.android",
+            "com.cisco.wx2",
+            "com.cisco.webex.meetings",
+            "com.cisco.webex.teams",
+            "us.zoom.videomeetings",
+            "com.microsoft.teams",
+            "com.google.android.apps.tachyon",
+            "com.google.android.apps.meetings",
+            "com.Slack",
+            "com.discord",
+            "com.whatsapp",
+            "com.whatsapp.w4b",
+            "org.thoughtcrime.securesms",
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "com.ringcentral.android",
+            "com.gotomeeting",
+            "com.skype.raider"
+        )
         private val systemNoisePackages = setOf(
             "android",
             "com.android.systemui",
@@ -581,6 +611,84 @@ class OrbitNotificationListener : NotificationListenerService() {
             "com.google.android.gms"
         )
         private val scorePattern = Regex("""\b\d{1,3}/\d{1,2}\b|\b\d{1,3}-\d{1,2}\b""")
+
+        internal fun isConferencingPackage(packageName: String): Boolean {
+            if (packageName in conferencingPackages) return true
+            val lower = packageName.lowercase()
+            return lower.startsWith("com.cisco.wx2") || lower.startsWith("com.cisco.webex")
+        }
+
+        internal fun isActiveMeetingOrCallNotification(
+            packageName: String,
+            category: String,
+            channelId: String,
+            template: String,
+            title: String,
+            text: String
+        ): Boolean {
+            if (title.isBlank() && text.isBlank()) return false
+            if (packageName in systemNoisePackages) return false
+            if (template.contains("MediaStyle", ignoreCase = true)) return false
+
+            val catLower = category.lowercase()
+            if (catLower == Notification.CATEGORY_CALL || template.contains("CallStyle", ignoreCase = true)) {
+                return true
+            }
+
+            val chanLower = channelId.lowercase()
+            val combined = "$title $text".lowercase()
+            val hasExplicitReturnPhrase = combined.contains("return to call") ||
+                combined.contains("return to meeting") ||
+                combined.contains("tap to return") ||
+                combined.contains("ongoing call") ||
+                combined.contains("call in progress") ||
+                combined.contains("in a meeting") ||
+                combined.contains("active meeting") ||
+                combined.contains("meeting in progress")
+            if (hasExplicitReturnPhrase) {
+                return true
+            }
+
+            if (isConferencingPackage(packageName)) {
+                val hasActiveMeetingText = combined.contains("meeting") ||
+                    combined.contains("in a call") ||
+                    combined.contains("active call") ||
+                    combined.contains("video call") ||
+                    combined.contains("audio call") ||
+                    combined.contains("huddle") ||
+                    combined.contains("voice connected") ||
+                    combined.contains("sharing screen") ||
+                    combined.contains("screen share") ||
+                    combined.contains("on hold") ||
+                    combined.contains("call muted") ||
+                    combined.contains("speaking")
+                if (hasActiveMeetingText) {
+                    return true
+                }
+                val isNonCallNoiseChannel = chanLower.contains("vpn") ||
+                    chanLower.contains("charging") ||
+                    chanLower.contains("battery") ||
+                    chanLower.contains("usb") ||
+                    chanLower.contains("download") ||
+                    chanLower.contains("sync") ||
+                    chanLower.contains("backup") ||
+                    chanLower.contains("push") ||
+                    chanLower.contains("keepalive")
+                if (!isNonCallNoiseChannel && (
+                        chanLower.contains("call") ||
+                            chanLower.contains("meeting") ||
+                            chanLower.contains("conference") ||
+                            chanLower.contains("huddle") ||
+                            chanLower.contains("voice") ||
+                            chanLower.contains("screenshare") ||
+                            chanLower.contains("screen_share")
+                        )
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
 
         internal fun isLiveActivityNotification(
             packageName: String,
@@ -595,6 +703,20 @@ class OrbitNotificationListener : NotificationListenerService() {
             if (title.isBlank() && text.isBlank() && shortCriticalText.isNullOrBlank()) return false
             if (template.contains("MediaStyle", ignoreCase = true)) return false
             if (packageName in systemNoisePackages) return false
+
+            // Check active calls/meetings BEFORE the generic foreground_service filter
+            // because apps like Webex/Zoom/Teams often post active meetings on foreground-service channels.
+            if (isActiveMeetingOrCallNotification(
+                    packageName = packageName,
+                    category = category,
+                    channelId = channelId,
+                    template = template,
+                    title = title,
+                    text = text
+                )
+            ) {
+                return true
+            }
 
             val chanLower = channelId.lowercase()
             if (chanLower.contains("vpn") ||

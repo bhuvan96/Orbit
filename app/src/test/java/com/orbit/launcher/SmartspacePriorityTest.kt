@@ -707,4 +707,105 @@ class SmartspacePriorityTest {
         assertTrue(WidgetStackSwipeMath.isInSwipeEdgeRail(x = 180f, y = 12f, width = 360f, height = 240f, rightRailPx = 36f, verticalEdgePx = 18f))
         assertFalse(WidgetStackSwipeMath.isInSwipeEdgeRail(x = 180f, y = 120f, width = 360f, height = 240f, rightRailPx = 36f, verticalEdgePx = 18f))
     }
+
+    @Test
+    fun activeConferencingMeetingsAndMediaQuickResumeSurfaceReliablyInSmartspace() {
+        // Webex active meeting on a foreground_service channel without CATEGORY_CALL must still be captured
+        assertTrue(
+            OrbitNotificationListener.isActiveMeetingOrCallNotification(
+                packageName = "com.cisco.wx2.android",
+                category = "service",
+                channelId = "webex_meeting_foreground_service",
+                template = "",
+                title = "Design Review",
+                text = "Tap to return to meeting"
+            )
+        )
+        assertTrue(
+            OrbitNotificationListener.isLiveActivityNotification(
+                packageName = "com.cisco.wx2.android",
+                category = "service",
+                channelId = "webex_meeting_foreground_service",
+                template = "",
+                title = "Design Review",
+                text = "Tap to return to meeting",
+                flags = 0,
+                shortCriticalText = null
+            )
+        )
+        // CallStyle ongoing notification from any non-system app is captured
+        assertTrue(
+            OrbitNotificationListener.isActiveMeetingOrCallNotification(
+                packageName = "us.zoom.videomeetings",
+                category = "",
+                channelId = "foreground_service",
+                template = "android.app.Notification\$CallStyle",
+                title = "Zoom Meeting",
+                text = "00:14:22"
+            )
+        )
+        // Idle background sync or MediaStyle notifications must NOT trigger active meeting detection
+        assertFalse(
+            OrbitNotificationListener.isActiveMeetingOrCallNotification(
+                packageName = "com.cisco.wx2.android",
+                category = "service",
+                channelId = "webex_sync_service",
+                template = "",
+                title = "Webex",
+                text = "Connected"
+            )
+        )
+        assertFalse(
+            OrbitNotificationListener.isActiveMeetingOrCallNotification(
+                packageName = "com.google.android.youtube",
+                category = "",
+                channelId = "media",
+                template = "android.app.Notification\$MediaStyle",
+                title = "Keynote Video",
+                text = "Google"
+            )
+        )
+
+        val now = 1_700_000_000_000L
+        val ytMedia = MediaInfo("com.google.android.youtube", "Android Keynote", "Google", isPlaying = true, art = null)
+        val webexLive = LiveActivityItem(
+            key = "webex_call_1",
+            packageName = "com.cisco.wx2.android",
+            appLabel = "Webex",
+            title = "Design Review",
+            text = "Meeting in progress",
+            chipText = "Return",
+            postTimeMs = now,
+            contentIntent = null,
+            isCallOrMeeting = true
+        )
+        val cards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = OrbitPrefs(),
+            notifSnapshot = NotificationSnapshot(liveActivities = listOf(webexLive)),
+            calendarEvents = emptyList(),
+            media = ytMedia,
+            btDevices = emptyList()
+        )
+        val liveCard = cards[0] as SmartspaceCard.LiveActivityCard
+        assertTrue(liveCard.isCallOrMeeting)
+        assertEquals("Return", liveCard.chipText)
+        assertEquals("com.cisco.wx2.android", liveCard.packageName)
+
+        val mediaCard = cards[1] as SmartspaceCard.MediaCard
+        assertEquals("com.google.android.youtube", mediaCard.packageName)
+        assertTrue(mediaCard.isPlaying)
+
+        // Newly arrived playing YouTube MediaCard surfaces at index 0 over an older manual selection
+        val bt = SmartspaceCard.BtBatteryCard("Pixel Buds", 85)
+        assertEquals(
+            0,
+            SmartspaceSelection.resolveIndex(
+                previousCard = bt,
+                newCards = listOf(mediaCard, bt),
+                userManuallySelected = true,
+                previousCardIds = setOf(bt.id)
+            )
+        )
+    }
 }

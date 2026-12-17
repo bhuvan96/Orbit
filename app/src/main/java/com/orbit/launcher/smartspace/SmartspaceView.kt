@@ -356,6 +356,7 @@ class SmartspaceView @JvmOverloads constructor(
         dismissChipWrap.visibility = GONE
         dismissChipWrap.setOnClickListener(null)
         liveProgressBar.visibility = GONE
+        pillContainer.contentDescription = null
         pillContainer.setOnClickListener(null)
         pillContainer.setOnLongClickListener(null)
 
@@ -416,20 +417,27 @@ class SmartspaceView @JvmOverloads constructor(
             }
 
             is SmartspaceCard.LiveActivityCard -> {
-                val iconRes = when (card.chipText.uppercase()) {
-                    "CALL" -> R.drawable.ic_phone
-                    "TIMER" -> R.drawable.ic_timer
+                val iconRes = when {
+                    card.isCallOrMeeting && OrbitNotificationListener.isConferencingPackage(card.packageName) ->
+                        R.drawable.ic_video_call
+                    card.isCallOrMeeting || card.chipText.equals("CALL", ignoreCase = true) ->
+                        R.drawable.ic_phone
+                    card.chipText.equals("TIMER", ignoreCase = true) -> R.drawable.ic_timer
                     else -> R.drawable.ic_sparkle
                 }
                 iconView.setImageDrawable(ContextCompat.getDrawable(context, iconRes))
                 titleView.text = card.title
-                subtitleView.text = if (card.text.isNotBlank()) "${card.appLabel} • ${card.text}" else card.appLabel
+                subtitleView.text = when {
+                    card.text.isNotBlank() -> "${card.appLabel} • ${card.text}"
+                    card.isCallOrMeeting -> "${card.appLabel} • Tap to return"
+                    else -> card.appLabel
+                }
                 subtitleView.visibility = VISIBLE
                 actionChip.visibility = VISIBLE
                 actionChip.maxLines = 1
                 actionChip.ellipsize = TextUtils.TruncateAt.END
                 actionChip.maxWidth = dp(104)
-                actionChip.text = card.chipText.ifBlank { "LIVE" }
+                actionChip.text = card.chipText.ifBlank { if (card.isCallOrMeeting) "Return" else "LIVE" }
                 val prog = card.progress
                 if (prog != null && prog.isVisible) {
                     liveProgressBar.setProgressInfo(prog)
@@ -438,6 +446,7 @@ class SmartspaceView @JvmOverloads constructor(
                     liveProgressBar.visibility = GONE
                 }
                 val openLive = {
+                    OrbitUi.haptic(this, HapticPreset.TAP)
                     PendingIntentHelper.sendOrLaunchPackage(context, card.contentIntent, card.packageName)
                     Unit
                 }
@@ -453,7 +462,7 @@ class SmartspaceView @JvmOverloads constructor(
                     )
                 )
                 titleView.text = card.title
-                subtitleView.text = card.artist.ifBlank { "Now Playing" }
+                subtitleView.text = card.artist.ifBlank { "Tap to return" }
                 subtitleView.visibility = VISIBLE
                 outputChip.visibility = VISIBLE
                 outputChip.text = card.outputDeviceName
@@ -476,7 +485,23 @@ class SmartspaceView @JvmOverloads constructor(
                     SpringPhysics.releaseBounce(it)
                     onMediaToggle?.invoke()
                 }
-                pillContainer.setOnClickListener { onMediaNext?.invoke() }
+                pillContainer.contentDescription = "Return to ${card.title}"
+                pillContainer.setOnClickListener {
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    val opened = PendingIntentHelper.sendOrLaunchPackage(
+                        context,
+                        card.sessionActivity,
+                        card.packageName
+                    )
+                    if (!opened) {
+                        onMediaToggle?.invoke()
+                    }
+                }
+                pillContainer.setOnLongClickListener {
+                    OrbitUi.haptic(this, HapticPreset.CONFIRM)
+                    onMediaNext?.invoke()
+                    true
+                }
             }
 
             is SmartspaceCard.LiveNotificationCard -> {
