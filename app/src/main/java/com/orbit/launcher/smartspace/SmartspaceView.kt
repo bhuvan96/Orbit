@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -16,6 +17,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -60,6 +62,7 @@ class SmartspaceView @JvmOverloads constructor(
     private val liveProgressBar = LiveProgressBarView(context)
     private val outputChip = TextView(context)
     private val actionChip = TextView(context)
+    private val dismissChipWrap = FrameLayout(context)
     private val dismissChip = TextView(context)
     private val dotsRow = LinearLayout(context)
 
@@ -76,6 +79,7 @@ class SmartspaceView @JvmOverloads constructor(
     var onStopKeepActive: (() -> Unit)? = null
     var onResumeKeepActive: (() -> Unit)? = null
     var onExtendKeepActive: (() -> Unit)? = null
+    var onExpandAppNotifications: ((packageName: String, anchorRectInWindow: Rect) -> Unit)? = null
 
     init {
         orientation = VERTICAL
@@ -156,15 +160,23 @@ class SmartspaceView @JvmOverloads constructor(
 
         dismissChip.apply {
             text = "×"
-            textSize = 14f
+            textSize = 14.5f
             gravity = Gravity.CENTER
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(9), dp(4), dp(9), dp(4))
-            contentDescription = "Dismiss notification"
-            visibility = GONE
         }
-        pillContainer.addView(dismissChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = dp(6)
+        dismissChipWrap.apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Clear notifications for this app"
+            visibility = GONE
+            addView(
+                dismissChip,
+                FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+            )
+        }
+        pillContainer.addView(dismissChipWrap, LayoutParams(dp(48), dp(48)).apply {
+            marginStart = dp(2)
+            marginEnd = -dp(6)
         })
 
         addView(pillContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -336,12 +348,13 @@ class SmartspaceView @JvmOverloads constructor(
 
         outputChip.visibility = GONE
         outputChip.setOnClickListener(null)
+        outputChip.contentDescription = null
         outputChip.setCompoundDrawablesRelative(null, null, null, null)
         actionChip.visibility = GONE
         actionChip.setOnClickListener(null)
         actionChip.maxWidth = Int.MAX_VALUE
-        dismissChip.visibility = GONE
-        dismissChip.setOnClickListener(null)
+        dismissChipWrap.visibility = GONE
+        dismissChipWrap.setOnClickListener(null)
         liveProgressBar.visibility = GONE
         pillContainer.setOnClickListener(null)
         pillContainer.setOnLongClickListener(null)
@@ -469,32 +482,65 @@ class SmartspaceView @JvmOverloads constructor(
             is SmartspaceCard.LiveNotificationCard -> {
                 iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_sparkle))
                 titleView.text = card.title
-                val appWithCount = if (card.extraCount > 0) {
-                    "${card.appLabel} (+${card.extraCount})"
-                } else {
-                    card.appLabel
-                }
-                subtitleView.text = if (card.text.isNotBlank()) "$appWithCount • ${card.text}" else appWithCount
+                val canExpand = card.extraCount > 0 && card.packageName.isNotBlank() && onExpandAppNotifications != null
+                subtitleView.text = if (card.text.isNotBlank()) "${card.appLabel} • ${card.text}" else card.appLabel
                 subtitleView.visibility = VISIBLE
+
+                val expandAction = {
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    val loc = IntArray(2)
+                    pillContainer.getLocationInWindow(loc)
+                    val rect = Rect(
+                        loc[0],
+                        loc[1],
+                        loc[0] + pillContainer.width,
+                        loc[1] + pillContainer.height
+                    )
+                    onExpandAppNotifications?.invoke(card.packageName, rect)
+                }
+
+                if (canExpand) {
+                    outputChip.visibility = VISIBLE
+                    outputChip.text = "+${card.extraCount} ▾"
+                    outputChip.contentDescription = "Expand ${card.extraCount + 1} notifications from ${card.appLabel}"
+                    outputChip.setOnClickListener {
+                        if (!pillContainer.wasRecentHorizontalMotion()) {
+                            expandAction()
+                        }
+                    }
+                } else if (card.extraCount > 0) {
+                    subtitleView.text = if (card.text.isNotBlank()) {
+                        "${card.appLabel} (+${card.extraCount}) • ${card.text}"
+                    } else {
+                        "${card.appLabel} (+${card.extraCount})"
+                    }
+                }
+
                 val dismissAction = {
                     OrbitUi.haptic(this, HapticPreset.TICK)
-                    OrbitNotificationListener.dismissSmartspaceNotifications(card.postTimeMs)
+                    if (card.packageName.isNotBlank()) {
+                        OrbitNotificationListener.dismissPackageNotifications(
+                            packageName = card.packageName,
+                            fallbackKey = card.key.takeIf { it.isNotBlank() }
+                        )
+                    } else if (card.key.isNotBlank()) {
+                        OrbitNotificationListener.dismissNotification(card.key)
+                    }
                 }
-                dismissChip.visibility = VISIBLE
-                dismissChip.setOnClickListener {
+                dismissChipWrap.visibility = VISIBLE
+                dismissChipWrap.contentDescription = "Clear notifications from ${card.appLabel}"
+                dismissChipWrap.setOnClickListener {
                     if (!pillContainer.wasRecentHorizontalMotion()) {
                         dismissAction()
                     }
                 }
+
                 pillContainer.setOnClickListener {
-                    val launched = PendingIntentHelper.sendOrLaunchPackage(context, card.contentIntent, card.packageName)
-                    if (launched) {
-                        if (card.packageName.isNotBlank()) {
-                            OrbitNotificationListener.dismissPackageNotifications(
-                                packageName = card.packageName,
-                                fallbackKey = card.key.takeIf { card.autoCancel && it.isNotBlank() }
-                            )
-                        } else if (card.autoCancel && card.key.isNotBlank()) {
+                    if (canExpand) {
+                        expandAction()
+                    } else {
+                        val launched = PendingIntentHelper.sendOrLaunchPackage(context, card.contentIntent, card.packageName)
+                        if (launched && card.autoCancel && card.key.isNotBlank()) {
                             OrbitNotificationListener.dismissNotification(card.key)
                         }
                     }

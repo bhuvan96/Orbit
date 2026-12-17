@@ -639,14 +639,37 @@ class CommandPaletteEngineTest {
             )
         )
         assertEquals(
-            NotificationPriority.SUGGESTED,
+            NotificationPriority.NEWS,
             OrbitNotificationListener.classifyPriority(
                 category = "",
                 channelId = "android.app.news",
+                groupKey = "0|com.google.android.googlequicksearchbox|g:Aggregate_NewsSection",
+                overrideGroupKey = "",
+                importance = NotificationManager.IMPORTANCE_LOW,
+                isMessagingStyle = false
+            )
+        )
+        assertEquals(
+            NotificationPriority.SUGGESTED,
+            OrbitNotificationListener.classifyPriority(
+                category = "",
+                channelId = "android.app.recs",
                 groupKey = "0|com.google.android.googlequicksearchbox|g:Aggregate_RecsSection",
                 overrideGroupKey = "",
                 importance = NotificationManager.IMPORTANCE_LOW,
                 isMessagingStyle = false
+            )
+        )
+        assertEquals(
+            NotificationPriority.COMMUNICATION,
+            OrbitNotificationListener.classifyPriority(
+                category = "",
+                channelId = "webex_general",
+                groupKey = "10|com.cisco.wx2|g:Aggregate_AlertingSection",
+                overrideGroupKey = "",
+                importance = NotificationManager.IMPORTANCE_DEFAULT,
+                isMessagingStyle = false,
+                packageName = "com.cisco.wx2.android"
             )
         )
         assertEquals(

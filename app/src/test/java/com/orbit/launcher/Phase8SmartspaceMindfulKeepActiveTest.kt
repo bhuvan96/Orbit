@@ -13,11 +13,13 @@ import com.orbit.launcher.smartspace.BatteryStatusInfo
 import com.orbit.launcher.smartspace.CalendarEventItem
 import com.orbit.launcher.smartspace.LocalSystemSignalsSource
 import com.orbit.launcher.smartspace.NextAlarmInfo
+import com.orbit.launcher.smartspace.NotificationCurationSection
 import com.orbit.launcher.smartspace.NotificationPriority
 import com.orbit.launcher.smartspace.NotificationSnapshot
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceBoundaryScheduler
 import com.orbit.launcher.smartspace.SmartspaceCard
+import com.orbit.launcher.smartspace.SmartspaceNotificationCurator
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,60 +29,71 @@ import org.junit.Test
 class Phase8SmartspaceMindfulKeepActiveTest {
 
     @Test
-    fun smartspaceNotificationStrategyShowsSingleNewestAndDismissWatermarkPreventsWhackAMole() {
+    fun smartspaceNotificationStrategySurfacesUpToThreeAppsRankedByPriorityAndCuratesExpansion() {
         val now = 1_700_000_000_000L
         val prefs = OrbitPrefs()
 
-        // 3 Snapchat messages + 1 older Slack message -> Smartspace shows ONLY the single newest (Snapchat) with extraCount=2
+        // 3 Snapchat messages + 1 Webex message + 1 News + 1 Promo -> top 3 apps surface in strict priority order
         val snap3 = ActiveNotificationItem("s3", "com.snapchat.android", "Snapchat", "Maya", "New Snap", now - 1_000L, null, priority = NotificationPriority.COMMUNICATION)
         val snap2 = ActiveNotificationItem("s2", "com.snapchat.android", "Snapchat", "Alex", "New Snap", now - 5_000L, null, priority = NotificationPriority.COMMUNICATION)
         val snap1 = ActiveNotificationItem("s1", "com.snapchat.android", "Snapchat", "Sam", "Typing…", now - 9_000L, null, priority = NotificationPriority.COMMUNICATION)
-        val slack = ActiveNotificationItem("k1", "com.slack", "Slack", "Dev", "Build green", now - 15_000L, null, priority = NotificationPriority.COMMUNICATION)
+        val webex = ActiveNotificationItem("w1", "com.cisco.wx2.android", "Webex", "Erin", "Deploy approval needed", now - 15_000L, null, priority = NotificationPriority.COMMUNICATION)
+        val news = ActiveNotificationItem("n1", "com.google.android.googlequicksearchbox", "Google", "Top headline", "Breaking news", now, null, priority = NotificationPriority.NEWS)
+        val promo = ActiveNotificationItem("p1", "com.costco.app", "Costco", "Weekend deals", "Save $20", now + 1_000L, null, priority = NotificationPriority.PROMO)
 
         val initialCards = SmartspacePrioritizer.buildCards(
             nowMs = now,
             prefs = prefs,
-            notifSnapshot = NotificationSnapshot(notifications = listOf(snap3, snap2, snap1, slack)),
+            notifSnapshot = NotificationSnapshot(notifications = listOf(promo, news, snap3, snap2, snap1, webex)),
             calendarEvents = emptyList(),
             media = null,
             btDevices = emptyList()
         )
         val notifCards = initialCards.filterIsInstance<SmartspaceCard.LiveNotificationCard>()
-        assertEquals(1, notifCards.size)
-        assertEquals("s3", notifCards.single().key)
-        assertEquals(2, notifCards.single().extraCount)
+        assertEquals(3, notifCards.size)
+        assertEquals("com.snapchat.android", notifCards[0].packageName)
+        assertEquals("s3", notifCards[0].key)
+        assertEquals(2, notifCards[0].extraCount)
+        assertEquals("com.cisco.wx2.android", notifCards[1].packageName)
+        assertEquals("w1", notifCards[1].key)
+        assertEquals(0, notifCards[1].extraCount)
+        assertEquals("com.google.android.googlequicksearchbox", notifCards[2].packageName)
 
-        // User clicks X -> watermark advances to newest postTime -> ALL older Snapchat & backlog messages stay cleared!
-        val afterDismissCards = SmartspacePrioritizer.buildCards(
-            nowMs = now,
-            prefs = prefs,
-            notifSnapshot = NotificationSnapshot(
-                notifications = listOf(snap3, snap2, snap1, slack),
-                smartspaceDismissedWatermarkMs = snap3.postTimeMs
-            ),
-            calendarEvents = emptyList(),
-            media = null,
-            btDevices = emptyList()
+        // Curated expansion orders Important -> News -> Suggested -> Promotions -> Other
+        val mixedGmail = listOf(
+            ActiveNotificationItem("g_promo", "com.google.android.gm", "Gmail", "Flash sale", "50% off", now, null, priority = NotificationPriority.PROMO),
+            ActiveNotificationItem("g_sugg", "com.google.android.gm", "Gmail", "For you", "Weekly picks", now - 1_000L, null, priority = NotificationPriority.SUGGESTED),
+            ActiveNotificationItem("g_news", "com.google.android.gm", "Gmail", "Morning Brew", "Market open", now - 2_000L, null, priority = NotificationPriority.NEWS),
+            ActiveNotificationItem("g_imp_old", "com.google.android.gm", "Gmail", "Manager", "Q4 review", now - 8_000L, null, priority = NotificationPriority.COMMUNICATION),
+            ActiveNotificationItem("g_imp_new", "com.google.android.gm", "Gmail", "HR", "Offer signed", now - 3_000L, null, priority = NotificationPriority.COMMUNICATION)
         )
-        assertTrue(afterDismissCards.filterIsInstance<SmartspaceCard.LiveNotificationCard>().isEmpty())
+        val curatedMixed = SmartspaceNotificationCurator.curateForPackage(mixedGmail, "com.google.android.gm")!!
+        assertEquals(5, curatedMixed.totalCount)
+        assertTrue(curatedMixed.showSectionHeaders)
+        assertEquals(
+            listOf(
+                NotificationCurationSection.IMPORTANT,
+                NotificationCurationSection.NEWS,
+                NotificationCurationSection.SUGGESTED,
+                NotificationCurationSection.PROMOTIONS
+            ),
+            curatedMixed.groups.map { it.section }
+        )
+        assertEquals(listOf("g_imp_new", "g_imp_old"), curatedMixed.groups[0].items.map { it.key })
 
-        // A genuinely brand-new notification arrives after the watermark -> surfaces immediately!
-        val brandNew = ActiveNotificationItem("w1", "com.whatsapp", "WhatsApp", "Mom", "Dinner?", now + 5_000L, null, priority = NotificationPriority.COMMUNICATION)
-        val afterNewArrival = SmartspacePrioritizer.buildCards(
-            nowMs = now + 5_000L,
-            prefs = prefs,
-            notifSnapshot = NotificationSnapshot(
-                notifications = listOf(brandNew, snap3, snap2, snap1, slack),
-                smartspaceDismissedWatermarkMs = snap3.postTimeMs
-            ),
-            calendarEvents = emptyList(),
-            media = null,
-            btDevices = emptyList()
+        // Single-category Important app omits redundant section headers for clean scannability
+        val curatedSnap = SmartspaceNotificationCurator.curateForPackage(listOf(snap1, snap3, snap2), "com.snapchat.android")!!
+        assertFalse(curatedSnap.showSectionHeaders)
+        assertEquals(listOf("s3", "s2", "s1"), curatedSnap.groups.single().items.map { it.key })
+
+        // Clearing a single item removes ONLY that item while keeping siblings intact
+        val snapOnly = NotificationSnapshot(
+            badgeCounts = mapOf("com.snapchat.android" to 3),
+            notifications = listOf(snap3, snap2, snap1)
         )
-        val freshNotifs = afterNewArrival.filterIsInstance<SmartspaceCard.LiveNotificationCard>()
-        assertEquals(1, freshNotifs.size)
-        assertEquals("w1", freshNotifs.single().key)
-        assertEquals(0, freshNotifs.single().extraCount)
+        val afterSingleClear = OrbitNotificationListener.removeFromSnapshot(snapOnly, "s2")
+        assertEquals(listOf("s3", "s1"), afterSingleClear.notifications.map { it.key })
+        assertEquals(2, afterSingleClear.badgeCounts["com.snapchat.android"])
     }
 
     @Test
@@ -153,11 +166,13 @@ class Phase8SmartspaceMindfulKeepActiveTest {
         val meeting = cards.filterIsInstance<SmartspaceCard.MeetingNowCard>().single()
         assertEquals("Starts in 6m", meeting.relativeLabel)
 
-        // Single most recent priority notification across all apps (with extra unread count for same package)
+        // Up to 3 distinct apps surface as swipeable notification cards (Slack first with +1, then WhatsApp)
         val notifCards = cards.filterIsInstance<SmartspaceCard.LiveNotificationCard>()
-        assertEquals(1, notifCards.size)
-        assertEquals("com.slack", notifCards.single().packageName)
-        assertEquals(1, notifCards.single().extraCount)
+        assertEquals(2, notifCards.size)
+        assertEquals("com.slack", notifCards[0].packageName)
+        assertEquals(1, notifCards[0].extraCount)
+        assertEquals("com.whatsapp", notifCards[1].packageName)
+        assertEquals(0, notifCards[1].extraCount)
 
         assertEquals(1, cards.filterIsInstance<SmartspaceCard.NextAlarmCard>().size)
         assertEquals(1, cards.filterIsInstance<SmartspaceCard.BatteryStatusCard>().size)

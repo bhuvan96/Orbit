@@ -58,6 +58,7 @@ import com.orbit.launcher.search.GoogleSearchHelper
 import com.orbit.launcher.search.SystemCommands
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceCard
+import com.orbit.launcher.smartspace.SmartspaceNotificationExpansionOverlay
 import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
 import com.orbit.launcher.widgets.LauncherWidgetCoordinator
 import com.orbit.launcher.widgets.PopupWidgetOverlay
@@ -105,6 +106,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var popupWidgetOverlay: PopupWidgetOverlay
     private lateinit var mindfulPauseOverlay: MindfulPauseOverlay
     private lateinit var anchoredQuickPopup: AnchoredQuickPopup
+    private lateinit var smartspaceNotifOverlay: SmartspaceNotificationExpansionOverlay
     private lateinit var tapToMoveOverlay: TapToMoveOverlay
     private lateinit var pageManagerOverlay: PageManagerOverlay
     private lateinit var widgetPickerOverlay: WidgetPickerOverlay
@@ -279,6 +281,9 @@ class LauncherActivity : AppCompatActivity() {
         popupWidgetOverlay = PopupWidgetOverlay(this)
         mindfulPauseOverlay = MindfulPauseOverlay(this)
         anchoredQuickPopup = AnchoredQuickPopup(this)
+        smartspaceNotifOverlay = SmartspaceNotificationExpansionOverlay(this).apply {
+            onDismissed = { updateHomeGestureExclusion() }
+        }
         tapToMoveOverlay = TapToMoveOverlay(this)
         pageManagerOverlay = PageManagerOverlay(this)
         widgetPickerOverlay = WidgetPickerOverlay(this)
@@ -297,6 +302,7 @@ class LauncherActivity : AppCompatActivity() {
         rootFrame.addView(pageManagerOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
         rootFrame.addView(widgetPickerOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
         rootFrame.addView(anchoredQuickPopup, FrameLayout.LayoutParams(MATCH, MATCH))
+        rootFrame.addView(smartspaceNotifOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(rootFrame)
 
         widgetCoordinator = LauncherWidgetCoordinator(
@@ -917,6 +923,7 @@ class LauncherActivity : AppCompatActivity() {
     override fun onStop() {
         if (::dragController.isInitialized) dragController.cancelDrag()
         if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.dismissImmediate()
+        if (::smartspaceNotifOverlay.isInitialized) smartspaceNotifOverlay.dismissImmediate()
         if (::widgetPickerOverlay.isInitialized) widgetPickerOverlay.dismissImmediate()
         if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {
             tapToMoveOverlay.dismiss()
@@ -1509,6 +1516,9 @@ class LauncherActivity : AppCompatActivity() {
         view.smartspaceView.onStopKeepActive = { KeepActiveService.stop(this) }
         view.smartspaceView.onResumeKeepActive = { KeepActiveService.resumeApp(this) }
         view.smartspaceView.onExtendKeepActive = { KeepActiveService.extend10m(this) }
+        view.smartspaceView.onExpandAppNotifications = { pkg, anchorRectInWindow ->
+            openSmartspaceNotificationExpansion(pkg, anchorRectInWindow)
+        }
         val currentPrefs = graph.store.prefs.value
         view.setSmartspacePosition(currentPrefs.smartspacePosition)
         if (isPrimary) {
@@ -1956,6 +1966,14 @@ class LauncherActivity : AppCompatActivity() {
                 }
 
                 launch {
+                    OrbitNotificationListener.snapshot.collect { snap ->
+                        if (::smartspaceNotifOverlay.isInitialized && smartspaceNotifOverlay.isOpen) {
+                            smartspaceNotifOverlay.updateSnapshot(snap)
+                        }
+                    }
+                }
+
+                launch {
                     combine(
                         graph.store.prefs.map { it.smartspacePosition }.distinctUntilChanged(),
                         graph.smartspace.dateTick
@@ -2046,6 +2064,7 @@ class LauncherActivity : AppCompatActivity() {
         popupWidgetOverlay.applyPalette(palette)
         mindfulPauseOverlay.applyPalette(palette)
         if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.applyPalette(palette)
+        if (::smartspaceNotifOverlay.isInitialized) smartspaceNotifOverlay.applyPalette(palette)
         if (::tapToMoveOverlay.isInitialized) tapToMoveOverlay.applyPalette(palette)
         if (::pageManagerOverlay.isInitialized) pageManagerOverlay.applyPalette(palette)
         if (::widgetPickerOverlay.isInitialized) widgetPickerOverlay.applyPalette(palette)
@@ -2138,6 +2157,7 @@ class LauncherActivity : AppCompatActivity() {
     ): Boolean =
         (!excludeDrawer && drawerSheet.isOpen) || paletteOverlay.isOpen || folderOverlay.isOpen ||
             (!excludePopupWidget && popupWidgetOverlay.isOpen) || mindfulPauseOverlay.isOpen ||
+            (::smartspaceNotifOverlay.isInitialized && smartspaceNotifOverlay.isOpen) ||
             (::pageManagerOverlay.isInitialized && pageManagerOverlay.isOpen) ||
             (::widgetPickerOverlay.isInitialized && widgetPickerOverlay.isOpen) ||
             (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive)
@@ -2784,10 +2804,35 @@ class LauncherActivity : AppCompatActivity() {
         updateHomeGestureExclusion()
     }
 
+    private fun openSmartspaceNotificationExpansion(packageName: String, anchorRectInWindow: Rect) {
+        if (!::smartspaceNotifOverlay.isInitialized || packageName.isBlank()) return
+        if (::anchoredQuickPopup.isInitialized && anchoredQuickPopup.isOpen) {
+            anchoredQuickPopup.dismissImmediate()
+        }
+        val rootLoc = IntArray(2)
+        rootFrame.getLocationInWindow(rootLoc)
+        val localRect = Rect(anchorRectInWindow).apply {
+            offset(-rootLoc[0], -rootLoc[1])
+        }
+        val entry = graph.catalog.snapshot.value.apps.firstOrNull { it.key.packageName == packageName }
+        val iconBmp = entry?.let { graph.iconPipeline.loadSyncForDrawable(it, dp(32)) }
+        smartspaceNotifOverlay.show(
+            packageName = packageName,
+            anchorRect = localRect,
+            snapshot = OrbitNotificationListener.snapshot.value,
+            appIconBitmap = iconBmp
+        )
+        updateHomeGestureExclusion()
+    }
+
     private fun closeOverlaysAboveDrawer(): Boolean {
         var closed = false
         if (::anchoredQuickPopup.isInitialized && anchoredQuickPopup.isOpen) {
             anchoredQuickPopup.dismissImmediate()
+            closed = true
+        }
+        if (::smartspaceNotifOverlay.isInitialized && smartspaceNotifOverlay.isOpen) {
+            smartspaceNotifOverlay.dismiss()
             closed = true
         }
         if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {

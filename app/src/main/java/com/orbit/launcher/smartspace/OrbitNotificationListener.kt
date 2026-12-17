@@ -3,11 +3,13 @@ package com.orbit.launcher.smartspace
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Person
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.os.UserHandle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
@@ -32,17 +34,32 @@ import java.util.concurrent.ConcurrentHashMap
 enum class NotificationPriority {
     COMMUNICATION,
     NORMAL,
-    PROMO,
+    NEWS,
     SUGGESTED,
+    PROMO,
     LOW;
 
     val isLowPriority: Boolean
-        get() = this == PROMO || this == SUGGESTED || this == LOW
+        get() = this == NEWS || this == SUGGESTED || this == PROMO || this == LOW
+
+    /**
+     * Strict curation order: Important (COMMUNICATION, NORMAL) -> News -> Suggested -> Promotions -> Other (LOW).
+     */
+    val curationRank: Int
+        get() = when (this) {
+            COMMUNICATION -> 0
+            NORMAL -> 1
+            NEWS -> 2
+            SUGGESTED -> 3
+            PROMO -> 4
+            LOW -> 5
+        }
 
     val badgeLabel: String?
         get() = when (this) {
-            PROMO -> "Promo"
+            NEWS -> "News"
             SUGGESTED -> "Suggested"
+            PROMO -> "Promo"
             else -> null
         }
 }
@@ -218,6 +235,20 @@ class OrbitNotificationListener : NotificationListenerService() {
             now - dismissedAt > RECENT_DISMISS_TTL_MS
         }
 
+        // Pre-scan which (user, package, groupKey) groups have non-summary child notifications.
+        // If an app posts ONLY a standalone FLAG_GROUP_SUMMARY (no child items), we keep it
+        // instead of silently dropping the user's message.
+        val groupsWithChildren = HashSet<String>(active.size)
+        for (sbn in active) {
+            if (sbn.packageName == packageName) continue
+            if (recentlyDismissedKeys.containsKey(sbn.key)) continue
+            if (sbn.isOngoing) continue
+            val n = sbn.notification
+            if ((n.flags and Notification.FLAG_GROUP_SUMMARY) == 0) {
+                groupsWithChildren += groupBucketId(sbn)
+            }
+        }
+
         for (sbn in active) {
             if (sbn.packageName == packageName) continue
             if (recentlyDismissedKeys.containsKey(sbn.key)) continue
@@ -228,18 +259,18 @@ class OrbitNotificationListener : NotificationListenerService() {
             } else {
                 null
             }
-            if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
+            val isGroupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+            if (isGroupSummary) {
                 if (!osSummary.isNullOrBlank()) {
                     pkgSummaries.putIfAbsent(sbn.packageName, osSummary)
                 }
-                continue
+                if (groupBucketId(sbn) in groupsWithChildren) {
+                    continue
+                }
             }
 
             val extras = n.extras
-            val title = extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-                ?: extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-            val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-                ?: extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+            val (title, text) = extractTitleAndText(extras)
             val channelId = (if (hasRanking) reusableRanking.channel?.id else null) ?: n.channelId.orEmpty()
             val template = extras?.getString(Notification.EXTRA_TEMPLATE).orEmpty()
             val shortCritical = extractShortCriticalText(n)
@@ -282,14 +313,16 @@ class OrbitNotificationListener : NotificationListenerService() {
             if (title.isEmpty() && text.isEmpty() && osSummary.isNullOrEmpty()) continue
 
             val importance = if (hasRanking) reusableRanking.importance else NotificationManager.IMPORTANCE_DEFAULT
-            val isMessagingStyle = template.contains("MessagingStyle", ignoreCase = true)
+            val isMessagingStyle = template.contains("MessagingStyle", ignoreCase = true) ||
+                extras?.containsKey(Notification.EXTRA_MESSAGES) == true
             val priority = classifyPriority(
                 category = n.category.orEmpty(),
                 channelId = channelId,
                 groupKey = sbn.groupKey.orEmpty(),
                 overrideGroupKey = sbn.overrideGroupKey.orEmpty(),
                 importance = importance,
-                isMessagingStyle = isMessagingStyle
+                isMessagingStyle = isMessagingStyle,
+                packageName = sbn.packageName
             )
 
             items += ActiveNotificationItem(
@@ -351,7 +384,7 @@ class OrbitNotificationListener : NotificationListenerService() {
 
     companion object {
         const val OTP_TTL_MS = 3 * 60 * 1000L
-        private const val RECENT_DISMISS_TTL_MS = 1500L
+        private const val RECENT_DISMISS_TTL_MS = 2500L
         private const val PIXEL_ASI_PACKAGE = "com.google.android.as"
 
         private val dismissScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
@@ -455,8 +488,28 @@ class OrbitNotificationListener : NotificationListenerService() {
 
         fun dismissPackageNotifications(packageName: String, fallbackKey: String? = null) {
             val keys = collectDismissKeysForPackage(_snapshot.value, packageName, fallbackKey)
+            val now = System.currentTimeMillis()
+            for (k in keys) {
+                recentlyDismissedKeys[k] = now
+            }
             if (keys.isNotEmpty()) {
-                dismissNotifications(keys)
+                _snapshot.value = removeAllFromSnapshot(_snapshot.value, keys)
+            }
+            dismissScope.launch {
+                val listener = activeListener?.get() ?: return@launch
+                val allDrawerKeys = LinkedHashSet<String>(keys)
+                if (packageName.isNotBlank()) {
+                    runCatching { listener.activeNotifications }.getOrNull()
+                        ?.forEach { sbn ->
+                            if (sbn.packageName == packageName && sbn.isClearable && !sbn.isOngoing) {
+                                allDrawerKeys += sbn.key
+                                recentlyDismissedKeys[sbn.key] = now
+                            }
+                        }
+                }
+                if (allDrawerKeys.isNotEmpty()) {
+                    runCatching { listener.cancelNotifications(allDrawerKeys.toTypedArray()) }
+                }
             }
         }
 
@@ -469,7 +522,12 @@ class OrbitNotificationListener : NotificationListenerService() {
             }
             _snapshot.value = removeAllFromSnapshot(_snapshot.value, keySet)
             dismissScope.launch {
-                runCatching { activeListener?.get()?.cancelNotifications(keySet.toTypedArray()) }
+                val listener = activeListener?.get() ?: return@launch
+                if (keySet.size == 1) {
+                    runCatching { listener.cancelNotification(keySet.first()) }
+                } else {
+                    runCatching { listener.cancelNotifications(keySet.toTypedArray()) }
+                }
             }
         }
 
@@ -633,13 +691,121 @@ class OrbitNotificationListener : NotificationListenerService() {
             }.getOrNull()
         }
 
+        private fun groupBucketId(sbn: StatusBarNotification): String {
+            val g = sbn.groupKey.orEmpty()
+            return "${sbn.user.hashCode()}|${sbn.packageName}|$g"
+        }
+
+        @Suppress("DEPRECATION")
+        internal fun extractTitleAndText(extras: Bundle?): Pair<String, String> {
+            if (extras == null) return "" to ""
+            val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
+            val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+            val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+            val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+
+            var messagingSender = ""
+            var messagingText = ""
+            if (rawText.isEmpty() && bigText.isEmpty()) {
+                val rawMessages = runCatching {
+                    extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+                }.getOrNull()
+                if (!rawMessages.isNullOrEmpty()) {
+                    for (i in rawMessages.lastIndex downTo 0) {
+                        val msgBundle = rawMessages[i] as? Bundle ?: continue
+                        val body = msgBundle.getCharSequence("text")?.toString()?.trim().orEmpty()
+                        if (body.isNotEmpty()) {
+                            messagingText = body
+                            val personName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                runCatching {
+                                    (msgBundle.getParcelable("sender_person") as? Person)?.name?.toString()?.trim()
+                                }.getOrNull().orEmpty()
+                            } else {
+                                ""
+                            }
+                            messagingSender = personName.ifEmpty {
+                                msgBundle.getCharSequence("sender")?.toString()?.trim().orEmpty()
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+
+            var inboxLine = ""
+            if (rawText.isEmpty() && bigText.isEmpty() && messagingText.isEmpty()) {
+                val lines = runCatching {
+                    extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                }.getOrNull()
+                if (!lines.isNullOrEmpty()) {
+                    for (i in lines.lastIndex downTo 0) {
+                        val line = lines[i]?.toString()?.trim().orEmpty()
+                        if (line.isNotEmpty()) {
+                            inboxLine = line
+                            break
+                        }
+                    }
+                }
+            }
+
+            val title = convTitle.ifEmpty {
+                rawTitle.ifEmpty {
+                    messagingSender.ifEmpty { subText }
+                }
+            }
+
+            val formattedMessaging = when {
+                messagingText.isEmpty() -> ""
+                messagingSender.isNotEmpty() && !messagingSender.equals(title, ignoreCase = true) ->
+                    "$messagingSender: $messagingText"
+                else -> messagingText
+            }
+
+            val text = rawText.ifEmpty {
+                bigText.ifEmpty {
+                    formattedMessaging.ifEmpty {
+                        inboxLine.ifEmpty {
+                            if (subText.isNotEmpty() && subText != title) subText else ""
+                        }
+                    }
+                }
+            }
+
+            return title to text
+        }
+
+        private val communicationPackagePrefixes = listOf(
+            "com.cisco.wx2",
+            "com.microsoft.teams",
+            "com.slack",
+            "com.whatsapp",
+            "org.telegram",
+            "org.thoughtcrime.securesms",
+            "com.discord",
+            "com.google.android.apps.messaging",
+            "com.google.android.apps.dynamite",
+            "com.google.android.gm",
+            "com.microsoft.office.outlook",
+            "us.zoom.videomeetings",
+            "com.snapchat.android",
+            "com.facebook.orca"
+        )
+
+        private fun isKnownCommunicationPackage(pkg: String): Boolean {
+            if (pkg.isBlank()) return false
+            val lower = pkg.lowercase()
+            return communicationPackagePrefixes.any { lower == it || lower.startsWith("$it.") }
+        }
+
         internal fun classifyPriority(
             category: String,
             channelId: String,
             groupKey: String,
             overrideGroupKey: String,
             importance: Int,
-            isMessagingStyle: Boolean
+            isMessagingStyle: Boolean,
+            packageName: String = ""
         ): NotificationPriority {
             val cat = category.lowercase()
             val chan = channelId.lowercase()
@@ -651,10 +817,17 @@ class OrbitNotificationListener : NotificationListenerService() {
             ) {
                 return NotificationPriority.PROMO
             }
-            if (chan == "android.app.recs" ||
-                chan == "android.app.news" ||
-                combinedGroup.contains("recssection") ||
+            if (chan == "android.app.news" ||
                 combinedGroup.contains("newssection") ||
+                chan == "news" ||
+                chan.startsWith("news_") ||
+                chan.endsWith("_news") ||
+                chan.contains("breaking_news")
+            ) {
+                return NotificationPriority.NEWS
+            }
+            if (chan == "android.app.recs" ||
+                combinedGroup.contains("recssection") ||
                 cat == Notification.CATEGORY_RECOMMENDATION
             ) {
                 return NotificationPriority.SUGGESTED
@@ -665,7 +838,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                 cat == Notification.CATEGORY_EVENT ||
                 cat == Notification.CATEGORY_REMINDER ||
                 cat == Notification.CATEGORY_ALARM ||
-                (cat == Notification.CATEGORY_MESSAGE && importance >= NotificationManager.IMPORTANCE_DEFAULT)
+                (cat == Notification.CATEGORY_MESSAGE && importance >= NotificationManager.IMPORTANCE_DEFAULT) ||
+                (isKnownCommunicationPackage(packageName) && importance >= NotificationManager.IMPORTANCE_DEFAULT)
             ) {
                 return NotificationPriority.COMMUNICATION
             }

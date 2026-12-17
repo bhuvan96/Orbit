@@ -83,10 +83,11 @@ sealed interface SmartspaceCard {
         val autoCancel: Boolean = true,
         val isClearable: Boolean = true,
         val postTimeMs: Long = 0L,
-        val extraCount: Int = 0
+        val extraCount: Int = 0,
+        val priority: NotificationPriority = NotificationPriority.NORMAL
     ) : SmartspaceCard {
         override val priorityRank: Int = 3
-        override val id: String = "notif_$key"
+        override val id: String = if (packageName.isNotBlank()) "notif_pkg_$packageName" else "notif_$key"
     }
 
     data class UpcomingEventCard(
@@ -173,12 +174,85 @@ object SmartspaceSwipeMath {
     }
 }
 
+enum class NotificationCurationSection(val title: String) {
+    IMPORTANT("Important"),
+    NEWS("News"),
+    SUGGESTED("Suggested"),
+    PROMOTIONS("Promotions"),
+    OTHER("Other");
+
+    companion object {
+        fun fromPriority(priority: NotificationPriority): NotificationCurationSection = when (priority) {
+            NotificationPriority.COMMUNICATION, NotificationPriority.NORMAL -> IMPORTANT
+            NotificationPriority.NEWS -> NEWS
+            NotificationPriority.SUGGESTED -> SUGGESTED
+            NotificationPriority.PROMO -> PROMOTIONS
+            NotificationPriority.LOW -> OTHER
+        }
+    }
+}
+
+data class CuratedNotificationGroup(
+    val section: NotificationCurationSection,
+    val items: List<ActiveNotificationItem>
+)
+
+data class CuratedAppNotifications(
+    val packageName: String,
+    val appLabel: String,
+    val totalCount: Int,
+    val groups: List<CuratedNotificationGroup>,
+    val showSectionHeaders: Boolean
+)
+
+object SmartspaceNotificationCurator {
+
+    private val itemComparator = compareBy<ActiveNotificationItem> { it.priority.curationRank }
+        .thenByDescending { it.postTimeMs }
+
+    fun sortItems(items: List<ActiveNotificationItem>): List<ActiveNotificationItem> =
+        items.sortedWith(itemComparator)
+
+    fun curateForPackage(
+        notifications: List<ActiveNotificationItem>,
+        packageName: String
+    ): CuratedAppNotifications? {
+        val matching = if (packageName.isNotBlank()) {
+            notifications.filter { it.packageName == packageName }
+        } else {
+            notifications
+        }
+        if (matching.isEmpty()) return null
+        val sorted = sortItems(matching)
+        val bySection = LinkedHashMap<NotificationCurationSection, MutableList<ActiveNotificationItem>>()
+        for (item in sorted) {
+            val sec = NotificationCurationSection.fromPriority(item.priority)
+            bySection.getOrPut(sec) { ArrayList() }.add(item)
+        }
+        val orderedGroups = NotificationCurationSection.entries.mapNotNull { sec ->
+            val list = bySection[sec]
+            if (list.isNullOrEmpty()) null else CuratedNotificationGroup(sec, list)
+        }
+        val showHeaders = orderedGroups.size > 1 ||
+            (orderedGroups.size == 1 && orderedGroups.first().section != NotificationCurationSection.IMPORTANT)
+        val label = sorted.first().appLabel.ifBlank { packageName }
+        return CuratedAppNotifications(
+            packageName = packageName,
+            appLabel = label,
+            totalCount = sorted.size,
+            groups = orderedGroups,
+            showSectionHeaders = showHeaders
+        )
+    }
+}
+
 object SmartspacePrioritizer {
 
     const val MEETING_NOW_LEAD_MS = 15 * 60 * 1000L
     const val AMBIENT_SONG_TTL_MS = 10 * 60 * 1000L
     const val NEXT_ALARM_WINDOW_MS = 12L * 60L * 60L * 1000L
     const val LOW_BATTERY_THRESHOLD = 15
+    const val MAX_NOTIFICATION_APP_CARDS = 3
 
     fun formatMeetingRelative(nowMs: Long, startMs: Long, endMs: Long): String {
         return when {
@@ -299,30 +373,47 @@ object SmartspacePrioritizer {
             )
         }
 
-        // 3. Single most recent priority notification across all apps (after Smartspace dismiss watermark)
+        // 3. Up to 3 distinct apps as swipeable notification cards, curated strictly by
+        //    Important (Communication -> Normal) -> News -> Suggested -> Promotions -> Other,
+        //    then most recent timestamp.
         if (prefs.smartspaceShowNotifications && notifSnapshot.notifications.isNotEmpty()) {
             val watermark = notifSnapshot.smartspaceDismissedWatermarkMs
             val fresh = notifSnapshot.notifications.filter { it.postTimeMs > watermark }
-            val prioritized = fresh.filter { !it.priority.isLowPriority }.ifEmpty { fresh }
-            val latest = prioritized.firstOrNull()
-            if (latest != null) {
-                val samePkgCount = if (latest.packageName.isNotBlank()) {
-                    fresh.count { it.packageName == latest.packageName }
-                } else {
-                    1
+            if (fresh.isNotEmpty()) {
+                val groupedByApp = LinkedHashMap<String, MutableList<ActiveNotificationItem>>()
+                for (item in fresh) {
+                    val bucket = item.packageName.ifBlank { item.key }
+                    groupedByApp.getOrPut(bucket) { ArrayList() }.add(item)
                 }
-                cards += SmartspaceCard.LiveNotificationCard(
-                    key = latest.key,
-                    packageName = latest.packageName,
-                    appLabel = latest.appLabel,
-                    title = latest.title.ifBlank { latest.appLabel },
-                    text = latest.text,
-                    contentIntent = latest.contentIntent,
-                    autoCancel = latest.autoCancel,
-                    isClearable = latest.isClearable,
-                    postTimeMs = latest.postTimeMs,
-                    extraCount = (samePkgCount - 1).coerceAtLeast(0)
-                )
+                val rankedApps = groupedByApp.values
+                    .map { appItems ->
+                        val sorted = SmartspaceNotificationCurator.sortItems(appItems)
+                        val lead = sorted.first()
+                        val newestMs = sorted.maxOf { it.postTimeMs }
+                        Triple(lead, sorted.size, newestMs)
+                    }
+                    .sortedWith(
+                        compareBy<Triple<ActiveNotificationItem, Int, Long>> { it.first.priority.curationRank }
+                            .thenByDescending { it.first.postTimeMs }
+                            .thenByDescending { it.third }
+                    )
+                    .take(MAX_NOTIFICATION_APP_CARDS)
+
+                for ((lead, count, _) in rankedApps) {
+                    cards += SmartspaceCard.LiveNotificationCard(
+                        key = lead.key,
+                        packageName = lead.packageName,
+                        appLabel = lead.appLabel,
+                        title = lead.title.ifBlank { lead.appLabel },
+                        text = lead.text,
+                        contentIntent = lead.contentIntent,
+                        autoCancel = lead.autoCancel,
+                        isClearable = lead.isClearable,
+                        postTimeMs = lead.postTimeMs,
+                        extraCount = (count - 1).coerceAtLeast(0),
+                        priority = lead.priority
+                    )
+                }
             }
         }
 

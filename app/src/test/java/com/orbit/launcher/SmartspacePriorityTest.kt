@@ -139,7 +139,7 @@ class SmartspacePriorityTest {
             )
         )
 
-        // SmartspacePrioritizer prefers COMMUNICATION over newer PROMO notifications
+        // SmartspacePrioritizer ranks COMMUNICATION ahead of newer PROMO across up to 3 app cards
         val now = 1_700_000_000_000L
         val notifs = NotificationSnapshot(
             notifications = listOf(
@@ -148,8 +148,10 @@ class SmartspacePriorityTest {
             )
         )
         val cards = SmartspacePrioritizer.buildCards(now, OrbitPrefs(), notifs, emptyList(), null, emptyList())
-        val picked = cards.filterIsInstance<SmartspaceCard.LiveNotificationCard>().single()
-        assertEquals("c1", picked.key)
+        val notifCards = cards.filterIsInstance<SmartspaceCard.LiveNotificationCard>()
+        assertEquals(2, notifCards.size)
+        assertEquals("c1", notifCards[0].key)
+        assertEquals("p1", notifCards[1].key)
     }
 
     @Test
