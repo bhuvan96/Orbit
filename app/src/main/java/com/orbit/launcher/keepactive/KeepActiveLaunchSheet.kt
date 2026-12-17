@@ -281,7 +281,7 @@ object KeepActiveLaunchSheet {
                         )
                     }
                     sheet.dismiss()
-                    KeepActiveService.start(
+                    val started = KeepActiveService.start(
                         context = context,
                         packageName = entry.key.packageName,
                         appLabel = entry.label,
@@ -292,6 +292,14 @@ object KeepActiveLaunchSheet {
                         microScroll = effectivePulse,
                         lockOnFinish = lockOnFinish
                     )
+                    if (!started) {
+                        Toast.makeText(
+                            context,
+                            "Couldn't start Keep-Active right now — try again from Home",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return@setOnClickListener
+                    }
                     val modeMsg = when {
                         effectiveShield && effectivePulse -> "Pocket Shield & pulse active"
                         effectiveShield -> "Pocket Shield active"

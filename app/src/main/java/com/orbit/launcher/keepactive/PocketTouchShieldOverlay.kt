@@ -9,6 +9,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -109,7 +110,9 @@ class PocketTouchShieldOverlay(
             keepScreenOn = true
             setOnClickListener {
                 // Single tap does NOT unlock — protects against pocket fabric taps!
-                if (!isCoveredInPocket) {
+                if (isCoveredInPocket) {
+                    showTempHint("Top sensor covered — uncover to unlock")
+                } else {
                     showTempHint("Hold 1.5s below to unlock")
                 }
             }
@@ -192,6 +195,9 @@ class PocketTouchShieldOverlay(
         pill.setOnTouchListener { _, event ->
             if (isCoveredInPocket) {
                 cancelHoldUnlock()
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    showTempHint("Top sensor covered — uncover to unlock")
+                }
                 return@setOnTouchListener true
             }
             when (event.actionMasked) {
@@ -216,7 +222,10 @@ class PocketTouchShieldOverlay(
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(14), dp(16), dp(10))
             setOnLongClickListener {
-                if (isCoveredInPocket) return@setOnLongClickListener true
+                if (isCoveredInPocket) {
+                    showTempHint("Top sensor covered — uncover to stop")
+                    return@setOnLongClickListener true
+                }
                 OrbitUi.haptic(this, HapticPreset.CONFIRM)
                 onStopRequested()
                 true
@@ -249,6 +258,10 @@ class PocketTouchShieldOverlay(
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             screenBrightness = 0.01f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
 
         val added = runCatching {

@@ -201,6 +201,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         open15mBtn.text = "Open 15m"
         openOnceBtn.visibility = VISIBLE
         breathTrack.visibility = VISIBLE
+        iconView.visibility = VISIBLE
         iconPipeline.bind(iconView, entry, dp(58))
 
         visibility = VISIBLE

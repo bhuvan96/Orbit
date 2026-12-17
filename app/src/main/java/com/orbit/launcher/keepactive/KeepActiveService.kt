@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.BatteryManager
@@ -18,6 +19,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
+import android.os.UserManager
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.LauncherActivity
@@ -27,10 +31,12 @@ import com.orbit.launcher.smartspace.OrbitNotificationListener
 
 /**
  * Short-lived Foreground Service powering Orbit's Pocket-Safe Keep-Active sessions:
- * - Bounded SCREEN_DIM_WAKE_LOCK with hard timeout cap (durationMs + 5s)
+ * - Bounded SCREEN_DIM_WAKE_LOCK with hard timeout cap (durationMs + 5s), released while paused
  * - Optional OLED pure-black Pocket Touch-Shield overlay
- * - Safe center micro-scroll engagement pulse every N minutes (with ~900ms invisible touch-passthrough)
- * - Real-world guards: instant drop on incoming phone calls, auto-pause on app switch,
+ * - Safe center micro-scroll engagement pulse every N minutes (with ~900ms invisible touch-passthrough
+ *   guarded by a 1.5s watchdog timeout so touch blocking is always restored)
+ * - Work Profile / Private Space aware app launching via LauncherApps + UserManager
+ * - Real-world guards: instant drop on incoming phone calls or app switch,
  *   low-battery auto-stop (<=15% unplugged), physical power-off safe teardown,
  *   and Auto-Return Home + optional Auto-Lock Screen on finish.
  */
@@ -41,8 +47,17 @@ class KeepActiveService : Service() {
     private var shieldOverlay: PocketTouchShieldOverlay? = null
     private var currentSession: KeepActiveSession? = null
     private var receiversRegistered = false
+    private var isInForeground = false
     private var pulseInFlight = false
     private var launchGraceUntilMs = 0L
+    private var sessionGeneration = 0L
+    private var lastNotifUpdateMs = 0L
+    private var lastNotifRemainingMin = -1L
+
+    private var showShieldRunnable: Runnable? = null
+    private var pulseDispatchRunnable: Runnable? = null
+    private var pulseWatchdogRunnable: Runnable? = null
+    private var lockOnFinishRunnable: Runnable? = null
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -53,20 +68,21 @@ class KeepActiveService : Service() {
                 return
             }
 
-            // Update overlay clock every second if visible, notification every ~15s
+            // Update overlay clock every second if visible; update notification on minute rollover or >=15s elapsed
             shieldOverlay?.updateStatus(s, now)
-            if ((s.remainingMs(now) / 1000L) % 15L == 0L) {
+            val remMin = ((s.remainingMs(now) + 59_999L) / 60_000L).coerceAtLeast(1L)
+            if (remMin != lastNotifRemainingMin || (now - lastNotifUpdateMs) >= 15_000L) {
                 updateForegroundNotification(s, now)
             }
 
-            // Dispatch gentle micro-scroll engagement pulse when due
+            // Dispatch gentle micro-scroll engagement pulse when due (zero-IPC in-process service check)
             if (!pulseInFlight &&
                 now >= launchGraceUntilMs &&
                 KeepActivePolicy.shouldDispatchPulse(
                     session = s,
                     nowMs = now,
                     foregroundPackage = OrbitAccessibilityService.currentForegroundPackage(),
-                    accessibilityEnabled = OrbitAccessibilityService.isEnabled(this@KeepActiveService)
+                    accessibilityEnabled = OrbitAccessibilityService.isRunning()
                 )
             ) {
                 triggerMicroScrollPulse()
@@ -79,7 +95,7 @@ class KeepActiveService : Service() {
 
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
-            val s = currentSession ?: return
+            if (currentSession == null) return
             when (intent?.action) {
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -112,7 +128,8 @@ class KeepActiveService : Service() {
             ACTION_START -> {
                 val pkg = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
                 if (pkg.isBlank()) {
-                    stopSelf()
+                    // Satisfy startForegroundService() contract on Android 12+ before stopping
+                    satisfyForegroundAndStop()
                     return START_NOT_STICKY
                 }
                 val label = intent.getStringExtra(EXTRA_LABEL).orEmpty().ifBlank { pkg }
@@ -134,15 +151,46 @@ class KeepActiveService : Service() {
                 )
             }
 
-            ACTION_EXTEND_10M -> extendSession(10)
-            ACTION_TOGGLE_SHIELD -> toggleShield()
-            ACTION_RESUME_APP -> resumeTargetApp()
-            ACTION_STOP -> finishSession(reason = FinishReason.USER_STOPPED)
+            ACTION_EXTEND_10M -> {
+                if (currentSession == null) stopSelf() else extendSession(10)
+            }
+
+            ACTION_TOGGLE_SHIELD -> {
+                if (currentSession == null) stopSelf() else toggleShield()
+            }
+
+            ACTION_RESUME_APP -> {
+                if (currentSession == null) stopSelf() else resumeTargetApp()
+            }
+
+            ACTION_STOP -> {
+                if (currentSession == null) stopSelf() else finishSession(reason = FinishReason.USER_STOPPED)
+            }
+
             else -> {
-                if (currentSession == null) stopSelf()
+                if (currentSession == null) {
+                    satisfyForegroundAndStop()
+                }
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun satisfyForegroundAndStop() {
+        if (!isInForeground) {
+            ensureChannels()
+            val placeholder = NotificationCompat.Builder(this, CHANNEL_ONGOING)
+                .setSmallIcon(R.drawable.ic_timer)
+                .setContentTitle("Keep-Active")
+                .setContentText("Stopping session…")
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+            if (startForegroundCompat(placeholder)) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                isInForeground = false
+            }
+        }
+        stopSelf()
     }
 
     private fun startSession(
@@ -155,6 +203,12 @@ class KeepActiveService : Service() {
         microScrollEnabled: Boolean,
         lockOnFinish: Boolean
     ) {
+        // Cancel any pending callbacks (including any previous session's 450ms lockScreen runnable!)
+        sessionGeneration += 1L
+        val gen = sessionGeneration
+        cancelAllPendingCallbacks(includeLockOnFinish = true)
+        pulseInFlight = false
+
         val now = System.currentTimeMillis()
         val durationMs = durationMinutes * 60_000L
         launchGraceUntilMs = now + 5_000L
@@ -175,36 +229,60 @@ class KeepActiveService : Service() {
             status = KeepActiveStatus.RUNNING,
             shieldActive = false
         )
+
+        if (!startForegroundCompat(buildOngoingNotification(session, now))) {
+            Toast.makeText(this, "Couldn't start Keep-Active foreground session", Toast.LENGTH_SHORT).show()
+            stopSelf()
+            return
+        }
+
+        val launched = launchTargetPackage(packageName, userSerial)
+        if (!launched) {
+            Toast.makeText(this, "Couldn't open $appLabel for Keep-Active", Toast.LENGTH_SHORT).show()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isInForeground = false
+            stopSelf()
+            return
+        }
+
         currentSession = session
         KeepActiveRegistry.update(session)
+        lastNotifUpdateMs = now
+        lastNotifRemainingMin = ((session.remainingMs(now) + 59_999L) / 60_000L).coerceAtLeast(1L)
 
-        startForegroundCompat(buildOngoingNotification(session, now))
         acquireBoundedWakeLock(durationMs)
         registerSafetyObservers()
 
-        // Launch the target app first, then apply Pocket Touch-Shield after a brief beat so the app is in foreground
-        launchTargetPackage(packageName)
-
         if (pocketShieldEnabled) {
-            mainHandler.postDelayed({
-                val active = currentSession ?: return@postDelayed
-                if (active.status == KeepActiveStatus.RUNNING && active.pocketShieldEnabled) {
-                    val overlay = ensureShieldOverlay()
-                    val shown = overlay.show(active, System.currentTimeMillis())
-                    if (shown) {
-                        val updated = active.copy(shieldActive = true)
-                        currentSession = updated
-                        KeepActiveRegistry.update(updated)
-                        updateForegroundNotification(updated, System.currentTimeMillis())
-                    }
-                }
-            }, 900L)
+            scheduleShowShield(gen, delayMs = 900L)
         } else {
             dismissShieldOnly()
         }
 
         mainHandler.removeCallbacks(tickRunnable)
         mainHandler.postDelayed(tickRunnable, 1_000L)
+    }
+
+    private fun scheduleShowShield(expectedGen: Long, delayMs: Long) {
+        showShieldRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            showShieldRunnable = null
+            if (sessionGeneration != expectedGen) return@Runnable
+            val active = currentSession ?: return@Runnable
+            if (active.status == KeepActiveStatus.RUNNING && active.pocketShieldEnabled) {
+                val overlay = ensureShieldOverlay()
+                val now = System.currentTimeMillis()
+                val shown = overlay.show(active, now)
+                if (shown) {
+                    val updated = active.copy(shieldActive = true)
+                    currentSession = updated
+                    KeepActiveRegistry.update(updated)
+                    updateForegroundNotification(updated, now)
+                }
+            }
+        }
+        showShieldRunnable = r
+        mainHandler.postDelayed(r, delayMs)
     }
 
     private fun extendSession(extraMinutes: Int) {
@@ -217,7 +295,9 @@ class KeepActiveService : Service() {
         )
         currentSession = updated
         KeepActiveRegistry.update(updated)
-        acquireBoundedWakeLock((newExpires - now).coerceAtLeast(60_000L))
+        if (updated.status == KeepActiveStatus.RUNNING) {
+            acquireBoundedWakeLock((newExpires - now).coerceAtLeast(60_000L))
+        }
         shieldOverlay?.updateStatus(updated, now)
         updateForegroundNotification(updated, now)
     }
@@ -228,6 +308,7 @@ class KeepActiveService : Service() {
         if (shieldOverlay?.isShowing == true) {
             dismissShieldOnly()
         } else {
+            if (s.status != KeepActiveStatus.RUNNING) return
             val overlay = ensureShieldOverlay()
             val shown = overlay.show(s, now)
             if (shown) {
@@ -241,30 +322,26 @@ class KeepActiveService : Service() {
 
     private fun resumeTargetApp() {
         val s = currentSession ?: return
+        val gen = sessionGeneration
         val now = System.currentTimeMillis()
+        if (!launchTargetPackage(s.packageName, s.userSerial)) {
+            Toast.makeText(this, "Couldn't reopen ${s.appLabel}", Toast.LENGTH_SHORT).show()
+            return
+        }
         launchGraceUntilMs = now + 4_000L
         val updated = s.copy(status = KeepActiveStatus.RUNNING)
         currentSession = updated
         KeepActiveRegistry.update(updated)
+        acquireBoundedWakeLock(updated.remainingMs(now).coerceAtLeast(60_000L))
         updateForegroundNotification(updated, now)
-        launchTargetPackage(s.packageName)
         if (s.pocketShieldEnabled) {
-            mainHandler.postDelayed({
-                val active = currentSession ?: return@postDelayed
-                if (active.status == KeepActiveStatus.RUNNING) {
-                    val shown = ensureShieldOverlay().show(active, System.currentTimeMillis())
-                    if (shown) {
-                        val withShield = active.copy(shieldActive = true)
-                        currentSession = withShield
-                        KeepActiveRegistry.update(withShield)
-                        updateForegroundNotification(withShield, System.currentTimeMillis())
-                    }
-                }
-            }, 800L)
+            scheduleShowShield(gen, delayMs = 800L)
         }
     }
 
     private fun dismissShieldOnly() {
+        showShieldRunnable?.let { mainHandler.removeCallbacks(it) }
+        showShieldRunnable = null
         shieldOverlay?.dismiss()
         val s = currentSession ?: return
         if (s.shieldActive) {
@@ -277,14 +354,30 @@ class KeepActiveService : Service() {
 
     private fun triggerMicroScrollPulse() {
         val s = currentSession ?: return
+        val gen = sessionGeneration
         pulseInFlight = true
         val overlayWasShowing = shieldOverlay?.isShowing == true
         if (overlayWasShowing) {
-            // Keep screen visually pure black while allowing gesture to reach Webex underneath
+            // Keep screen visually pure black while allowing gesture to reach target app underneath
             shieldOverlay?.setTouchPassthrough(true)
         }
 
-        mainHandler.postDelayed({
+        // Watchdog guarantees FLAG_NOT_TOUCHABLE & pulseInFlight can NEVER stay stuck even if Accessibility dies mid-pulse
+        cancelPulseRunnables()
+        val watchdog = Runnable {
+            pulseWatchdogRunnable = null
+            if (sessionGeneration != gen) return@Runnable
+            if (pulseInFlight) {
+                shieldOverlay?.setTouchPassthrough(false)
+                pulseInFlight = false
+            }
+        }
+        pulseWatchdogRunnable = watchdog
+        mainHandler.postDelayed(watchdog, PULSE_WATCHDOG_MS)
+
+        val dispatch = Runnable {
+            pulseDispatchRunnable = null
+            if (sessionGeneration != gen) return@Runnable
             val active = currentSession
             val fgPkg = OrbitAccessibilityService.currentForegroundPackage()
             val stillValid = active != null &&
@@ -292,31 +385,40 @@ class KeepActiveService : Service() {
                 (fgPkg.isNullOrBlank() || fgPkg == active.packageName)
 
             if (!stillValid) {
-                if (overlayWasShowing) shieldOverlay?.setTouchPassthrough(false)
-                pulseInFlight = false
-                return@postDelayed
+                restoreAfterPulse(gen, recordPulse = false)
+                return@Runnable
             }
 
-            val dispatched = OrbitAccessibilityService.dispatchSafeMicroScroll { _ ->
+            val dispatched = OrbitAccessibilityService.dispatchSafeMicroScroll { success ->
                 mainHandler.post {
-                    if (overlayWasShowing) shieldOverlay?.setTouchPassthrough(false)
-                    pulseInFlight = false
-                    val cur = currentSession ?: return@post
-                    val now = System.currentTimeMillis()
-                    val updated = cur.copy(lastPulseAtMs = now, pulseCount = cur.pulseCount + 1)
-                    currentSession = updated
-                    KeepActiveRegistry.update(updated)
-                    shieldOverlay?.updateStatus(updated, now)
+                    restoreAfterPulse(gen, recordPulse = success)
                 }
             }
             if (!dispatched) {
-                if (overlayWasShowing) shieldOverlay?.setTouchPassthrough(false)
-                pulseInFlight = false
+                restoreAfterPulse(gen, recordPulse = false)
             }
-        }, 80L)
+        }
+        pulseDispatchRunnable = dispatch
+        mainHandler.postDelayed(dispatch, 80L)
+    }
+
+    private fun restoreAfterPulse(expectedGen: Long, recordPulse: Boolean) {
+        if (sessionGeneration != expectedGen) return
+        pulseWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        pulseWatchdogRunnable = null
+        shieldOverlay?.setTouchPassthrough(false)
+        pulseInFlight = false
+        if (!recordPulse) return
+        val cur = currentSession ?: return
+        val now = System.currentTimeMillis()
+        val updated = cur.copy(lastPulseAtMs = now, pulseCount = cur.pulseCount + 1)
+        currentSession = updated
+        KeepActiveRegistry.update(updated)
+        shieldOverlay?.updateStatus(updated, now)
     }
 
     private fun handleForegroundPackageChanged(newPkg: String) {
+        val gen = sessionGeneration
         val s = currentSession ?: return
         val now = System.currentTimeMillis()
         if (now < launchGraceUntilMs && newPkg == packageName) return
@@ -326,12 +428,17 @@ class KeepActiveService : Service() {
             newForegroundPackage = newPkg,
             orbitPackage = packageName
         )
-        if (nextStatus == KeepActiveStatus.PAUSED_CALL) {
-            // Incoming phone call -> immediately drop curtain so user can answer!
+        if (nextStatus == KeepActiveStatus.PAUSED_CALL || nextStatus == KeepActiveStatus.PAUSED_SWITCHED_APP) {
+            // Immediately drop curtain & release wake lock so user is never trapped under a black overlay or wasting battery
             mainHandler.post {
+                if (sessionGeneration != gen) return@post
+                showShieldRunnable?.let { mainHandler.removeCallbacks(it) }
+                showShieldRunnable = null
                 shieldOverlay?.dismiss()
+                releaseWakeLock()
                 val cur = currentSession ?: return@post
-                val updated = cur.copy(status = KeepActiveStatus.PAUSED_CALL, shieldActive = false)
+                if (cur.status == nextStatus && !cur.shieldActive) return@post
+                val updated = cur.copy(status = nextStatus, shieldActive = false)
                 currentSession = updated
                 KeepActiveRegistry.update(updated)
                 updateForegroundNotification(updated, System.currentTimeMillis())
@@ -340,21 +447,32 @@ class KeepActiveService : Service() {
         }
         if (nextStatus != s.status) {
             mainHandler.post {
+                if (sessionGeneration != gen) return@post
                 val cur = currentSession ?: return@post
+                val t = System.currentTimeMillis()
                 val updated = cur.copy(status = nextStatus)
                 currentSession = updated
                 KeepActiveRegistry.update(updated)
-                shieldOverlay?.updateStatus(updated, System.currentTimeMillis())
-                updateForegroundNotification(updated, System.currentTimeMillis())
+                if (nextStatus == KeepActiveStatus.RUNNING) {
+                    acquireBoundedWakeLock(updated.remainingMs(t).coerceAtLeast(60_000L))
+                }
+                shieldOverlay?.updateStatus(updated, t)
+                updateForegroundNotification(updated, t)
             }
         }
     }
 
     private fun handleIncomingCallNotification() {
-        val s = currentSession ?: return
+        val gen = sessionGeneration
+        if (currentSession == null) return
         mainHandler.post {
+            if (sessionGeneration != gen) return@post
+            showShieldRunnable?.let { mainHandler.removeCallbacks(it) }
+            showShieldRunnable = null
             shieldOverlay?.dismiss()
+            releaseWakeLock()
             val cur = currentSession ?: return@post
+            if (cur.status == KeepActiveStatus.PAUSED_CALL && !cur.shieldActive) return@post
             val updated = cur.copy(status = KeepActiveStatus.PAUSED_CALL, shieldActive = false)
             currentSession = updated
             KeepActiveRegistry.update(updated)
@@ -366,9 +484,10 @@ class KeepActiveService : Service() {
 
     private fun finishSession(reason: FinishReason, batteryPercent: Int = 0) {
         val finished = currentSession
+        val finishGen = ++sessionGeneration
         currentSession = null
         pulseInFlight = false
-        mainHandler.removeCallbacks(tickRunnable)
+        cancelAllPendingCallbacks(includeLockOnFinish = true)
         KeepActiveRegistry.update(null)
 
         shieldOverlay?.dismiss()
@@ -390,15 +509,45 @@ class KeepActiveService : Service() {
             }
             postCompletionNotification(finished, reason, batteryPercent)
 
-            if (finished.lockOnFinish && OrbitAccessibilityService.isEnabled(this)) {
-                mainHandler.postDelayed({
-                    OrbitAccessibilityService.lockScreen()
-                }, 450L)
+            if (finished.lockOnFinish && OrbitAccessibilityService.isRunning()) {
+                val lockR = Runnable {
+                    lockOnFinishRunnable = null
+                    // Guard against locking a brand-new session started right after finishing!
+                    if (sessionGeneration == finishGen &&
+                        currentSession == null &&
+                        KeepActiveRegistry.session.value == null
+                    ) {
+                        OrbitAccessibilityService.lockScreen()
+                    }
+                }
+                lockOnFinishRunnable = lockR
+                mainHandler.postDelayed(lockR, 450L)
             }
         }
 
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (isInForeground) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isInForeground = false
+        }
         stopSelf()
+    }
+
+    private fun cancelPulseRunnables() {
+        pulseDispatchRunnable?.let { mainHandler.removeCallbacks(it) }
+        pulseDispatchRunnable = null
+        pulseWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        pulseWatchdogRunnable = null
+    }
+
+    private fun cancelAllPendingCallbacks(includeLockOnFinish: Boolean) {
+        mainHandler.removeCallbacks(tickRunnable)
+        showShieldRunnable?.let { mainHandler.removeCallbacks(it) }
+        showShieldRunnable = null
+        cancelPulseRunnables()
+        if (includeLockOnFinish) {
+            lockOnFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+            lockOnFinishRunnable = null
+        }
     }
 
     private fun ensureShieldOverlay(): PocketTouchShieldOverlay {
@@ -409,11 +558,33 @@ class KeepActiveService : Service() {
         ).also { shieldOverlay = it }
     }
 
-    private fun launchTargetPackage(pkg: String) {
+    private fun launchTargetPackage(pkg: String, userSerial: Long): Boolean {
+        val launcherApps = getSystemService(LauncherApps::class.java)
+        val userManager = getSystemService(UserManager::class.java)
+        val userHandle = if (userSerial != 0L && userManager != null) {
+            userManager.getUserForSerialNumber(userSerial) ?: Process.myUserHandle()
+        } else {
+            Process.myUserHandle()
+        }
+        if (launcherApps != null) {
+            val activity = runCatching {
+                launcherApps.getActivityList(pkg, userHandle).firstOrNull()
+            }.getOrNull()
+            if (activity != null) {
+                val started = runCatching {
+                    launcherApps.startMainActivity(activity.componentName, userHandle, null, null)
+                    true
+                }.getOrDefault(false)
+                if (started) return true
+            }
+        }
         val intent = packageManager.getLaunchIntentForPackage(pkg)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        } ?: return
-        runCatching { startActivity(intent) }
+        } ?: return false
+        return runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     @Suppress("DEPRECATION")
@@ -421,7 +592,7 @@ class KeepActiveService : Service() {
         releaseWakeLock()
         val pm = getSystemService(PowerManager::class.java) ?: return
         val wl = pm.newWakeLock(
-            PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE,
+            PowerManager.SCREEN_DIM_WAKE_LOCK,
             "orbit:keep_active"
         ).apply {
             setReferenceCounted(false)
@@ -453,7 +624,7 @@ class KeepActiveService : Service() {
             addAction(Intent.ACTION_SCREEN_OFF)
         }
         runCatching {
-            ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             receiversRegistered = true
         }
     }
@@ -466,20 +637,26 @@ class KeepActiveService : Service() {
         runCatching { unregisterReceiver(systemReceiver) }
     }
 
-    private fun startForegroundCompat(notification: Notification) {
+    private fun startForegroundCompat(notification: Notification): Boolean {
         ensureChannels()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                ONGOING_NOTIF_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(ONGOING_NOTIF_ID, notification)
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    ONGOING_NOTIF_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(ONGOING_NOTIF_ID, notification)
+            }
+            isInForeground = true
+            true
+        }.getOrDefault(false)
     }
 
     private fun updateForegroundNotification(session: KeepActiveSession, nowMs: Long) {
+        lastNotifUpdateMs = nowMs
+        lastNotifRemainingMin = ((session.remainingMs(nowMs) + 59_999L) / 60_000L).coerceAtLeast(1L)
         val nm = getSystemService(NotificationManager::class.java) ?: return
         runCatching { nm.notify(ONGOING_NOTIF_ID, buildOngoingNotification(session, nowMs)) }
     }
@@ -589,12 +766,21 @@ class KeepActiveService : Service() {
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(tickRunnable)
+        val hadActiveSession = currentSession != null
+        currentSession = null
+        pulseInFlight = false
+        if (hadActiveSession) {
+            sessionGeneration += 1L
+            cancelAllPendingCallbacks(includeLockOnFinish = true)
+        } else {
+            cancelAllPendingCallbacks(includeLockOnFinish = false)
+        }
         shieldOverlay?.dismiss()
         shieldOverlay = null
         releaseWakeLock()
         unregisterSafetyObservers()
         KeepActiveRegistry.update(null)
+        isInForeground = false
         super.onDestroy()
     }
 
@@ -614,6 +800,7 @@ class KeepActiveService : Service() {
         const val EXTRA_MICRO_SCROLL = "micro_scroll"
         const val EXTRA_LOCK_ON_FINISH = "lock_on_finish"
 
+        private const val PULSE_WATCHDOG_MS = 1_500L
         private const val CHANNEL_ONGOING = "orbit_keep_active_ongoing"
         private const val CHANNEL_DONE = "orbit_keep_active_done"
         private const val ONGOING_NOTIF_ID = 5910
@@ -629,7 +816,7 @@ class KeepActiveService : Service() {
             pocketShield: Boolean,
             microScroll: Boolean,
             lockOnFinish: Boolean
-        ) {
+        ): Boolean {
             val intent = Intent(context, KeepActiveService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_PACKAGE, packageName)
@@ -641,7 +828,10 @@ class KeepActiveService : Service() {
                 putExtra(EXTRA_MICRO_SCROLL, microScroll)
                 putExtra(EXTRA_LOCK_ON_FINISH, lockOnFinish)
             }
-            ContextCompat.startForegroundService(context, intent)
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrDefault(false)
         }
 
         fun stop(context: Context) {

@@ -53,6 +53,13 @@ object WeatherNotificationParser {
         "sunny", "clear", "fair",
         "fog", "mist", "haze", "smoke", "windy", "breezy", "humid"
     )
+    private val conditionMatchers: List<Pair<String, Regex>> = conditionKeywords.map { kw ->
+        kw to Regex("""\b${Regex.escape(kw)}\b""", RegexOption.IGNORE_CASE)
+    }
+    private val feelsLikeOrForecastRegex = Regex(
+        """\b(feels\s+like|humidity|uv\s+index|air\s+quality)\b|(\bhigh\b.*\blow\b)""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun isWeatherNotification(
         packageName: String,
@@ -62,26 +69,29 @@ object WeatherNotificationParser {
     ): Boolean {
         val pkgLower = packageName.lowercase()
         val chanLower = channelId.lowercase()
-        val combined = "$title $text".lowercase()
+        val combined = "$title $text"
 
         if (packageName in dedicatedWeatherPackages) {
-            return tempRegex.containsMatchIn("$title $text")
+            return tempRegex.containsMatchIn(combined)
         }
         if (packageName == googleAppPackage) {
             val isWeatherChannel = chanLower.contains("weather") ||
                 chanLower.contains("forecast") ||
                 chanLower.contains("temperature") ||
                 chanLower.contains("ambient_weather")
-            val hasWeatherWord = conditionKeywords.any { combined.contains(it) } ||
-                combined.contains("feels like") ||
-                combined.contains("high ") ||
-                combined.contains("humidity") ||
-                combined.contains("°f") ||
-                combined.contains("°c")
-            return (isWeatherChannel || hasWeatherWord) && tempRegex.containsMatchIn("$title $text")
+            val isExcludedChannel = chanLower.contains("news") ||
+                chanLower.contains("discover") ||
+                chanLower.contains("breaking") ||
+                chanLower.contains("sports") ||
+                chanLower.contains("finance")
+            if (isExcludedChannel && !isWeatherChannel) return false
+
+            val hasWeatherWord = conditionMatchers.any { (_, regex) -> regex.containsMatchIn(combined) } ||
+                feelsLikeOrForecastRegex.containsMatchIn(combined)
+            return (isWeatherChannel || hasWeatherWord) && tempRegex.containsMatchIn(combined)
         }
         if (pkgLower.contains("weather") || chanLower.contains("weather") || chanLower.contains("forecast")) {
-            return tempRegex.containsMatchIn("$title $text")
+            return tempRegex.containsMatchIn(combined)
         }
         return false
     }
@@ -112,9 +122,8 @@ object WeatherNotificationParser {
 
     private fun extractCondition(title: String, text: String): String {
         val combined = "$title • $text"
-        val lower = combined.lowercase()
-        for (kw in conditionKeywords) {
-            if (lower.contains(kw)) {
+        for ((kw, regex) in conditionMatchers) {
+            if (regex.containsMatchIn(combined)) {
                 return kw.split(' ', '-')
                     .filter { it.isNotBlank() }
                     .joinToString(" ") { part ->

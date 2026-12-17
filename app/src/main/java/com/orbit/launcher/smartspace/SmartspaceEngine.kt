@@ -46,25 +46,34 @@ object SmartspaceBoundaryScheduler {
     ): Long {
         var earliest = nextMidnightMs(nowMs, timeZone)
 
-        // Minute ticks while live countdown cards are displayed on Home
-        val hasMinuteCountdown = (mindfulSession != null && mindfulSession.expiresAtMs > nowMs) ||
-            (keepActiveSession != null && keepActiveSession.expiresAtMs > nowMs) ||
-            (prefs.smartspaceShowCalendar && calendarEvents.any {
-                nowMs in (it.startMs - SmartspacePrioritizer.MEETING_NOW_LEAD_MS)..it.endMs ||
-                    (it.startMs - nowMs) in 1L..(60L * 60L * 1000L)
-            })
-        if (hasMinuteCountdown) {
-            val nextMin = nowMs + 60_000L
-            if (nextMin < earliest) earliest = nextMin
+        // Align minute countdown wakeups to exact minute-flip boundaries (zero drift)
+        fun considerCountdown(targetMs: Long) {
+            if (targetMs <= nowMs) return
+            val remMs = targetMs - nowMs
+            val nextFlip = nowMs + ((remMs - 1L) % 60_000L) + 1L
+            if (nextFlip > nowMs && nextFlip < earliest) earliest = nextFlip
         }
 
         if (mindfulSession != null && mindfulSession.expiresAtMs > nowMs) {
+            considerCountdown(mindfulSession.expiresAtMs)
             val exp = mindfulSession.expiresAtMs + 1L
             if (exp < earliest) earliest = exp
         }
         if (keepActiveSession != null && keepActiveSession.expiresAtMs > nowMs) {
+            considerCountdown(keepActiveSession.expiresAtMs)
             val exp = keepActiveSession.expiresAtMs + 1L
             if (exp < earliest) earliest = exp
+        }
+        if (prefs.smartspaceShowCalendar) {
+            for (ev in calendarEvents) {
+                if (nowMs in (ev.startMs - SmartspacePrioritizer.MEETING_NOW_LEAD_MS) until ev.startMs) {
+                    considerCountdown(ev.startMs)
+                } else if (nowMs in ev.startMs until ev.endMs) {
+                    considerCountdown(ev.endMs)
+                } else if ((ev.startMs - nowMs) in 1L..(60L * 60L * 1000L)) {
+                    considerCountdown(ev.startMs)
+                }
+            }
         }
 
         val song = notifSnapshot.nowPlaying
@@ -122,6 +131,7 @@ class SmartspaceEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val clockTick = MutableStateFlow(System.currentTimeMillis())
+    val dateTick: StateFlow<Long> get() = clockTick
 
     @Volatile
     private var active = false

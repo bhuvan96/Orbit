@@ -11,10 +11,12 @@ import com.orbit.launcher.mindful.MindfulTimerSession
 import com.orbit.launcher.smartspace.ActiveNotificationItem
 import com.orbit.launcher.smartspace.BatteryStatusInfo
 import com.orbit.launcher.smartspace.CalendarEventItem
+import com.orbit.launcher.smartspace.LocalSystemSignalsSource
 import com.orbit.launcher.smartspace.NextAlarmInfo
 import com.orbit.launcher.smartspace.NotificationPriority
 import com.orbit.launcher.smartspace.NotificationSnapshot
 import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.smartspace.SmartspaceBoundaryScheduler
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
 import com.orbit.launcher.smartspace.WeatherNotificationParser
@@ -325,5 +327,99 @@ class Phase8SmartspaceMindfulKeepActiveTest {
                 orbitPkg
             )
         )
+    }
+
+    @Test
+    fun weatherParserRejectsGoogleNewsHeadlinesAndSubstringConditionFalsePositives() {
+        val now = 1_700_000_000_000L
+
+        // Google App breaking news headline mentioning °F must NOT overwrite local weather
+        val googleNews = WeatherNotificationParser.parse(
+            packageName = "com.google.android.googlequicksearchbox",
+            channelId = "news_breaking",
+            title = "105°F heatwave sweeps across Europe",
+            text = "Temperatures soar across southern capitals",
+            nowMs = now
+        )
+        assertNull(googleNews)
+
+        // Google App non-weather channel without weather condition word should also be rejected
+        val googleDiscover = WeatherNotificationParser.parse(
+            packageName = "com.google.android.googlequicksearchbox",
+            channelId = "discover_feed",
+            title = "How a 98°F sauna improves recovery",
+            text = "Train smarter this summer",
+            nowMs = now
+        )
+        assertNull(googleDiscover)
+
+        // Word-boundary matching: "train" must NOT match "rain", "nuclear" must NOT match "clear"
+        val wordBoundary = WeatherNotificationParser.parse(
+            packageName = "com.google.android.apps.weather",
+            channelId = "weather_ongoing",
+            title = "68°F",
+            text = "Train delays near nuclear plant",
+            nowMs = now
+        )
+        assertNotNull(wordBoundary)
+        assertEquals("68°F", wordBoundary!!.temperature)
+        assertEquals("", wordBoundary.condition)
+    }
+
+    @Test
+    fun batteryChargeEtaQuantizesToWholeMinutes() {
+        assertEquals(-1L, LocalSystemSignalsSource.quantizeChargeEtaMs(-1L))
+        assertEquals(-1L, LocalSystemSignalsSource.quantizeChargeEtaMs(45_000L))
+        assertEquals(
+            24L * 60_000L,
+            LocalSystemSignalsSource.quantizeChargeEtaMs(24L * 60_000L + 51_234L)
+        )
+        assertEquals(
+            24L * 60_000L,
+            LocalSystemSignalsSource.quantizeChargeEtaMs(24L * 60_000L + 2_000L)
+        )
+    }
+
+    @Test
+    fun smartspaceBoundarySchedulerAlignsMinuteCountdownsToExactRollover() {
+        val now = 1_700_000_000_000L
+        // 2m 5s remaining -> displays "3m left", flips to "2m left" in exactly 5s (not 60s!)
+        val mindful = MindfulTimerSession(
+            packageName = "com.instagram.android",
+            appLabel = "Instagram",
+            durationMinutes = 5,
+            startedAtMs = now - 175_000L,
+            expiresAtMs = now + 125_000L
+        )
+        val nextWake = SmartspaceBoundaryScheduler.nextWakeupMs(
+            nowMs = now,
+            prefs = OrbitPrefs(),
+            notifSnapshot = NotificationSnapshot(),
+            calendarEvents = emptyList(),
+            mindfulSession = mindful
+        )
+        assertEquals(now + 5_000L, nextWake)
+
+        // Exact 2m 0s remaining -> flips to "1m left" in 60s
+        val exactMinute = mindful.copy(expiresAtMs = now + 120_000L)
+        val nextWakeExact = SmartspaceBoundaryScheduler.nextWakeupMs(
+            nowMs = now,
+            prefs = OrbitPrefs(),
+            notifSnapshot = NotificationSnapshot(),
+            calendarEvents = emptyList(),
+            mindfulSession = exactMinute
+        )
+        assertEquals(now + 60_000L, nextWakeExact)
+    }
+
+    @Test
+    fun mindfulTimerPolicyRetainsRecentlyExpiredSessionForColdStartAlarm() {
+        val now = 1_700_000_000_000L
+        // Expired 3 seconds ago (cold-start AlarmManager waking receiver) -> MUST retain!
+        assertTrue(MindfulTimerPolicy.shouldRetainExpiredSessionForAlarm(now - 3_000L, now))
+        // Expired 10 minutes ago -> stale, safe to purge
+        assertFalse(MindfulTimerPolicy.shouldRetainExpiredSessionForAlarm(now - 10 * 60_000L, now))
+        // Still active in the future -> not in expired-retention bucket
+        assertFalse(MindfulTimerPolicy.shouldRetainExpiredSessionForAlarm(now + 60_000L, now))
     }
 }

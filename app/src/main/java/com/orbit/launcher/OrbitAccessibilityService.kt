@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 class OrbitAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingGestureComplete: ((Boolean) -> Unit)? = null
 
     override fun onServiceConnected() {
         instance = this
@@ -40,11 +41,23 @@ class OrbitAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        finishPendingGesture(false)
+        _foregroundPackage.value = null
         if (instance === this) instance = null
         super.onDestroy()
     }
 
+    private fun finishPendingGesture(success: Boolean) {
+        val cb = pendingGestureComplete ?: return
+        pendingGestureComplete = null
+        cb.invoke(success)
+    }
+
     private fun performSafeMicroScrollInternal(onComplete: ((Boolean) -> Unit)?) {
+        // Complete any previously interrupted callback cleanly before starting a new gesture
+        finishPendingGesture(false)
+        pendingGestureComplete = onComplete
+
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat().coerceAtLeast(360f)
         val h = dm.heightPixels.toFloat().coerceAtLeast(640f)
@@ -76,28 +89,28 @@ class OrbitAccessibilityService : AccessibilityService() {
                         val dispatchedSecond = runCatching {
                             dispatchGesture(secondGesture, object : GestureResultCallback() {
                                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                                    onComplete?.invoke(true)
+                                    finishPendingGesture(true)
                                 }
 
                                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                                    onComplete?.invoke(false)
+                                    finishPendingGesture(false)
                                 }
                             }, mainHandler)
                         }.getOrDefault(false)
                         if (!dispatchedSecond) {
-                            onComplete?.invoke(false)
+                            finishPendingGesture(false)
                         }
                     }, 220L)
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                    onComplete?.invoke(false)
+                    finishPendingGesture(false)
                 }
             }, mainHandler)
         }.getOrDefault(false)
 
         if (!dispatchedFirst) {
-            onComplete?.invoke(false)
+            finishPendingGesture(false)
         }
     }
 
@@ -119,6 +132,8 @@ class OrbitAccessibilityService : AccessibilityService() {
         var foregroundListener: ((String) -> Unit)? = null
 
         fun currentForegroundPackage(): String? = _foregroundPackage.value
+
+        fun isRunning(): Boolean = instance != null
 
         fun lockScreen(): Boolean {
             return instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true

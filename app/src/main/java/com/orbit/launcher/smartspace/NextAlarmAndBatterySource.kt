@@ -55,14 +55,15 @@ class LocalSystemSignalsSource(private val context: Context) {
             addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
         }
         val sticky = runCatching {
-            ContextCompat.registerReceiver(
+            val intent = ContextCompat.registerReceiver(
                 appContext,
                 receiver,
                 filter,
-                ContextCompat.RECEIVER_EXPORTED
+                ContextCompat.RECEIVER_NOT_EXPORTED
             )
+            registered = true
+            intent
         }.getOrNull()
-        registered = true
         if (sticky != null) {
             parseBatteryIntent(sticky)
         } else {
@@ -95,17 +96,32 @@ class LocalSystemSignalsSource(private val context: Context) {
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL ||
             plugged != 0
-        val etaMs = if (charging && pct < 100 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val rawEtaMs = if (charging && pct < 100 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching {
                 appContext.getSystemService(BatteryManager::class.java)?.computeChargeTimeRemaining() ?: -1L
             }.getOrDefault(-1L)
         } else {
             -1L
         }
-        _battery.value = BatteryStatusInfo(
+        val quantizedEtaMs = quantizeChargeEtaMs(rawEtaMs)
+        val next = BatteryStatusInfo(
             percent = pct,
             isCharging = charging,
-            chargeTimeRemainingMs = etaMs
+            chargeTimeRemainingMs = quantizedEtaMs
         )
+        if (_battery.value != next) {
+            _battery.value = next
+        }
+    }
+
+    companion object {
+        /**
+         * Quantizes sub-minute charge ETA readings down to whole minutes so StateFlow equality
+         * does not re-emit and rebuild Smartspace on every minor ACTION_BATTERY_CHANGED jitter.
+         */
+        fun quantizeChargeEtaMs(rawEtaMs: Long): Long {
+            if (rawEtaMs < 60_000L) return -1L
+            return (rawEtaMs / 60_000L) * 60_000L
+        }
     }
 }

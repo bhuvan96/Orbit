@@ -243,8 +243,10 @@ internal class EditModeBottomBar(
         dockView: View,
         pageIndicatorView: View,
         activeDragAllowsDock: Boolean = false,
-        tapToMoveActive: Boolean = false
+        tapToMoveActive: Boolean = false,
+        showPageIndicator: Boolean = true
     ) {
+        val indicatorVis = if (showPageIndicator) View.VISIBLE else View.GONE
         when {
             placingWidget || tapToMoveActive -> {
                 dockView.visibility = View.GONE
@@ -254,17 +256,17 @@ internal class EditModeBottomBar(
             activeDragAllowsDock -> {
                 dockView.visibility = View.VISIBLE
                 view.visibility = View.GONE
-                pageIndicatorView.visibility = View.VISIBLE
+                pageIndicatorView.visibility = indicatorVis
             }
             inEditMode -> {
                 dockView.visibility = View.GONE
                 view.visibility = View.VISIBLE
-                pageIndicatorView.visibility = View.VISIBLE
+                pageIndicatorView.visibility = indicatorVis
             }
             else -> {
                 dockView.visibility = View.VISIBLE
                 view.visibility = View.GONE
-                pageIndicatorView.visibility = View.VISIBLE
+                pageIndicatorView.visibility = indicatorVis
             }
         }
     }

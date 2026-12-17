@@ -837,6 +837,13 @@ class SettingsActivity : AppCompatActivity() {
             ) { _, picked ->
                 val pkgs = picked.mapTo(HashSet()) { it.packageName }
                 graph.store.updatePrefs { it.copy(mindfulPackages = pkgs) }
+                if (pkgs.isNotEmpty() &&
+                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                }
                 rebuildUi()
             }
         }
@@ -853,6 +860,7 @@ class SettingsActivity : AppCompatActivity() {
             pos = OrbitUi.SegmentPos.MIDDLE
         ) { on ->
             graph.store.updatePrefs { it.copy(mindfulAutoReturnHome = on) }
+            graph.mindfulTimer.syncAutoReturnHomePreference(on)
             if (on && !OrbitAccessibilityService.isEnabled(this)) {
                 Toast.makeText(this, "Enable Orbit Accessibility in Permissions for Auto-Return Home", Toast.LENGTH_LONG).show()
             }
@@ -886,7 +894,8 @@ class SettingsActivity : AppCompatActivity() {
                 iconPipeline = graph.iconPipeline,
                 showTitleInput = false,
                 preselectedKeys = emptySet(),
-                allowEmptyConfirm = false
+                allowEmptyConfirm = false,
+                singleSelect = true
             ) { _, picked ->
                 val key = picked.firstOrNull() ?: return@show
                 val entry = allApps.firstOrNull { it.key == key } ?: return@show

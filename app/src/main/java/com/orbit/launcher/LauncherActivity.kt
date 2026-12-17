@@ -48,6 +48,7 @@ import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.WallpaperDepthEngine
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.keepactive.KeepActiveService
+import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.search.ClipboardVault
 import com.orbit.launcher.search.CommandPaletteOverlay
 import com.orbit.launcher.search.GoogleSearchHelper
@@ -855,7 +856,20 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        handleMindfulNotificationIntent(intent)
+        val primaryIdx = graph.store.layout.value.primaryPageIndex()
+        val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
+            ?: homePageViews.values.firstOrNull()
+        primaryPage?.smartspaceView?.refreshDateHeader()
         updateHomeGestureExclusion()
+    }
+
+    private fun handleMindfulNotificationIntent(incoming: Intent?) {
+        if (incoming?.getBooleanExtra(MindfulTimerManager.EXTRA_CANCEL_MINDFUL_NOTIF, false) == true) {
+            incoming.removeExtra(MindfulTimerManager.EXTRA_CANCEL_MINDFUL_NOTIF)
+            val pkg = incoming.getStringExtra(MindfulTimerManager.EXTRA_PACKAGE)?.takeIf { it.isNotBlank() }
+            graph.mindfulTimer.cancelSession(pkg)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -906,6 +920,8 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        handleMindfulNotificationIntent(intent)
         if (Intent.ACTION_MAIN == intent.action) {
             exitAllEditModes()
             closeAllOverlays()
@@ -1154,16 +1170,18 @@ class LauncherActivity : AppCompatActivity() {
                 }
             }
         }
-        pageIndicatorView.onScrubEnd = { targetPage ->
+        pageIndicatorView.onScrubEnd = { targetPage, commitPage ->
             PlatformCapabilities.clearRefreshRateHint(pager)
             if (pager.isFakeDragging) {
                 pager.endFakeDrag()
             }
             indicatorScrubActive = false
-            val safeHome = targetPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
-            val targetPos = (if (feedPageEnabled) 1 else 0) + safeHome
-            pager.setCurrentItem(targetPos, true)
-            syncEditCardMetadata()
+            if (commitPage && currentHomePageCount > 1) {
+                val safeHome = targetPage.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+                val targetPos = (if (feedPageEnabled) 1 else 0) + safeHome
+                pager.setCurrentItem(targetPos, true)
+                syncEditCardMetadata()
+            }
         }
 
         val launchApp: (AppEntry, View) -> Unit = { entry, view ->
@@ -1827,6 +1845,10 @@ class LauncherActivity : AppCompatActivity() {
                             pageView.setPrimaryPage(idx == primaryIdx)
                             if (idx == primaryIdx) {
                                 pageView.submitSmartspace(latestSmartspaceCards)
+                                pageView.updateSmartspaceWeather(
+                                    payload.prefs.smartspaceTemperaturePlacement,
+                                    latestSmartspaceWeather
+                                )
                             }
                             pageView.renderPage(
                                 page = page,
@@ -1838,6 +1860,7 @@ class LauncherActivity : AppCompatActivity() {
                             )
                         }
                         pageIndicatorView.setState(pages.size, currentHomePageIndex())
+                        updateBottomChromeForEditMode()
                         if (pageManagerOverlay.isOpen) {
                             pageManagerDirty = false
                             pageManagerOverlay.refresh(payload.layout, currentHomePageIndex())
@@ -1879,8 +1902,9 @@ class LauncherActivity : AppCompatActivity() {
                 launch {
                     combine(
                         graph.store.prefs.map { it.smartspacePosition to it.smartspaceTemperaturePlacement }.distinctUntilChanged(),
-                        graph.smartspace.weather
-                    ) { (pos, tempPlacement), weather ->
+                        graph.smartspace.weather,
+                        graph.smartspace.dateTick
+                    ) { (pos, tempPlacement), weather, _ ->
                         Triple(pos, tempPlacement, weather)
                     }.collect { (pos, tempPlacement, weather) ->
                         latestSmartspaceWeather = weather
@@ -1888,6 +1912,7 @@ class LauncherActivity : AppCompatActivity() {
                         val primaryIdx = graph.store.layout.value.primaryPageIndex()
                         val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
                             ?: homePageViews.values.firstOrNull()
+                        primaryPage?.smartspaceView?.refreshDateHeader()
                         primaryPage?.updateSmartspaceWeather(tempPlacement, weather)
                     }
                 }
@@ -2047,7 +2072,8 @@ class LauncherActivity : AppCompatActivity() {
             dockView = dockView,
             pageIndicatorView = pageIndicatorView,
             activeDragAllowsDock = activeDragAllowsDock,
-            tapToMoveActive = ::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive
+            tapToMoveActive = ::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive,
+            showPageIndicator = currentHomePageCount > 1
         )
     }
 

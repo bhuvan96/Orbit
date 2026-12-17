@@ -71,7 +71,7 @@ object PageIndicatorScrubMath {
  * Compact horizontal page indicator pill shown above the persistent Dock and Edit Mode bar
  * whenever Orbit has more than one Home screen.
  * Supports iOS-style continuous touch-and-slide scrubbing across screens with haptic ticks,
- * frosted capsule expansion, and single-tap page stepping.
+ * frosted capsule expansion, active-pointer tracking, and single-tap page stepping.
  */
 class PageIndicatorView @JvmOverloads constructor(
     context: Context,
@@ -94,6 +94,7 @@ class PageIndicatorView @JvmOverloads constructor(
     private var scrubbing = false
     private var lastScrubIndex = 0
     private var pointerActive = false
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
 
     private val enterScrubRunnable = Runnable {
         if (pointerActive && !scrubbing && pageCount > 1) {
@@ -104,7 +105,12 @@ class PageIndicatorView @JvmOverloads constructor(
     var onPageSelected: ((Int) -> Unit)? = null
     var onScrubStart: (() -> Unit)? = null
     var onScrubProgress: ((pageFloat: Float, nearestPage: Int) -> Unit)? = null
-    var onScrubEnd: ((targetPage: Int) -> Unit)? = null
+    /**
+     * Called whenever a scrub finishes or aborts so the host ALWAYS ends ViewPager2 fakeDrag
+     * and clears refresh-rate hints. When [commitPage] is false (e.g., detach or page count <= 1),
+     * the host should release fakeDrag without calling pager.setCurrentItem().
+     */
+    var onScrubEnd: ((targetPage: Int, commitPage: Boolean) -> Unit)? = null
 
     init {
         clipChildren = false
@@ -113,7 +119,7 @@ class PageIndicatorView @JvmOverloads constructor(
         visibility = GONE
         isClickable = true
         isFocusable = true
-        contentDescription = "Home screen pages"
+        updateAccessibilityDescription()
 
         pillContainer.apply {
             orientation = LinearLayout.HORIZONTAL
@@ -138,14 +144,26 @@ class PageIndicatorView @JvmOverloads constructor(
         val safeCount = count.coerceAtLeast(1)
         val safeSel = selected.coerceIn(0, safeCount - 1)
         val countChanged = safeCount != pageCount
-        if (!countChanged && safeSel == selectedIndex) return
+        // Avoid fighting the user's finger with intermediate pager selection callbacks mid-scrub
+        if (scrubbing && !countChanged) return
+        if (!countChanged && safeSel == selectedIndex) {
+            if (safeCount <= 1 && visibility != GONE) {
+                visibility = GONE
+            }
+            return
+        }
         pageCount = safeCount
         selectedIndex = safeSel
+        updateAccessibilityDescription()
         if (countChanged) {
             rebuildDots()
         } else {
             updateDotVisuals()
         }
+    }
+
+    private fun updateAccessibilityDescription() {
+        contentDescription = "Home screen page ${selectedIndex + 1} of $pageCount"
     }
 
     private fun applyPillStyle(activeScrub: Boolean) {
@@ -164,7 +182,8 @@ class PageIndicatorView @JvmOverloads constructor(
 
     private fun rebuildDots() {
         if (pageCount <= 1) {
-            cancelActiveScrub(notifyEnd = false)
+            // Always notify host to end ViewPager2 fakeDrag & clear refresh rate hint if scrubbing!
+            cancelActiveScrub(commitPage = false)
             visibility = GONE
             pillContainer.removeAllViews()
             dotViews.clear()
@@ -245,12 +264,18 @@ class PageIndicatorView @JvmOverloads constructor(
             y <= height + slopY
     }
 
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (pageCount <= 1 || visibility != VISIBLE) return false
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (!isPointNearPill(event.x, event.y)) return false
+                activePointerId = event.getPointerId(0)
                 pointerActive = true
                 downX = event.x
                 downY = event.y
@@ -264,42 +289,67 @@ class PageIndicatorView @JvmOverloads constructor(
 
             MotionEvent.ACTION_MOVE -> {
                 if (!pointerActive) return false
-                val dx = event.x - downX
-                val dy = event.y - downY
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx < 0) return true
+                val curX = event.getX(idx)
+                val curY = event.getY(idx)
+                val dx = curX - downX
+                val dy = curY - downY
                 if (!scrubbing) {
                     if (abs(dy) > touchSlop * 1.4f && abs(dy) > abs(dx) * 1.4f) {
                         // User is swiping vertically (e.g. opening App Drawer) — yield cleanly
                         mainHandler.removeCallbacks(enterScrubRunnable)
                         pointerActive = false
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
                         parent?.requestDisallowInterceptTouchEvent(false)
                         return false
                     }
                     if (abs(dx) >= touchSlop * 0.35f) {
                         mainHandler.removeCallbacks(enterScrubRunnable)
-                        beginScrub(event.x)
+                        beginScrub(curX)
                     } else {
                         return true
                     }
                 }
                 if (scrubbing) {
-                    updateScrubAt(event.x)
+                    updateScrubAt(curX)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                val upIndex = event.actionIndex
+                val upId = event.getPointerId(upIndex)
+                if (upId == activePointerId) {
+                    val newIndex = if (upIndex == 0) 1 else 0
+                    if (newIndex < event.pointerCount) {
+                        activePointerId = event.getPointerId(newIndex)
+                        downX = event.getX(newIndex)
+                        downY = event.getY(newIndex)
+                    } else {
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                    }
                 }
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
                 if (!pointerActive) return false
+                val idx = event.findPointerIndex(activePointerId).takeIf { it >= 0 } ?: 0
+                val upX = event.getX(idx)
                 mainHandler.removeCallbacks(enterScrubRunnable)
                 pointerActive = false
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (scrubbing) {
                     val (startX, endX) = trackBounds()
-                    val finalIdx = PageIndicatorScrubMath.touchXToPageIndex(event.x, startX, endX, pageCount)
+                    val finalIdx = PageIndicatorScrubMath.touchXToPageIndex(upX, startX, endX, pageCount)
                     finishScrub(finalIdx)
                 } else {
+                    performClick()
                     val (startX, endX) = trackBounds()
                     val tapTarget = PageIndicatorScrubMath.resolveTapTarget(
-                        localX = event.x,
+                        localX = upX,
                         trackStartX = startX,
                         trackEndX = endX,
                         pageCount = pageCount,
@@ -308,6 +358,7 @@ class PageIndicatorView @JvmOverloads constructor(
                     if (tapTarget != selectedIndex) {
                         OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
                         selectedIndex = tapTarget
+                        updateAccessibilityDescription()
                         updateDotVisuals()
                         onPageSelected?.invoke(tapTarget)
                     }
@@ -317,7 +368,7 @@ class PageIndicatorView @JvmOverloads constructor(
 
             MotionEvent.ACTION_CANCEL -> {
                 if (!pointerActive && !scrubbing) return false
-                cancelActiveScrub(notifyEnd = true)
+                cancelActiveScrub(commitPage = true)
                 return true
             }
         }
@@ -355,6 +406,7 @@ class PageIndicatorView @JvmOverloads constructor(
         if (nearest != lastScrubIndex) {
             lastScrubIndex = nearest
             selectedIndex = nearest
+            updateAccessibilityDescription()
             updateDotVisuals()
             OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
         }
@@ -365,6 +417,7 @@ class PageIndicatorView @JvmOverloads constructor(
         val safeTarget = targetPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
         scrubbing = false
         selectedIndex = safeTarget
+        updateAccessibilityDescription()
         applyPillStyle(activeScrub = false)
         updateDotVisuals()
         SpringPhysics.animate(
@@ -381,25 +434,25 @@ class PageIndicatorView @JvmOverloads constructor(
             dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY,
             stiffness = SpringForce.STIFFNESS_MEDIUM
         )
-        onScrubEnd?.invoke(safeTarget)
+        onScrubEnd?.invoke(safeTarget, true)
     }
 
-    private fun cancelActiveScrub(notifyEnd: Boolean) {
+    private fun cancelActiveScrub(commitPage: Boolean) {
         mainHandler.removeCallbacks(enterScrubRunnable)
         pointerActive = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
         parent?.requestDisallowInterceptTouchEvent(false)
         if (!scrubbing) return
         scrubbing = false
         applyPillStyle(activeScrub = false)
         updateDotVisuals()
         SpringPhysics.resetTransforms(pillContainer)
-        if (notifyEnd) {
-            onScrubEnd?.invoke(selectedIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)))
-        }
+        onScrubEnd?.invoke(selectedIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)), commitPage)
     }
 
     override fun onDetachedFromWindow() {
-        cancelActiveScrub(notifyEnd = true)
+        // Release fake-drag & refresh-rate hint without invoking pager.setCurrentItem() during detach
+        cancelActiveScrub(commitPage = false)
         super.onDetachedFromWindow()
     }
 

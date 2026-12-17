@@ -40,6 +40,17 @@ data class MindfulExpiredAlert(
 
 object MindfulTimerPolicy {
     /**
+     * Window during which a persisted session that just expired is retained on cold-start
+     * so a waking AlarmManager BroadcastReceiver can still validate and fire the alert.
+     */
+    const val COLD_START_EXPIRY_GRACE_MS = 5 * 60_000L
+
+    fun shouldRetainExpiredSessionForAlarm(
+        expiresAtMs: Long,
+        nowMs: Long
+    ): Boolean = expiresAtMs <= nowMs && (nowMs - expiresAtMs) <= COLD_START_EXPIRY_GRACE_MS
+
+    /**
      * When Orbit Accessibility is active and knows the foreground package, only alert if the user
      * is still inside the timed app. If Accessibility is off (foreground unknown), always alert so
      * the Heads-Up Notification reliably fires.
@@ -57,6 +68,7 @@ object MindfulTimerPolicy {
 /**
  * Manages real scheduled Mindful Pause grace timers ("Open 5m" / "Open 15m"):
  * - Schedules an AlarmManager wakeup + in-process handler timer (zero extra permissions).
+ * - Persists active session + synchronous autoReturnHome snapshot so cold-start alarm wakeups work reliably.
  * - Exposes active session StateFlow for live Smartspace countdown.
  * - On expiration, posts a High-Priority Heads-Up Notification (Go Home / +5m) and optionally
  *   auto-returns Home with a Mindful "Time's Up" sheet when enabled in Settings.
@@ -69,7 +81,7 @@ class MindfulTimerManager(
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val _activeSession = MutableStateFlow<MindfulTimerSession?>(loadPersistedSession())
+    private val _activeSession = MutableStateFlow<MindfulTimerSession?>(null)
     val activeSession: StateFlow<MindfulTimerSession?> = _activeSession.asStateFlow()
 
     private val _pendingExpiredAlert = MutableStateFlow<MindfulExpiredAlert?>(null)
@@ -78,16 +90,31 @@ class MindfulTimerManager(
     private var inProcessExpiryRunnable: Runnable? = null
 
     init {
-        val existing = _activeSession.value
+        val existing = loadPersistedSession()
         val now = System.currentTimeMillis()
         if (existing != null) {
-            if (existing.expiresAtMs <= now) {
-                clearPersistedSession()
-                _activeSession.value = null
-            } else {
-                scheduleInProcessBackup(existing)
+            when {
+                existing.expiresAtMs > now -> {
+                    _activeSession.value = existing
+                    scheduleInProcessBackup(existing)
+                }
+
+                MindfulTimerPolicy.shouldRetainExpiredSessionForAlarm(existing.expiresAtMs, now) -> {
+                    // Keep persisted keys intact so a cold-start AlarmManager BroadcastReceiver
+                    // invoking onAlarmFired() right after process creation can still fire the alert.
+                    _activeSession.value = null
+                }
+
+                else -> {
+                    clearPersistedSession()
+                    _activeSession.value = null
+                }
             }
         }
+    }
+
+    fun syncAutoReturnHomePreference(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RETURN, enabled).apply()
     }
 
     fun hasActiveGraceFor(packageName: String, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -115,7 +142,7 @@ class MindfulTimerManager(
         )
         _activeSession.value = session
         _pendingExpiredAlert.value = null
-        persistSession(session)
+        persistSession(session, autoReturnHomeProvider())
         scheduleAlarm(session, durationMs)
         scheduleInProcessBackup(session)
     }
@@ -138,15 +165,23 @@ class MindfulTimerManager(
 
     fun onAlarmFired(packageName: String, appLabel: String, durationMinutes: Int) {
         cancelInProcessBackup()
+        cancelScheduledAlarm()
         val cur = _activeSession.value
-        // Ignore stale alarms if user already cancelled or extended to a later expiry
         val now = System.currentTimeMillis()
+        // Ignore stale alarms if user already cancelled or extended to a later expiry
         if (cur != null && cur.packageName == packageName && cur.expiresAtMs > now + 2_000L) {
             return
         }
         // If session was already cancelled/cleared before firing, don't fire a phantom alert
         if (cur == null && prefs.getString(KEY_PKG, null) != packageName) {
             return
+        }
+
+        // Read synchronous persisted snapshot in case DataStore hasn't hydrated yet on cold start
+        val autoReturnHome = if (prefs.contains(KEY_AUTO_RETURN)) {
+            prefs.getBoolean(KEY_AUTO_RETURN, false) || autoReturnHomeProvider()
+        } else {
+            autoReturnHomeProvider()
         }
 
         clearPersistedSession()
@@ -160,7 +195,7 @@ class MindfulTimerManager(
 
         postExpiredHeadsUpNotification(packageName, appLabel, durationMinutes)
 
-        if (autoReturnHomeProvider() && accEnabled) {
+        if (autoReturnHome && accEnabled) {
             _pendingExpiredAlert.value = MindfulExpiredAlert(
                 packageName = packageName,
                 appLabel = appLabel,
@@ -269,11 +304,16 @@ class MindfulTimerManager(
         val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
         ensureNotificationChannel(nm)
 
-        val goHomeIntent = Intent(appContext, MindfulTimerReceiver::class.java).apply {
-            action = MindfulTimerReceiver.ACTION_MINDFUL_GO_HOME
+        // Use an Activity PendingIntent so Android 10+ background activity launch restrictions
+        // never block returning Home when the user taps "Go Home" without Accessibility enabled.
+        val goHomeIntent = Intent(appContext, LauncherActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_HOME)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(EXTRA_CANCEL_MINDFUL_NOTIF, true)
             putExtra(EXTRA_PACKAGE, packageName)
         }
-        val goHomePi = PendingIntent.getBroadcast(
+        val goHomePi = PendingIntent.getActivity(
             appContext,
             REQ_GO_HOME,
             goHomeIntent,
@@ -296,6 +336,8 @@ class MindfulTimerManager(
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_HOME)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(EXTRA_CANCEL_MINDFUL_NOTIF, true)
+            putExtra(EXTRA_PACKAGE, packageName)
         }
         val contentPi = PendingIntent.getActivity(
             appContext,
@@ -338,18 +380,25 @@ class MindfulTimerManager(
         nm.createNotificationChannel(channel)
     }
 
-    private fun persistSession(session: MindfulTimerSession) {
+    private fun persistSession(session: MindfulTimerSession, autoReturnHome: Boolean) {
         prefs.edit()
             .putString(KEY_PKG, session.packageName)
             .putString(KEY_LABEL, session.appLabel)
             .putInt(KEY_MINUTES, session.durationMinutes)
             .putLong(KEY_STARTED, session.startedAtMs)
             .putLong(KEY_EXPIRES, session.expiresAtMs)
+            .putBoolean(KEY_AUTO_RETURN, autoReturnHome)
             .apply()
     }
 
     private fun clearPersistedSession() {
-        prefs.edit().clear().apply()
+        prefs.edit()
+            .remove(KEY_PKG)
+            .remove(KEY_LABEL)
+            .remove(KEY_MINUTES)
+            .remove(KEY_STARTED)
+            .remove(KEY_EXPIRES)
+            .apply()
     }
 
     private fun loadPersistedSession(): MindfulTimerSession? {
@@ -369,6 +418,7 @@ class MindfulTimerManager(
         private const val KEY_MINUTES = "mins"
         private const val KEY_STARTED = "started"
         private const val KEY_EXPIRES = "expires"
+        private const val KEY_AUTO_RETURN = "auto_return_home"
 
         const val CHANNEL_ID = "orbit_mindful_alerts"
         const val NOTIFICATION_ID = 4801
@@ -380,5 +430,6 @@ class MindfulTimerManager(
         const val EXTRA_PACKAGE = "extra_pkg"
         const val EXTRA_LABEL = "extra_label"
         const val EXTRA_MINUTES = "extra_minutes"
+        const val EXTRA_CANCEL_MINDFUL_NOTIF = "extra_cancel_mindful_notif"
     }
 }

@@ -162,17 +162,22 @@ class OrbitNotificationListener : NotificationListenerService() {
             onCallNotificationDetected?.invoke(sbn.packageName)
         }
 
-        // Zero-internet on-device weather extraction
+        // Zero-internet on-device weather extraction (stamp with sbn.postTime so 6h TTL stays accurate)
+        val nowMs = System.currentTimeMillis()
+        val postedAt = sbn.postTime.takeIf { it > 0L } ?: nowMs
         val parsedWeather = WeatherNotificationParser.parse(
             packageName = sbn.packageName,
             channelId = channel,
             title = title,
             text = text,
-            nowMs = System.currentTimeMillis()
+            nowMs = postedAt
         )
-        if (parsedWeather != null) {
-            latestWeather = parsedWeather
-            persistWeatherToStore(parsedWeather)
+        if (parsedWeather != null && (nowMs - parsedWeather.capturedAtMs) <= WeatherNotificationParser.WEATHER_TTL_MS) {
+            val prev = latestWeather
+            if (prev == null || parsedWeather.capturedAtMs >= prev.capturedAtMs) {
+                latestWeather = parsedWeather
+                persistWeatherToStore(parsedWeather)
+            }
         }
 
         // Pixel ambient "Now Playing" from Android System Intelligence
@@ -249,16 +254,20 @@ class OrbitNotificationListener : NotificationListenerService() {
             val template = extras?.getString(Notification.EXTRA_TEMPLATE).orEmpty()
             val shortCritical = extractShortCriticalText(n)
 
+            val postedAt = sbn.postTime.takeIf { it > 0L } ?: now
             val parsedWeather = WeatherNotificationParser.parse(
                 packageName = sbn.packageName,
                 channelId = channelId,
                 title = title,
                 text = text,
-                nowMs = now
+                nowMs = postedAt
             )
-            if (parsedWeather != null) {
-                latestWeather = parsedWeather
-                persistWeatherToStore(parsedWeather)
+            if (parsedWeather != null && (now - parsedWeather.capturedAtMs) <= WeatherNotificationParser.WEATHER_TTL_MS) {
+                val prev = latestWeather
+                if (prev == null || parsedWeather.capturedAtMs >= prev.capturedAtMs) {
+                    latestWeather = parsedWeather
+                    persistWeatherToStore(parsedWeather)
+                }
             }
 
             if (sbn.isOngoing) {

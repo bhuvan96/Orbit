@@ -285,6 +285,13 @@ class SmartspaceView @JvmOverloads constructor(
         weatherText.text = reading.displayLine()
     }
 
+    fun refreshDateHeader() {
+        val formatted = SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
+        if (dateLine.text?.toString() != formatted) {
+            dateLine.text = formatted
+        }
+    }
+
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
         val labelColor = OrbitTheme.homeLabelColor(palette)
@@ -354,29 +361,40 @@ class SmartspaceView @JvmOverloads constructor(
             return
         }
         dotsRow.visibility = VISIBLE
-        dotsRow.removeAllViews()
         val activeColor = OrbitTheme.homeLabelColor(palette)
         val inactiveColor = (0x55 shl 24) or (activeColor and 0x00FFFFFF)
         val count = min(cards.size, 6)
+        if (dotsRow.childCount != count) {
+            dotsRow.removeAllViews()
+            for (i in 0 until count) {
+                val dot = View(context).apply {
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(3).toFloat()
+                    }
+                }
+                dotsRow.addView(
+                    dot,
+                    LayoutParams(dp(5), dp(5)).apply {
+                        if (i < count - 1) marginEnd = dp(5)
+                    }
+                )
+            }
+        }
         for (i in 0 until count) {
             val active = i == currentIndex
-            val dot = View(context).apply {
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(3).toFloat()
-                    setColor(if (active) activeColor else inactiveColor)
-                }
+            val dot = dotsRow.getChildAt(i)
+            (dot.background as? GradientDrawable)?.setColor(if (active) activeColor else inactiveColor)
+            val lp = dot.layoutParams as LayoutParams
+            val desiredW = if (active) dp(16) else dp(5)
+            if (lp.width != desiredW) {
+                lp.width = desiredW
+                dot.layoutParams = lp
             }
-            dotsRow.addView(
-                dot,
-                LayoutParams(if (active) dp(16) else dp(5), dp(5)).apply {
-                    if (i < count - 1) marginEnd = dp(5)
-                }
-            )
         }
     }
 
     private fun renderCurrent() {
-        dateLine.text = SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
+        refreshDateHeader()
         renderWeatherHeader()
 
         val card = cards.getOrNull(currentIndex)
