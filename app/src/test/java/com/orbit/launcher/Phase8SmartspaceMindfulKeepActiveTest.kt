@@ -94,6 +94,45 @@ class Phase8SmartspaceMindfulKeepActiveTest {
         val afterSingleClear = OrbitNotificationListener.removeFromSnapshot(snapOnly, "s2")
         assertEquals(listOf("s3", "s1"), afterSingleClear.notifications.map { it.key })
         assertEquals(2, afterSingleClear.badgeCounts["com.snapchat.android"])
+
+        // Non-clearable app notification group sets hasAnyClearable=false so no inert X is rendered
+        val pinnedOnly = ActiveNotificationItem(
+            key = "pin1",
+            packageName = "com.work.vpn",
+            appLabel = "VPN",
+            title = "Connected",
+            text = "Protected",
+            postTimeMs = now,
+            contentIntent = null,
+            autoCancel = false,
+            isClearable = false
+        )
+        val pinnedCard = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = NotificationSnapshot(notifications = listOf(pinnedOnly)),
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList()
+        ).filterIsInstance<SmartspaceCard.LiveNotificationCard>().single()
+        assertFalse(pinnedCard.hasAnyClearable)
+
+        // Predictive back resolves SMARTSPACE_NOTIF instead of sliding background pager
+        assertEquals(
+            PredictiveBackTarget.SMARTSPACE_NOTIF,
+            BackTargetResolver.resolve(
+                BackNavigationState(
+                    mindfulOpen = false,
+                    paletteOpen = false,
+                    popupWidgetOpen = false,
+                    folderOpen = false,
+                    drawerOpen = false,
+                    feedPageEnabled = true,
+                    currentPagerItem = 0,
+                    smartspaceNotifOpen = true
+                )
+            )
+        )
     }
 
     @Test

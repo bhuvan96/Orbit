@@ -108,8 +108,7 @@ data class NotificationSnapshot(
     val liveActivities: List<LiveActivityItem> = emptyList(),
     val packageSystemSummaries: Map<String, String> = emptyMap(),
     val otpAlert: OtpAlert? = null,
-    val nowPlaying: NowPlayingSong? = null,
-    val smartspaceDismissedWatermarkMs: Long = 0L
+    val nowPlaying: NowPlayingSong? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -351,8 +350,7 @@ class OrbitNotificationListener : NotificationListenerService() {
             liveActivities = liveItems,
             packageSystemSummaries = pkgSummaries,
             otpAlert = validOtp,
-            nowPlaying = ambientSong,
-            smartspaceDismissedWatermarkMs = smartspaceDismissedWatermarkMs
+            nowPlaying = ambientSong
         )
     }
 
@@ -396,9 +394,6 @@ class OrbitNotificationListener : NotificationListenerService() {
 
         @Volatile
         private var ambientSong: NowPlayingSong? = null
-
-        @Volatile
-        private var smartspaceDismissedWatermarkMs: Long = 0L
 
         @Volatile
         var onCallNotificationDetected: ((String) -> Unit)? = null
@@ -533,19 +528,6 @@ class OrbitNotificationListener : NotificationListenerService() {
 
         fun dismissNotification(key: String) {
             dismissNotifications(listOf(key))
-        }
-
-        /**
-         * Clears the current notification backlog from Smartspace in a single tap without
-         * wiping unread notifications from the Android shade or icon badges.
-         * Only brand-new notifications arriving after [smartspaceDismissedWatermarkMs] will surface.
-         */
-        fun dismissSmartspaceNotifications(upToPostTimeMs: Long = 0L) {
-            val current = _snapshot.value
-            val maxActive = current.notifications.maxOfOrNull { it.postTimeMs } ?: 0L
-            val nextWatermark = maxOf(smartspaceDismissedWatermarkMs, upToPostTimeMs, maxActive)
-            smartspaceDismissedWatermarkMs = nextWatermark
-            _snapshot.value = current.copy(smartspaceDismissedWatermarkMs = nextWatermark)
         }
 
         internal fun prettifyPackageName(pkg: String): String {

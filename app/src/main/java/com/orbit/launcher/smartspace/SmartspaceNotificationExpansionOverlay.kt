@@ -17,6 +17,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
@@ -259,10 +261,10 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
 
         post {
             if (!isOpen) return@post
-            positionCardRelativeToAnchor()
+            val (cardW, cardH) = positionCardRelativeToAnchor()
             val slideOffset = if (openAboveAnchor) dp(12).toFloat() else -dp(12).toFloat()
-            card.pivotX = card.width * 0.5f
-            card.pivotY = if (openAboveAnchor) card.height.toFloat() else 0f
+            card.pivotX = cardW * 0.5f
+            card.pivotY = if (openAboveAnchor) cardH.toFloat() else 0f
             card.scaleX = 0.94f
             card.scaleY = 0.94f
             card.translationY = slideOffset
@@ -360,12 +362,47 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
         card.scaleX = 1f
         card.scaleY = 1f
+        card.translationX = 0f
         card.translationY = 0f
         card.alpha = 1f
         visibility = GONE
         if (wasOpen) {
             onDismissed?.invoke()
         }
+    }
+
+    fun onPredictiveBackStart() {
+        if (!isOpen) return
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
+    }
+
+    fun onPredictiveBackProgress(progress: Float, fromLeft: Boolean) {
+        if (!isOpen) return
+        val p = progress.coerceIn(0f, 1f)
+        val scale = 1f - p * 0.08f
+        val shiftX = (if (fromLeft) 1f else -1f) * dp(16) * p
+        val shiftY = (if (openAboveAnchor) 1f else -1f) * dp(8) * p
+        card.scaleX = scale
+        card.scaleY = scale
+        card.translationX = shiftX
+        card.translationY = shiftY
+        card.alpha = 1f - p * 0.25f
+        scrim.alpha = 1f - p * 0.45f
+    }
+
+    fun onPredictiveBackCancel() {
+        if (!isOpen) return
+        scrim.animate().cancel()
+        scrim.animate().alpha(1f).setDuration(140L).start()
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_X, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_Y, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
     }
 
     private fun bindAppIcon(packageName: String, bmp: Bitmap?, drawable: Drawable?) {
@@ -591,12 +628,14 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         }
     }
 
-    private fun positionCardRelativeToAnchor() {
+    private fun positionCardRelativeToAnchor(): Pair<Int, Int> {
         val parentW = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val parentH = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val sidePad = dp(10)
-        val topSafe = dp(44)
-        val bottomSafe = dp(24)
+        val rootInsets = ViewCompat.getRootWindowInsets(this)
+            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val sidePad = max(dp(10), max(rootInsets?.left ?: 0, rootInsets?.right ?: 0) + dp(8))
+        val topSafe = rootInsets?.top?.takeIf { it > 0 }?.let { it + dp(10) } ?: dp(44)
+        val bottomSafe = rootInsets?.bottom?.takeIf { it > 0 }?.let { it + dp(12) } ?: dp(24)
 
         val anchorW = activeAnchorRect.width()
         val desiredW = when {
@@ -646,6 +685,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         cardLp.leftMargin = left
         cardLp.topMargin = top
         card.layoutParams = cardLp
+        return desiredW to totalCardH
     }
 
     private fun formatRelativeAge(postTimeMs: Long, nowMs: Long): String {

@@ -2877,6 +2877,7 @@ class LauncherActivity : AppCompatActivity() {
             folderOverlay = folderOverlay,
             drawerSheet = drawerSheet,
             widgetPickerOverlay = widgetPickerOverlay,
+            smartspaceNotifOverlay = smartspaceNotifOverlay,
             feedPageEnabledProvider = { feedPageEnabled },
             primaryPageIndexProvider = { graph.store.layout.value.primaryPageIndex() },
             homePagesProvider = { homePageViews.values },

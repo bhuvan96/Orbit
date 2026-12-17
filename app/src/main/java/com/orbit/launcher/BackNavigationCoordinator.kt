@@ -8,6 +8,7 @@ import androidx.viewpager2.widget.ViewPager2
 import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.search.CommandPaletteOverlay
+import com.orbit.launcher.smartspace.SmartspaceNotificationExpansionOverlay
 import com.orbit.launcher.widgets.PopupWidgetOverlay
 import com.orbit.launcher.widgets.WidgetPickerOverlay
 import com.orbit.launcher.workspace.AppDrawerSheet
@@ -18,6 +19,7 @@ import kotlin.math.roundToInt
 
 internal enum class PredictiveBackTarget {
     NONE,
+    SMARTSPACE_NOTIF,
     WIDGET_PICKER,
     MINDFUL,
     PALETTE,
@@ -39,7 +41,8 @@ internal data class BackNavigationState(
     val primaryPageIndex: Int = 0,
     val widgetPickerOpen: Boolean = false,
     val drawerSearchActive: Boolean = false,
-    val editModeActive: Boolean = false
+    val editModeActive: Boolean = false,
+    val smartspaceNotifOpen: Boolean = false
 )
 
 /**
@@ -47,6 +50,7 @@ internal data class BackNavigationState(
  */
 internal object BackTargetResolver {
     fun resolve(state: BackNavigationState): PredictiveBackTarget = when {
+        state.smartspaceNotifOpen -> PredictiveBackTarget.SMARTSPACE_NOTIF
         state.widgetPickerOpen -> PredictiveBackTarget.WIDGET_PICKER
         state.mindfulOpen -> PredictiveBackTarget.MINDFUL
         state.paletteOpen -> PredictiveBackTarget.PALETTE
@@ -74,6 +78,7 @@ internal class BackNavigationCoordinator(
     private val folderOverlay: FolderOverlay,
     private val drawerSheet: AppDrawerSheet,
     private val widgetPickerOverlay: WidgetPickerOverlay? = null,
+    private val smartspaceNotifOverlay: SmartspaceNotificationExpansionOverlay? = null,
     private val feedPageEnabledProvider: () -> Boolean,
     private val primaryPageIndexProvider: () -> Int = { 0 },
     private val homePagesProvider: () -> Collection<HomeCockpitView>,
@@ -91,6 +96,7 @@ internal class BackNavigationCoordinator(
         override fun handleOnBackStarted(backEvent: BackEventCompat) {
             activeTarget = resolveCurrentTarget()
             when (activeTarget) {
+                PredictiveBackTarget.SMARTSPACE_NOTIF -> smartspaceNotifOverlay?.onPredictiveBackStart()
                 PredictiveBackTarget.WIDGET_PICKER -> widgetPickerOverlay?.onPredictiveBackStart()
                 PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackStart()
                 PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackStart()
@@ -110,6 +116,7 @@ internal class BackNavigationCoordinator(
             val p = backEvent.progress.coerceIn(0f, 1f)
             val fromLeft = backEvent.swipeEdge == BackEventCompat.EDGE_LEFT
             when (activeTarget) {
+                PredictiveBackTarget.SMARTSPACE_NOTIF -> smartspaceNotifOverlay?.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.WIDGET_PICKER -> widgetPickerOverlay?.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackProgress(p, fromLeft)
@@ -129,6 +136,7 @@ internal class BackNavigationCoordinator(
 
         override fun handleOnBackCancelled() {
             when (activeTarget) {
+                PredictiveBackTarget.SMARTSPACE_NOTIF -> smartspaceNotifOverlay?.onPredictiveBackCancel()
                 PredictiveBackTarget.WIDGET_PICKER -> widgetPickerOverlay?.onPredictiveBackCancel()
                 PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackCancel()
                 PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackCancel()
@@ -187,7 +195,8 @@ internal class BackNavigationCoordinator(
             primaryPageIndex = primaryPageIndexProvider(),
             widgetPickerOpen = widgetPickerOverlay?.isOpen == true,
             drawerSearchActive = drawerSheet.isOpen && drawerSheet.hasActiveSearch(),
-            editModeActive = homePagesProvider().any { it.isEditMode() || it.isInWidgetPlacementMode() }
+            editModeActive = homePagesProvider().any { it.isEditMode() || it.isInWidgetPlacementMode() },
+            smartspaceNotifOpen = smartspaceNotifOverlay?.isOpen == true
         )
     )
 }

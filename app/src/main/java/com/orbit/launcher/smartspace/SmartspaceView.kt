@@ -516,22 +516,24 @@ class SmartspaceView @JvmOverloads constructor(
                     }
                 }
 
-                val dismissAction = {
-                    OrbitUi.haptic(this, HapticPreset.TICK)
-                    if (card.packageName.isNotBlank()) {
-                        OrbitNotificationListener.dismissPackageNotifications(
-                            packageName = card.packageName,
-                            fallbackKey = card.key.takeIf { it.isNotBlank() }
-                        )
-                    } else if (card.key.isNotBlank()) {
-                        OrbitNotificationListener.dismissNotification(card.key)
+                if (card.hasAnyClearable) {
+                    val dismissAction = {
+                        OrbitUi.haptic(this, HapticPreset.TICK)
+                        if (card.packageName.isNotBlank()) {
+                            OrbitNotificationListener.dismissPackageNotifications(
+                                packageName = card.packageName,
+                                fallbackKey = card.key.takeIf { it.isNotBlank() }
+                            )
+                        } else if (card.key.isNotBlank()) {
+                            OrbitNotificationListener.dismissNotification(card.key)
+                        }
                     }
-                }
-                dismissChipWrap.visibility = VISIBLE
-                dismissChipWrap.contentDescription = "Clear notifications from ${card.appLabel}"
-                dismissChipWrap.setOnClickListener {
-                    if (!pillContainer.wasRecentHorizontalMotion()) {
-                        dismissAction()
+                    dismissChipWrap.visibility = VISIBLE
+                    dismissChipWrap.contentDescription = "Clear notifications from ${card.appLabel}"
+                    dismissChipWrap.setOnClickListener {
+                        if (!pillContainer.wasRecentHorizontalMotion()) {
+                            dismissAction()
+                        }
                     }
                 }
 

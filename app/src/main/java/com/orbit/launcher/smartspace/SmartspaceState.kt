@@ -84,7 +84,8 @@ sealed interface SmartspaceCard {
         val isClearable: Boolean = true,
         val postTimeMs: Long = 0L,
         val extraCount: Int = 0,
-        val priority: NotificationPriority = NotificationPriority.NORMAL
+        val priority: NotificationPriority = NotificationPriority.NORMAL,
+        val hasAnyClearable: Boolean = isClearable || autoCancel
     ) : SmartspaceCard {
         override val priorityRank: Int = 3
         override val id: String = if (packageName.isNotBlank()) "notif_pkg_$packageName" else "notif_$key"
@@ -254,6 +255,13 @@ object SmartspacePrioritizer {
     const val LOW_BATTERY_THRESHOLD = 15
     const val MAX_NOTIFICATION_APP_CARDS = 3
 
+    private data class RankedAppGroup(
+        val lead: ActiveNotificationItem,
+        val count: Int,
+        val newestMs: Long,
+        val hasAnyClearable: Boolean
+    )
+
     fun formatMeetingRelative(nowMs: Long, startMs: Long, endMs: Long): String {
         return when {
             nowMs < startMs -> {
@@ -377,43 +385,42 @@ object SmartspacePrioritizer {
         //    Important (Communication -> Normal) -> News -> Suggested -> Promotions -> Other,
         //    then most recent timestamp.
         if (prefs.smartspaceShowNotifications && notifSnapshot.notifications.isNotEmpty()) {
-            val watermark = notifSnapshot.smartspaceDismissedWatermarkMs
-            val fresh = notifSnapshot.notifications.filter { it.postTimeMs > watermark }
-            if (fresh.isNotEmpty()) {
-                val groupedByApp = LinkedHashMap<String, MutableList<ActiveNotificationItem>>()
-                for (item in fresh) {
-                    val bucket = item.packageName.ifBlank { item.key }
-                    groupedByApp.getOrPut(bucket) { ArrayList() }.add(item)
+            val groupedByApp = LinkedHashMap<String, MutableList<ActiveNotificationItem>>()
+            for (item in notifSnapshot.notifications) {
+                val bucket = item.packageName.ifBlank { item.key }
+                groupedByApp.getOrPut(bucket) { ArrayList() }.add(item)
+            }
+            val rankedApps = groupedByApp.values
+                .map { appItems ->
+                    val sorted = SmartspaceNotificationCurator.sortItems(appItems)
+                    val lead = sorted.first()
+                    val newestMs = sorted.maxOf { it.postTimeMs }
+                    val anyClearable = sorted.any { it.isClearable || it.autoCancel }
+                    RankedAppGroup(lead, sorted.size, newestMs, anyClearable)
                 }
-                val rankedApps = groupedByApp.values
-                    .map { appItems ->
-                        val sorted = SmartspaceNotificationCurator.sortItems(appItems)
-                        val lead = sorted.first()
-                        val newestMs = sorted.maxOf { it.postTimeMs }
-                        Triple(lead, sorted.size, newestMs)
-                    }
-                    .sortedWith(
-                        compareBy<Triple<ActiveNotificationItem, Int, Long>> { it.first.priority.curationRank }
-                            .thenByDescending { it.first.postTimeMs }
-                            .thenByDescending { it.third }
-                    )
-                    .take(MAX_NOTIFICATION_APP_CARDS)
+                .sortedWith(
+                    compareBy<RankedAppGroup> { it.lead.priority.curationRank }
+                        .thenByDescending { it.lead.postTimeMs }
+                        .thenByDescending { it.newestMs }
+                )
+                .take(MAX_NOTIFICATION_APP_CARDS)
 
-                for ((lead, count, _) in rankedApps) {
-                    cards += SmartspaceCard.LiveNotificationCard(
-                        key = lead.key,
-                        packageName = lead.packageName,
-                        appLabel = lead.appLabel,
-                        title = lead.title.ifBlank { lead.appLabel },
-                        text = lead.text,
-                        contentIntent = lead.contentIntent,
-                        autoCancel = lead.autoCancel,
-                        isClearable = lead.isClearable,
-                        postTimeMs = lead.postTimeMs,
-                        extraCount = (count - 1).coerceAtLeast(0),
-                        priority = lead.priority
-                    )
-                }
+            for (group in rankedApps) {
+                val lead = group.lead
+                cards += SmartspaceCard.LiveNotificationCard(
+                    key = lead.key,
+                    packageName = lead.packageName,
+                    appLabel = lead.appLabel,
+                    title = lead.title.ifBlank { lead.appLabel },
+                    text = lead.text,
+                    contentIntent = lead.contentIntent,
+                    autoCancel = lead.autoCancel,
+                    isClearable = lead.isClearable,
+                    postTimeMs = lead.postTimeMs,
+                    extraCount = (group.count - 1).coerceAtLeast(0),
+                    priority = lead.priority,
+                    hasAnyClearable = group.hasAnyClearable
+                )
             }
         }
 
