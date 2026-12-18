@@ -137,7 +137,6 @@ class WidgetPickerOverlay @JvmOverloads constructor(
     private var loadJob: Job? = null
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
-    private var previewCacheNightMode: Boolean = palette.isNightMode
     private var topInsetPx: Int = 0
     private var bottomInsetPx: Int = 0
     private var open: Boolean = false
@@ -667,7 +666,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
     }
 
     fun applyPalette(newPalette: OrbitPalette) {
-        if (newPalette.isNightMode != previewCacheNightMode) {
+        if (previewCacheNightMode != newPalette.isNightMode) {
             previewCacheNightMode = newPalette.isNightMode
             previewCache.evictAll()
         }
@@ -910,9 +909,11 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         widthPx: Int,
         heightPx: Int
     ) {
-        val key = "${choice.providerKey}_${widthPx}x${heightPx}"
+        val themeTag = if (palette.isNightMode) "d" else "l"
+        val key = "${choice.providerKey}_${widthPx}x${heightPx}_$themeTag"
         val cached = previewCache.get(key)
         val bmp = cached ?: WidgetPickerSheet.renderPreviewBitmap(context, choice.info, widthPx, heightPx)?.also {
+            previewCacheNightMode = palette.isNightMode
             previewCache.put(key, it)
         }
         if (bmp != null) {
@@ -1298,6 +1299,8 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         private val previewCache = object : LruCache<String, Bitmap>(maxPreviewCacheBytes) {
             override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
         }
+        @Volatile
+        private var previewCacheNightMode: Boolean? = null
 
         fun trimMemory(level: Int) {
             if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {

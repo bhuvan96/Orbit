@@ -94,7 +94,7 @@ class FolderOverlay @JvmOverloads constructor(
         header.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), 0, dp(2), dp(12))
+            setPadding(dp(6), 0, 0, dp(2))
         }
         titleEdit.apply {
             background = null
@@ -114,11 +114,16 @@ class FolderOverlay @JvmOverloads constructor(
             text = "Cover"
             textSize = 12f
             gravity = Gravity.CENTER
-            minHeight = dp(48)
-            minWidth = dp(48)
-            contentDescription = "Toggle folder cover mode"
+            isDuplicateParentStateEnabled = true
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        val coverWrap = FrameLayout(context).apply {
+            isClickable = true
+            isFocusable = true
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            contentDescription = "Toggle folder cover mode"
             setOnClickListener {
                 val folder = currentFolder ?: return@setOnClickListener
                 val toggled = folder.copy(isCoverFolder = !folder.isCoverFolder)
@@ -126,21 +131,34 @@ class FolderOverlay @JvmOverloads constructor(
                 updateCoverButtonUi(toggled.isCoverFolder)
                 onToggleCoverMode?.invoke(folder)
             }
+            addView(
+                coverBtn,
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            )
         }
         ungroupBtn.apply {
             text = "Ungroup"
             textSize = 12f
             gravity = Gravity.CENTER
-            minHeight = dp(48)
-            minWidth = dp(48)
-            contentDescription = "Ungroup folder"
+            isDuplicateParentStateEnabled = true
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        val ungroupWrap = FrameLayout(context).apply {
+            isClickable = true
+            isFocusable = true
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            contentDescription = "Ungroup folder"
             setOnClickListener {
                 val folder = currentFolder ?: return@setOnClickListener
                 close()
                 onUngroupFolder?.invoke(folder)
             }
+            addView(
+                ungroupBtn,
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            )
         }
         addBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_add))
@@ -160,23 +178,27 @@ class FolderOverlay @JvmOverloads constructor(
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { close() }
         }
-        header.addView(titleEdit, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(
-            coverBtn,
-            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(4)
-            }
-        )
-        header.addView(
-            ungroupBtn,
-            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(4)
-            }
-        )
+        header.addView(titleEdit, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(4)
+        })
         header.addView(addBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
 
+        val actionsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), dp(4))
+        }
+        actionsRow.addView(
+            coverWrap,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply {
+                marginEnd = dp(8)
+            }
+        )
+        actionsRow.addView(ungroupWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+
         card.addView(header)
+        card.addView(actionsRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         grid.columnCount = 3
         card.addView(grid, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
@@ -206,9 +228,9 @@ class FolderOverlay @JvmOverloads constructor(
         ungroupBtn.setTextColor(palette.onSurface)
         ungroupBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(16).toFloat(), palette)
         addBtn.setColorFilter(palette.primary)
-        addBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(17).toFloat(), palette)
+        addBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(24).toFloat(), palette)
         closeBtn.setColorFilter(palette.onSurfaceVariant)
-        closeBtn.background = OrbitUi.rippleCard(0x00000000, dp(17).toFloat(), palette)
+        closeBtn.background = OrbitUi.rippleCard(0x00000000, dp(24).toFloat(), palette)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

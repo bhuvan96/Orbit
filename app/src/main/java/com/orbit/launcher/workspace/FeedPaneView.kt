@@ -921,7 +921,7 @@ class FeedPaneView @JvmOverloads constructor(
         audioOutputCard.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { openSheet() }
         }
         audioOutputIcon.apply {
@@ -940,19 +940,28 @@ class FeedPaneView @JvmOverloads constructor(
             text = "Switch"
             textSize = 12.5f
             gravity = Gravity.CENTER
-            minHeight = dp(48)
-            minWidth = dp(48)
-            contentDescription = context.getString(R.string.cd_audio_output)
+            isDuplicateParentStateEnabled = true
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+        }
+        val audioSwitchWrap = FrameLayout(context).apply {
+            isClickable = true
+            isFocusable = true
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            contentDescription = context.getString(R.string.cd_audio_output)
             setOnClickListener { openSheet() }
+            addView(
+                audioSwitchBtn,
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            )
         }
         audioOutputCard.addView(audioOutputIcon, LinearLayout.LayoutParams(dp(36), dp(36)).apply {
             marginEnd = dp(12)
         })
         audioOutputCard.addView(audioOutputTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        audioOutputCard.addView(audioSwitchBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = dp(10)
+        audioOutputCard.addView(audioSwitchWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply {
+            marginStart = dp(8)
         })
         contentCol.addView(audioOutputCard, cardLp())
     }
@@ -1034,16 +1043,25 @@ class FeedPaneView @JvmOverloads constructor(
             text = "+ Add"
             textSize = 12.5f
             gravity = Gravity.CENTER
-            minHeight = dp(48)
-            minWidth = dp(48)
-            contentDescription = "Add quick note or task"
+            isDuplicateParentStateEnabled = true
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+        }
+        val notesAddWrap = FrameLayout(context).apply {
+            isClickable = true
+            isFocusable = true
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            contentDescription = "Add quick note or task"
             setOnClickListener { showAddNoteSheet() }
+            addView(
+                notesAddBtn,
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            )
         }
         header.addView(notesHeaderTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(notesShareBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(4) })
-        header.addView(notesAddBtn)
+        header.addView(notesShareBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(2) })
+        header.addView(notesAddWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
         notesCard.addView(header)
         notesList.orientation = LinearLayout.VERTICAL
         notesCard.addView(notesList)

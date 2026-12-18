@@ -104,7 +104,8 @@ class SmartspaceView @JvmOverloads constructor(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
-            setPadding(dp(14), dp(10), dp(12), dp(10))
+            minimumHeight = dp(60)
+            setPadding(dp(14), dp(6), dp(12), dp(6))
         }
 
         iconView.apply {
@@ -113,7 +114,10 @@ class SmartspaceView @JvmOverloads constructor(
         }
         pillContainer.addView(iconView)
 
-        textColumn.orientation = VERTICAL
+        textColumn.apply {
+            orientation = VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
         titleView.apply {
             textSize = 15f
             maxLines = 1
@@ -143,6 +147,7 @@ class SmartspaceView @JvmOverloads constructor(
             maxWidth = dp(112)
             gravity = Gravity.CENTER_VERTICAL
             compoundDrawablePadding = dp(5)
+            isDuplicateParentStateEnabled = true
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
@@ -163,6 +168,7 @@ class SmartspaceView @JvmOverloads constructor(
 
         actionChip.apply {
             textSize = 12f
+            isDuplicateParentStateEnabled = true
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
@@ -185,6 +191,7 @@ class SmartspaceView @JvmOverloads constructor(
             text = "×"
             textSize = 14.5f
             gravity = Gravity.CENTER
+            isDuplicateParentStateEnabled = true
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
         dismissChipWrap.apply {

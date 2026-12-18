@@ -81,15 +81,24 @@ class PopupWidgetOverlay @JvmOverloads constructor(
             text = "Change"
             textSize = 12f
             gravity = Gravity.CENTER
-            minHeight = dp(48)
-            minWidth = dp(48)
+            isDuplicateParentStateEnabled = true
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+        }
+        val changeWrap = FrameLayout(context).apply {
+            isClickable = true
+            isFocusable = true
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
             contentDescription = "Change popup widget"
-            setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener {
                 val key = activeBinding?.appStorageKey ?: return@setOnClickListener
                 close()
                 onChangeWidget?.invoke(key)
             }
+            addView(
+                changeBtn,
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            )
         }
         closeBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
@@ -100,8 +109,8 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         }
 
         header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(changeBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(4)
+        header.addView(changeWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply {
+            marginEnd = dp(2)
         })
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
 

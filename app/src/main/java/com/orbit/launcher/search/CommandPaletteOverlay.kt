@@ -219,17 +219,26 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             text = "Clear"
             textSize = 11.5f
             gravity = Gravity.CENTER
-            minHeight = dp(48)
-            minWidth = dp(48)
+            isDuplicateParentStateEnabled = true
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        val clipsClearWrap = FrameLayout(context).apply {
+            isClickable = true
+            isFocusable = true
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
             contentDescription = "Clear clipboard vault"
-            setPadding(dp(10), dp(8), dp(10), dp(8))
             setOnClickListener {
                 clipboardVault?.clear()
                 renderClipsStrip(visible = false)
             }
+            addView(
+                clipsClearBtn,
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            )
         }
         clipsTopRow.addView(clipsHeader, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        clipsTopRow.addView(clipsClearBtn)
+        clipsTopRow.addView(clipsClearWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
         clipsScroll.apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = OVER_SCROLL_NEVER
