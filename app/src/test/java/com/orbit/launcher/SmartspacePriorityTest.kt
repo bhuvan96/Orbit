@@ -847,4 +847,37 @@ class SmartspacePriorityTest {
             )
         )
     }
+
+    @Test
+    fun dismissingLaterSmartspaceCardKeepsStackPositionInsteadOfResettingToFirst() {
+        val c0 = SmartspaceCard.LiveNotificationCard("k0", "com.app0", "App0", "T0", "M0")
+        val c1 = SmartspaceCard.LiveNotificationCard("k1", "com.app1", "App1", "T1", "M1")
+        val c2 = SmartspaceCard.LiveNotificationCard("k2", "com.app2", "App2", "T2", "M2")
+        val c3 = SmartspaceCard.BtBatteryCard("Pixel Buds", 85)
+        val allIds = setOf(c0.id, c1.id, c2.id, c3.id)
+
+        // Dismissing middle card c1 (index 1) lands directly on c2 (index 1), NOT back on c0
+        assertEquals(
+            1,
+            SmartspaceSelection.resolveIndex(
+                previousCard = c1,
+                newCards = listOf(c0, c2, c3),
+                userManuallySelected = true,
+                previousCardIds = allIds,
+                previousIndex = 1
+            )
+        )
+
+        // Dismissing last card c3 (index 3) clamps to the new last card c2 (index 2), NOT back on c0
+        assertEquals(
+            2,
+            SmartspaceSelection.resolveIndex(
+                previousCard = c3,
+                newCards = listOf(c0, c1, c2),
+                userManuallySelected = true,
+                previousCardIds = allIds,
+                previousIndex = 3
+            )
+        )
+    }
 }

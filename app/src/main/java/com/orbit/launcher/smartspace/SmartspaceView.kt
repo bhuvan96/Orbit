@@ -277,7 +277,8 @@ class SmartspaceView @JvmOverloads constructor(
     fun submitCards(newCards: List<SmartspaceCard>) {
         if (newCards == cards) return
         val prevCards = cards
-        val prevCard = prevCards.getOrNull(currentIndex)
+        val prevIndex = currentIndex
+        val prevCard = prevCards.getOrNull(prevIndex)
         val prevIds = prevCards.mapTo(HashSet(prevCards.size)) { it.id }
         val prevMediaPlaying = prevCards.any { it is SmartspaceCard.MediaCard && it.isPlaying }
         cards = newCards
@@ -286,13 +287,15 @@ class SmartspaceView @JvmOverloads constructor(
             newCards = newCards,
             userManuallySelected = userSelectedCard,
             previousCardIds = prevIds,
-            previousMediaPlaying = prevMediaPlaying
+            previousMediaPlaying = prevMediaPlaying,
+            previousIndex = prevIndex
         )
         if (currentIndex == 0) userSelectedCard = false
         renderCurrent()
     }
 
     fun resetToTopPriority() {
+        if (currentIndex == 0 && !userSelectedCard) return
         currentIndex = 0
         userSelectedCard = false
         renderCurrent()

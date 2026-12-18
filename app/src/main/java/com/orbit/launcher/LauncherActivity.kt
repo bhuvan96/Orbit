@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.speech.RecognizerIntent
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -153,6 +154,13 @@ class LauncherActivity : AppCompatActivity() {
     private val transientTapToMovePageIds = HashSet<String>()
     private var pendingGestureExclusionRunnable: Runnable? = null
     private var pendingClipboardRunnable: Runnable? = null
+    private val homeResumeFilter = HomeResumeFilter()
+    private var pendingStartFrameCallback: Choreographer.FrameCallback? = null
+    private var pendingPostFrameStartRunnable: Runnable? = null
+    private var pendingScreenshotCheckRunnable: Runnable? = null
+    private var notifUiActivated: Boolean = false
+    private var smartspaceActivated: Boolean = false
+    private var widgetHostListening: Boolean = false
 
     private val bindWidgetLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -941,21 +949,80 @@ class LauncherActivity : AppCompatActivity() {
         pendingClipboardRunnable = null
     }
 
+    private fun isFeedVisibleNow(): Boolean =
+        feedPageEnabled && ::pager.isInitialized && pager.currentItem == 0
+
+    private fun schedulePostFirstFrameActivation() {
+        cancelPendingPostFrameActivation()
+        if (!::rootFrame.isInitialized) return
+        val frameCallback = Choreographer.FrameCallback {
+            pendingStartFrameCallback = null
+            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                return@FrameCallback
+            }
+            val startRunnable = Runnable {
+                pendingPostFrameStartRunnable = null
+                if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    return@Runnable
+                }
+                if (!notifUiActivated) {
+                    notifUiActivated = true
+                    OrbitNotificationListener.setUiActive(true)
+                }
+                if (!smartspaceActivated) {
+                    smartspaceActivated = true
+                    graph.smartspace.onActive()
+                }
+                if (!widgetHostListening) {
+                    widgetHostListening = true
+                    runCatching { graph.widgetHost.startListening() }
+                }
+                if (isFeedVisibleNow()) {
+                    graph.smartspace.audioOutputSource.acquireUiDiscovery("feed")
+                }
+            }
+            pendingPostFrameStartRunnable = startRunnable
+            rootFrame.post(startRunnable)
+        }
+        pendingStartFrameCallback = frameCallback
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+
+        val screenshotRunnable = Runnable {
+            pendingScreenshotCheckRunnable = null
+            if (!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                graph.screenshotWatcher.checkLatestIfFresh()
+            }
+        }
+        pendingScreenshotCheckRunnable = screenshotRunnable
+        rootFrame.postDelayed(screenshotRunnable, HOME_SETTLE_DELAY_MS)
+    }
+
+    private fun cancelPendingPostFrameActivation() {
+        pendingStartFrameCallback?.let { Choreographer.getInstance().removeFrameCallback(it) }
+        pendingStartFrameCallback = null
+        if (::rootFrame.isInitialized) {
+            pendingPostFrameStartRunnable?.let { rootFrame.removeCallbacks(it) }
+            pendingScreenshotCheckRunnable?.let { rootFrame.removeCallbacks(it) }
+        }
+        pendingPostFrameStartRunnable = null
+        pendingScreenshotCheckRunnable = null
+    }
+
     override fun onStart() {
         super.onStart()
-        OrbitNotificationListener.setUiActive(true)
         graph.mindfulTimer.setHomeVisible(true)
-        runCatching { graph.widgetHost.startListening() }
-        graph.smartspace.onActive()
-        graph.screenshotWatcher.checkLatestIfFresh()
-        if (feedPageEnabled && pager.currentItem == 0) {
+        if (isFeedVisibleNow()) {
             flushFeedDataIfNeeded()
-            graph.smartspace.audioOutputSource.acquireUiDiscovery("feed")
             feedPane.onFeedVisible()
         }
+        // Keep onStart() free of synchronous Binder IPCs so Frame 1 (cached Home icons, dock,
+        // Smartspace, widgets) composites immediately after PiP/app transitions, then wake
+        // live sources right after the first frame is drawn (still strictly gated by onStop()).
+        schedulePostFirstFrameActivation()
     }
 
     override fun onStop() {
+        cancelPendingPostFrameActivation()
         if (::dragController.isInitialized) dragController.cancelDrag()
         if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.dismissImmediate()
         if (::smartspaceNotifOverlay.isInitialized) smartspaceNotifOverlay.dismissImmediate()
@@ -969,10 +1036,19 @@ class LauncherActivity : AppCompatActivity() {
         }
         feedPane.onFeedHidden()
         graph.smartspace.audioOutputSource.releaseUiDiscovery("feed")
-        graph.smartspace.onInactive()
+        if (smartspaceActivated) {
+            smartspaceActivated = false
+            graph.smartspace.onInactive()
+        }
         graph.mindfulTimer.setHomeVisible(false)
-        OrbitNotificationListener.setUiActive(false)
-        runCatching { graph.widgetHost.stopListening() }
+        if (notifUiActivated) {
+            notifUiActivated = false
+            OrbitNotificationListener.setUiActive(false)
+        }
+        if (widgetHostListening) {
+            widgetHostListening = false
+            runCatching { graph.widgetHost.stopListening() }
+        }
         blurEngine.clear()
         if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.clearZoom()
         super.onStop()
@@ -980,6 +1056,7 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         cancelPendingHomeSettleCallbacks()
+        cancelPendingPostFrameActivation()
         unregisterWallpaperColors?.invoke()
         unregisterWallpaperColors = null
         if (::dragController.isInitialized) dragController.destroy()
@@ -1008,6 +1085,7 @@ class LauncherActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         OrbitTheme.invalidateCache()
+        homeResumeFilter.invalidate()
         applyPaletteToAll()
         rootFrame.requestApplyInsets()
         applyHomeInsetsToAll(force = true)
@@ -1863,10 +1941,16 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun flushFeedDataIfNeeded() {
         if (!feedDataDirty) return
-        val payload = latestRenderPayload ?: return
         feedDataDirty = false
-        feedPane.updateFocusMode(payload.prefs.focusMode)
-        feedPane.updateFeedWidget(payload.layout.feedWidgetId)
+        latestRenderPayload?.let { payload ->
+            feedPane.updateFocusMode(payload.prefs.focusMode)
+            feedPane.updateFeedWidget(payload.layout.feedWidgetId)
+        }
+        feedPane.updateAgenda(graph.smartspace.calendarSource.events.value)
+        feedPane.updateMedia(graph.smartspace.mediaSource.media.value)
+        feedPane.updateBluetooth(graph.smartspace.bluetoothSource.devices.value)
+        feedPane.updateAudioOutput(graph.smartspace.audioOutputSource.snapshot.value)
+        feedPane.updateNotes(graph.store.notes.value)
     }
 
     private fun scheduleIdleDrawerIconPrewarm(payload: RenderPayload) {
@@ -1927,6 +2011,35 @@ class LauncherActivity : AppCompatActivity() {
                             graph.screenshotWatcher.syncRegistration()
                         }
                         val currentPalette = OrbitTheme.resolve(this@LauncherActivity)
+                        val renderKey = HomeRenderKey(
+                            prefs = payload.prefs,
+                            layout = payload.layout,
+                            catalog = payload.catalog,
+                            badges = payload.badges,
+                            counts = payload.counts,
+                            recentLaunches = payload.recentLaunches,
+                            routineStats = payload.routineStats,
+                            palette = currentPalette
+                        )
+                        val renderAction = homeResumeFilter.classifyRender(
+                            next = renderKey,
+                            hasHomePages = homePageViews.isNotEmpty()
+                        )
+                        if (renderAction == HomeRenderAction.SKIP) {
+                            return@collect
+                        }
+                        if (renderAction == HomeRenderAction.DOCK_AND_DRAWER_ONLY) {
+                            homeResumeFilter.recordRendered(renderKey)
+                            if (payload.prefs.showRecentDockApp) {
+                                renderDock(payload, filteredBadgesFor(payload))
+                            }
+                            drawerDataDirty = true
+                            if (drawerSheet.isOpen) {
+                                flushDrawerDataIfNeeded(force = true)
+                            }
+                            return@collect
+                        }
+
                         val iconStyleChanged = graph.iconPipeline.updateStyle(
                             IconRenderStyle.from(payload.prefs, currentPalette)
                         )
@@ -1962,6 +2075,7 @@ class LauncherActivity : AppCompatActivity() {
                                 badges = filteredBadges
                             )
                         }
+                        homeResumeFilter.recordRendered(renderKey)
                         pageIndicatorView.setState(pages.size, currentHomePageIndex())
                         updateBottomChromeForEditMode()
                         if (pageManagerOverlay.isOpen) {
@@ -1970,14 +2084,16 @@ class LauncherActivity : AppCompatActivity() {
                         } else {
                             pageManagerDirty = true
                         }
-                        updateHomeGestureExclusion()
+                        if (pendingGestureExclusionRunnable == null) {
+                            updateHomeGestureExclusion()
+                        }
 
                         drawerDataDirty = true
                         if (drawerSheet.isOpen) {
                             flushDrawerDataIfNeeded(force = true)
                         }
                         feedDataDirty = true
-                        if (feedPageEnabled && pager.currentItem == 0) {
+                        if (isFeedVisibleNow()) {
                             flushFeedDataIfNeeded()
                         }
 
@@ -2044,33 +2160,57 @@ class LauncherActivity : AppCompatActivity() {
 
                 launch {
                     graph.smartspace.calendarSource.events.collect { events ->
-                        feedPane.updateAgenda(events)
+                        if (isFeedVisibleNow()) {
+                            feedPane.updateAgenda(events)
+                        } else {
+                            feedDataDirty = true
+                        }
                     }
                 }
 
                 launch {
                     graph.smartspace.mediaSource.media.collect { media ->
-                        feedPane.updateMedia(media)
-                        latestRenderPayload?.let { payload ->
-                            renderDock(payload, filteredBadgesFor(payload))
+                        if (isFeedVisibleNow()) {
+                            feedPane.updateMedia(media)
+                        } else {
+                            feedDataDirty = true
+                        }
+                        val btConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
+                        val mediaPkg = media?.packageName
+                        if (homeResumeFilter.shouldRefreshDockForAudioOrMedia(btConnected, mediaPkg)) {
+                            latestRenderPayload?.let { payload ->
+                                renderDock(payload, filteredBadgesFor(payload))
+                            }
                         }
                     }
                 }
 
                 launch {
                     graph.smartspace.bluetoothSource.devices.collect { bt ->
-                        feedPane.updateBluetooth(bt)
+                        if (isFeedVisibleNow()) {
+                            feedPane.updateBluetooth(bt)
+                        } else {
+                            feedDataDirty = true
+                        }
                     }
                 }
 
                 launch {
                     graph.smartspace.audioOutputSource.snapshot.collect { audio ->
-                        feedPane.updateAudioOutput(audio)
-                        latestRenderPayload?.let { payload ->
-                            renderDock(payload, filteredBadgesFor(payload))
-                            drawerDataDirty = true
-                            if (drawerSheet.isOpen) {
-                                flushDrawerDataIfNeeded(force = true)
+                        if (isFeedVisibleNow()) {
+                            feedPane.updateAudioOutput(audio)
+                        } else {
+                            feedDataDirty = true
+                        }
+                        val btConnected = audio.hasExternalMediaAudioConnected()
+                        val mediaPkg = graph.smartspace.mediaSource.media.value?.packageName
+                        if (homeResumeFilter.shouldRefreshDockForAudioOrMedia(btConnected, mediaPkg)) {
+                            latestRenderPayload?.let { payload ->
+                                renderDock(payload, filteredBadgesFor(payload))
+                                drawerDataDirty = true
+                                if (drawerSheet.isOpen) {
+                                    flushDrawerDataIfNeeded(force = true)
+                                }
                             }
                         }
                     }
@@ -2078,7 +2218,11 @@ class LauncherActivity : AppCompatActivity() {
 
                 launch {
                     graph.store.notes.collect { notes ->
-                        feedPane.updateNotes(notes)
+                        if (isFeedVisibleNow()) {
+                            feedPane.updateNotes(notes)
+                        } else {
+                            feedDataDirty = true
+                        }
                     }
                 }
             }
@@ -2109,6 +2253,7 @@ class LauncherActivity : AppCompatActivity() {
             dragController.applyPalette(palette)
         }
         if (iconStyleChanged) {
+            homeResumeFilter.invalidate()
             latestRenderPayload?.let { payload ->
                 val filteredBadges = filteredBadgesFor(payload)
                 renderDock(payload, filteredBadges)
@@ -2153,6 +2298,7 @@ class LauncherActivity : AppCompatActivity() {
     private fun renderDock(payload: RenderPayload, badges: Map<String, Int>) {
         val btConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
         val activeMediaPkg = graph.smartspace.mediaSource.media.value?.packageName
+        homeResumeFilter.recordDockRendered(btConnected, activeMediaPkg)
         val audioPkgs = payload.catalog.apps
             .asSequence()
             .filter { it.isAudioApp }
@@ -2412,6 +2558,15 @@ class LauncherActivity : AppCompatActivity() {
                 page.setEditMode(false)
                 exited = true
             }
+        }
+        if (!exited &&
+            !trailingAddCardActive &&
+            transientDragPageIds.isEmpty() &&
+            transientTapToMovePageIds.isEmpty() &&
+            !editModeUndoStack.canUndo &&
+            !editModeUndoStack.canRedo
+        ) {
+            return false
         }
         transientDragPageIds.clear()
         transientTapToMovePageIds.clear()
@@ -2901,7 +3056,9 @@ class LauncherActivity : AppCompatActivity() {
             drawerSheet.close()
             closed = true
         }
-        updateHomeGestureExclusion()
+        if (closed) {
+            updateHomeGestureExclusion()
+        }
         return closed
     }
 
