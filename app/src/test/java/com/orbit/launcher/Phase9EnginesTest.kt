@@ -1,0 +1,436 @@
+package com.orbit.launcher
+
+import com.orbit.launcher.core.AppDailyUsage
+import com.orbit.launcher.core.CachedFxRates
+import com.orbit.launcher.core.CachedWeatherSnapshot
+import com.orbit.launcher.core.ContextModeEngine
+import com.orbit.launcher.core.FocusMode
+import com.orbit.launcher.core.OnlineCachePolicy
+import com.orbit.launcher.core.OrbitBackupManager
+import com.orbit.launcher.core.OrbitLayout
+import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.core.QuickNote
+import com.orbit.launcher.core.TextSnippet
+import com.orbit.launcher.core.UsageAccessSource
+import com.orbit.launcher.search.AppBangRegistry
+import com.orbit.launcher.search.ExpressionEngine
+import com.orbit.launcher.search.ExpressionMatch
+import com.orbit.launcher.smartspace.ActiveNotificationItem
+import com.orbit.launcher.smartspace.CalendarEventItem
+import com.orbit.launcher.smartspace.NotificationPriority
+import com.orbit.launcher.smartspace.NotificationSnapshot
+import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.smartspace.SmartspaceCard
+import com.orbit.launcher.smartspace.SmartspacePrioritizer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Calendar
+import java.util.TimeZone
+
+class Phase9EnginesTest {
+
+    // ---- 1. App Bangs & Local Snippets ----
+
+    @Test
+    fun appBangsMatchZeroNetworkDeepLinks() {
+        val yt = AppBangRegistry.match("yt lo-fi beats")
+        assertNotNull(yt)
+        assertEquals("yt", yt!!.bangId)
+        assertTrue(yt.targetUri.contains("youtube.com/results"))
+        assertTrue(yt.targetUri.contains("lo-fi"))
+
+        val maps = AppBangRegistry.match("maps coffee near me")
+        assertNotNull(maps)
+        assertEquals("maps", maps!!.bangId)
+        assertTrue(maps.targetUri.startsWith("geo:0,0?q="))
+
+        val waPhone = AppBangRegistry.match("wa +1 415 555 0199")
+        assertNotNull(waPhone)
+        assertEquals("https://wa.me/14155550199", waPhone!!.targetUri)
+
+        val waText = AppBangRegistry.match("wa running 5 min late")
+        assertNotNull(waText)
+        assertTrue(waText!!.targetUri.startsWith("https://api.whatsapp.com/send?text="))
+
+        assertNull(AppBangRegistry.match("yt "))
+        assertNull(AppBangRegistry.match("unknown bang query"))
+    }
+
+    @Test
+    fun snippetMatchingRanksExactThenPrefix() {
+        val snippets = listOf(
+            TextSnippet("1", "email", "Work Email", "alex@company.com"),
+            TextSnippet("2", "emailpersonal", "Personal Email", "alex@home.org"),
+            TextSnippet("3", "zoom", "Zoom Room", "https://zoom.us/j/12345")
+        )
+        val exact = AppBangRegistry.matchSnippets(";email", snippets)
+        assertEquals(2, exact.size)
+        assertEquals("1", exact.first().id)
+
+        val all = AppBangRegistry.matchSnippets(";", snippets)
+        assertEquals(3, all.size)
+    }
+
+    // ---- 2. Extended Units, Relative Time & Live FX ----
+
+    @Test
+    fun extendedUnitsSpeedAreaCookingAndDurationConvertAccurately() {
+        val speed = ExpressionEngine.evaluate("60 mph to km/h") as? ExpressionMatch.Answer
+        assertNotNull(speed)
+        assertTrue(speed!!.value.startsWith("96.56"))
+
+        val area = ExpressionEngine.evaluate("1 acres to sqft") as? ExpressionMatch.Answer
+        assertNotNull(area)
+        assertTrue(area!!.value.startsWith("43,560") || area.value.startsWith("43560"))
+
+        val cooking = ExpressionEngine.evaluate("2 cups to tbsp") as? ExpressionMatch.Answer
+        assertNotNull(cooking)
+        assertTrue(cooking!!.value.startsWith("32"))
+
+        val duration = ExpressionEngine.evaluate("2.5 hr to min") as? ExpressionMatch.Answer
+        assertNotNull(duration)
+        assertTrue(duration!!.value.startsWith("150"))
+    }
+
+    @Test
+    fun relativeTimePhrasesEvaluateDeterministically() {
+        val zone = ZoneId.of("UTC")
+        // Monday May 11, 2026 10:00 UTC
+        val now = Instant.parse("2026-05-11T10:00:00Z")
+
+        val forward = ExpressionEngine.evaluate("2h 30m from now", now = now, localZone = zone)
+            as? ExpressionMatch.Answer
+        assertNotNull(forward)
+        assertTrue(forward!!.value.contains("12:30"))
+
+        val past = ExpressionEngine.evaluate("45m ago", now = now, localZone = zone)
+            as? ExpressionMatch.Answer
+        assertNotNull(past)
+        assertTrue(past!!.value.contains("9:15"))
+
+        val nextFri = ExpressionEngine.evaluate("next friday", now = now, localZone = zone)
+            as? ExpressionMatch.Answer
+        assertNotNull(nextFri)
+        assertTrue(nextFri!!.value.contains("Fri"))
+        assertTrue(nextFri.detail.contains("4 days"))
+    }
+
+    @Test
+    fun cachedCurrencyConversionWorksOfflineOnceCached() {
+        assertTrue(ExpressionEngine.isCurrencyQuery("100 usd to inr"))
+        assertTrue(ExpressionEngine.isCurrencyQuery("$50 to eur"))
+        assertFalse(ExpressionEngine.isCurrencyQuery("100 km to mi"))
+
+        val fx = CachedFxRates(
+            base = "USD",
+            rates = mapOf("USD" to 1.0, "INR" to 83.5, "EUR" to 0.92),
+            fetchedAtMs = 1_000_000L
+        )
+        val inr = ExpressionEngine.evaluate("100 usd to inr", fxRates = fx) as? ExpressionMatch.Answer
+        assertNotNull(inr)
+        assertEquals("8,350.00 INR", inr!!.value)
+
+        val eur = ExpressionEngine.evaluate("$50 to eur", fxRates = fx) as? ExpressionMatch.Answer
+        assertNotNull(eur)
+        assertEquals("46.00 EUR", eur!!.value)
+
+        // When no cache exists, currency evaluation cleanly returns null without throwing
+        assertNull(ExpressionEngine.evaluate("100 usd to inr", fxRates = null))
+    }
+
+    // ---- 3. Event-Driven Context Modes ----
+
+    @Test
+    fun contextModesDefaultOffAndRespectIndividualToggles() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val nightCal = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.MAY, 11, 23, 15, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val activeMeeting = listOf(
+            CalendarEventItem(
+                eventId = 1L,
+                title = "Design Sync",
+                startMs = nightCal.timeInMillis - 5 * 60_000L,
+                endMs = nightCal.timeInMillis + 25 * 60_000L,
+                location = "",
+                meetingLink = null
+            )
+        )
+
+        // All toggles OFF by default -> zero automatic overrides
+        val defaults = OrbitPrefs()
+        val inactive = ContextModeEngine.evaluate(
+            prefs = defaults,
+            nowMs = nightCal.timeInMillis,
+            audioConnected = true,
+            calendarEvents = activeMeeting,
+            timeZone = tz
+        )
+        assertFalse(inactive.audioCommuteActive)
+        assertFalse(inactive.meetingWorkActive)
+        assertFalse(inactive.windDownActive)
+        assertEquals(FocusMode.ALL, inactive.effectiveFocusMode)
+        assertFalse(inactive.effectiveAutoMonochrome)
+
+        // Enable all 3 individual opt-in toggles
+        val enabled = defaults.copy(
+            contextAudioModeEnabled = true,
+            contextMeetingModeEnabled = true,
+            contextWindDownEnabled = true,
+            windDownStartHour = 22,
+            windDownEndHour = 6
+        )
+        val active = ContextModeEngine.evaluate(
+            prefs = enabled,
+            nowMs = nightCal.timeInMillis,
+            audioConnected = true,
+            calendarEvents = activeMeeting,
+            timeZone = tz
+        )
+        assertTrue(active.audioCommuteActive)
+        assertTrue(active.meetingWorkActive)
+        assertTrue(active.windDownActive)
+        assertEquals(FocusMode.WORK, active.effectiveFocusMode)
+        assertTrue(active.effectiveAutoMonochrome)
+        assertTrue(active.strictMindfulPause)
+
+        // Manual FocusMode takes precedence over Meeting auto-Work
+        val manualPersonal = ContextModeEngine.evaluate(
+            prefs = enabled.copy(focusMode = FocusMode.PERSONAL),
+            nowMs = nightCal.timeInMillis,
+            audioConnected = false,
+            calendarEvents = activeMeeting,
+            timeZone = tz
+        )
+        assertEquals(FocusMode.PERSONAL, manualPersonal.effectiveFocusMode)
+    }
+
+    @Test
+    fun windDownWindowHandlesOvernightWrapAndBoundaryMath() {
+        assertTrue(ContextModeEngine.isHourInWindow(22, 22, 6))
+        assertTrue(ContextModeEngine.isHourInWindow(2, 22, 6))
+        assertFalse(ContextModeEngine.isHourInWindow(6, 22, 6))
+        assertFalse(ContextModeEngine.isHourInWindow(14, 22, 6))
+
+        val tz = TimeZone.getTimeZone("UTC")
+        val at2100 = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.MAY, 11, 21, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val next = ContextModeEngine.nextWindDownBoundaryMs(
+            prefs = OrbitPrefs(contextWindDownEnabled = true, windDownStartHour = 22, windDownEndHour = 6),
+            nowMs = at2100,
+            timeZone = tz
+        )
+        assertNotNull(next)
+        assertEquals(at2100 + 60 * 60_000L, next!!)
+    }
+
+    // ---- 4. Smartspace Quiet Digest, Pinned Note & Weather Card ----
+
+    @Test
+    fun smartspaceFiltersQuietDigestAndRendersPinnedNoteAndOptInWeather() {
+        val now = 1_700_000_000_000L
+        val prefs = OrbitPrefs(
+            digestOnlyPackages = setOf("com.promo.shop"),
+            onlineFeaturesEnabled = true,
+            onlineWeatherEnabled = true,
+            weatherUseFahrenheit = false
+        )
+        val notifs = listOf(
+            ActiveNotificationItem(
+                key = "k_promo",
+                packageName = "com.promo.shop",
+                appLabel = "PromoShop",
+                title = "50% Off Flash Sale",
+                text = "Tap now!",
+                postTimeMs = now - 1000L,
+                priority = NotificationPriority.COMMUNICATION,
+                contentIntent = null
+            ),
+            ActiveNotificationItem(
+                key = "k_msg",
+                packageName = "com.chat.app",
+                appLabel = "Chat",
+                title = "Alex",
+                text = "Are we still on for lunch?",
+                postTimeMs = now - 500L,
+                priority = NotificationPriority.COMMUNICATION,
+                contentIntent = null,
+                canReply = true
+            )
+        )
+        val notes = listOf(
+            QuickNote(id = "n_priv", text = "Secret PIN", isTask = false, createdAtMs = now, pinned = true, isPrivate = true),
+            QuickNote(id = "n_pin", text = "Pick up groceries", isTask = true, createdAtMs = now, pinned = true, isPrivate = false)
+        )
+        val weather = CachedWeatherSnapshot(
+            locationLabel = "Seattle",
+            temperatureC = 18.0,
+            apparentTempC = 17.0,
+            weatherCode = 2,
+            precipitationProbPct = 35,
+            usAqi = 28,
+            isDay = true,
+            lat = 47.61,
+            lon = -122.33,
+            fetchedAtMs = now - 60_000L
+        )
+
+        val cards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = NotificationSnapshot(notifications = notifs),
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList(),
+            quickNotes = notes,
+            weatherSnapshot = weather
+        )
+
+        // Promo package excluded from Smartspace
+        assertTrue(cards.none { it is SmartspaceCard.LiveNotificationCard && it.packageName == "com.promo.shop" })
+        // Chat notification retained with canReply = true
+        val chatCard = cards.filterIsInstance<SmartspaceCard.LiveNotificationCard>().firstOrNull()
+        assertNotNull(chatCard)
+        assertTrue(chatCard!!.canReply)
+
+        // Pinned note card shows ONLY the non-private pinned note
+        val pinnedCard = cards.filterIsInstance<SmartspaceCard.PinnedNoteCard>().firstOrNull()
+        assertNotNull(pinnedCard)
+        assertEquals("n_pin", pinnedCard!!.noteId)
+        assertEquals("Pick up groceries", pinnedCard.text)
+
+        // Weather card shown because onlineFeaturesEnabled && onlineWeatherEnabled
+        val weatherCard = cards.filterIsInstance<SmartspaceCard.WeatherCard>().firstOrNull()
+        assertNotNull(weatherCard)
+        assertTrue(weatherCard!!.temperatureLabel.contains("18°C"))
+
+        // Turning master online toggle OFF hides WeatherCard immediately
+        val offlineCards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = prefs.copy(onlineFeaturesEnabled = false),
+            notifSnapshot = NotificationSnapshot(),
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList(),
+            quickNotes = emptyList(),
+            weatherSnapshot = weather
+        )
+        assertTrue(offlineCards.none { it is SmartspaceCard.WeatherCard })
+    }
+
+    // ---- 5. Tonight Snooze Math ----
+
+    @Test
+    fun tonightSnoozeTargets8PmOrNextMorning9Am() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val afternoon = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.MAY, 11, 14, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        // 14:00 -> 20:00 = 6 hours
+        assertEquals(6L * 60L * 60L * 1000L, OrbitNotificationListener.computeTonightSnoozeMs(afternoon, tz))
+
+        val lateNight = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.MAY, 11, 22, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        // 22:00 -> 09:00 next day = 11 hours
+        assertEquals(11L * 60L * 60L * 1000L, OrbitNotificationListener.computeTonightSnoozeMs(lateNight, tz))
+    }
+
+    // ---- 6. Online Cache Policy & Privacy Gate ----
+
+    @Test
+    fun onlineCachePolicyEnforcesTtlBackoffRoundingAndOptInGate() {
+        assertEquals(47.61, OnlineCachePolicy.roundCoarseCoordinate(47.60921), 0.0001)
+        assertEquals(-122.33, OnlineCachePolicy.roundCoarseCoordinate(-122.33284), 0.0001)
+
+        val now = 10_000_000L
+        val freshWeather = CachedWeatherSnapshot(
+            locationLabel = "Seattle",
+            temperatureC = 18.0,
+            apparentTempC = 17.0,
+            weatherCode = 0,
+            precipitationProbPct = 0,
+            usAqi = null,
+            isDay = true,
+            lat = 47.61,
+            lon = -122.33,
+            fetchedAtMs = now - 10 * 60_000L
+        )
+        val staleWeather = freshWeather.copy(fetchedAtMs = now - 46 * 60_000L)
+        assertFalse(OnlineCachePolicy.isWeatherStale(freshWeather, now))
+        assertTrue(OnlineCachePolicy.isWeatherStale(staleWeather, now))
+
+        val freshFx = CachedFxRates(base = "USD", rates = mapOf("EUR" to 0.9), fetchedAtMs = now - 2 * 3_600_000L)
+        val staleFx = freshFx.copy(fetchedAtMs = now - 7 * 3_600_000L)
+        assertFalse(OnlineCachePolicy.isFxStale(freshFx, now))
+        assertTrue(OnlineCachePolicy.isFxStale(staleFx, now))
+
+        assertTrue(OnlineCachePolicy.isInBackoff(now - 2 * 60_000L, now))
+        assertFalse(OnlineCachePolicy.isInBackoff(now - 11 * 60_000L, now))
+
+        // Master switch defaults OFF -> network strictly denied
+        assertFalse(OnlineCachePolicy.canPerformNetworkCall(OrbitPrefs(), networkAvailable = true, featureToggleEnabled = true))
+        assertTrue(OnlineCachePolicy.canPerformNetworkCall(OrbitPrefs(onlineFeaturesEnabled = true), networkAvailable = true, featureToggleEnabled = true))
+        assertFalse(OnlineCachePolicy.canPerformNetworkCall(OrbitPrefs(onlineFeaturesEnabled = true), networkAvailable = false, featureToggleEnabled = true))
+    }
+
+    // ---- 7. Backup Round-Trip & Usage Formatting ----
+
+    @Test
+    fun backupRoundTripPreservesSnippetsDigestAndSinglePinnedInvariant() {
+        val now = 1_700_000_000_000L
+        val prefs = OrbitPrefs(
+            digestOnlyPackages = setOf("com.promo.app", "  "),
+            contextWindDownEnabled = true,
+            windDownStartHour = 23,
+            windDownEndHour = 7
+        )
+        val notes = listOf(
+            QuickNote(id = "p1", text = "Secret", isTask = false, createdAtMs = now, pinned = true, isPrivate = true),
+            QuickNote(id = "n1", text = "First pin", isTask = true, createdAtMs = now, pinned = true, isPrivate = false),
+            QuickNote(id = "n2", text = "Second pin", isTask = false, createdAtMs = now, pinned = true, isPrivate = false)
+        )
+        val snippets = listOf(
+            TextSnippet("s1", ";Zoom", "My Zoom", "https://zoom.us/j/1")
+        )
+        val encoded = OrbitBackupManager.encodeBackup(prefs, OrbitLayout(), notes, snippets)
+        val decoded = OrbitBackupManager.decodeBackup(encoded)
+        assertNotNull(decoded)
+        assertEquals(setOf("com.promo.app"), decoded!!.prefs.digestOnlyPackages)
+        assertEquals(1, decoded.snippets.size)
+        assertEquals("zoom", decoded.snippets.first().trigger)
+
+        // Private note must never be pinned, and at most one non-private note stays pinned
+        assertFalse(decoded.notes.first { it.id == "p1" }.pinned)
+        assertEquals(1, decoded.notes.count { it.pinned })
+        assertTrue(decoded.notes.first { it.id == "n1" }.pinned)
+        assertFalse(decoded.notes.first { it.id == "n2" }.pinned)
+    }
+
+    @Test
+    fun usageAccessFormatterProducesReadableSummary() {
+        assertEquals(
+            "Used 42m today • 9 opens",
+            UsageAccessSource.formatDailyUsage(AppDailyUsage("com.app", 42 * 60_000L, 9))
+        )
+        assertEquals(
+            "Used 1h 15m today • 1 open",
+            UsageAccessSource.formatDailyUsage(AppDailyUsage("com.app", 75 * 60_000L, 1))
+        )
+        assertEquals(
+            "Used 0m today",
+            UsageAccessSource.formatDailyUsage(AppDailyUsage("com.app", 0L, 0))
+        )
+    }
+}

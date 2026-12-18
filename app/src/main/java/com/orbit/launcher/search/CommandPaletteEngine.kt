@@ -1,7 +1,9 @@
 package com.orbit.launcher.search
 
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.core.CachedFxRates
 import com.orbit.launcher.core.QuickNote
+import com.orbit.launcher.core.TextSnippet
 import com.orbit.launcher.smartspace.NotificationSnapshot
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -107,6 +109,8 @@ class CommandPaletteEngine(
     private val hiddenAppsProvider: () -> Set<String> = { emptySet() },
     private val aliasesProvider: () -> Map<String, String> = { emptyMap() },
     private val notesProvider: () -> List<QuickNote> = { emptyList() },
+    private val snippetsProvider: () -> List<TextSnippet> = { emptyList() },
+    private val fxRatesProvider: () -> CachedFxRates? = { null },
     private val backgroundDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val notificationSnapshotProvider: (() -> NotificationSnapshot)? = null,
@@ -130,6 +134,27 @@ class CommandPaletteEngine(
         // Explicit `/` slash command mode: instant, zero-noise command list
         if (SlashCommandRegistry.isSlashQuery(trimmed)) {
             onResults(SlashCommandRegistry.match(trimmed, pageCount = homePageCountProvider(), limit = 6))
+            return
+        }
+
+        // Explicit `;` snippet mode: instant local text snippet picker
+        if (trimmed.startsWith(";")) {
+            val matched = AppBangRegistry.matchSnippets(trimmed, snippetsProvider(), limit = 6)
+            if (matched.isNotEmpty()) {
+                onResults(matched.map { SearchResult.SnippetResult("snip_${it.id}", it) })
+            } else {
+                onResults(
+                    listOf(
+                        SearchResult.SystemCommand(
+                            id = "slash_${SlashCommandRegistry.CMD_MANAGE_SNIPPETS}",
+                            title = "Create Text Snippet",
+                            subtitle = "Save reusable ;trigger snippets (e.g. ;addr, ;email, ;zoom)",
+                            commandId = SlashCommandRegistry.CMD_MANAGE_SNIPPETS,
+                            isSlashCommand = true
+                        )
+                    )
+                )
+            }
             return
         }
 
@@ -230,8 +255,21 @@ class CommandPaletteEngine(
             }
         }
 
-        // Math, units, timezones, timers, alarms
-        when (val expr = ExpressionEngine.evaluate(query)) {
+        // Zero-network App Bangs (`yt `, `maps `, `gpt `, `amz `, `wa `, `wiki `, `sp `, `r `)
+        val bang = AppBangRegistry.match(query)
+        if (bang != null) {
+            out += SearchResult.AppBangAction(
+                id = "bang_${bang.bangId}_${bang.query}",
+                bangId = bang.bangId,
+                appTitle = bang.appTitle,
+                query = bang.query,
+                targetUri = bang.targetUri,
+                preferredPackage = bang.preferredPackage
+            )
+        }
+
+        // Math, units, timezones, relative dates, cached FX, timers, alarms
+        when (val expr = ExpressionEngine.evaluate(query, fxRates = fxRatesProvider())) {
             is ExpressionMatch.Answer -> {
                 out += SearchResult.Calculation("calc_$query", query, expr.value, expr.detail)
             }
@@ -284,12 +322,12 @@ class CommandPaletteEngine(
             }
         }
 
-        // Saved quick notes
+        // Saved public quick notes (private vault notes are excluded from normal search)
         val qLower = query.lowercase()
         if (qLower.length >= 2) {
             notesProvider()
                 .asSequence()
-                .filter { it.text.lowercase().contains(qLower) }
+                .filter { !it.isPrivate && it.text.lowercase().contains(qLower) }
                 .take(4)
                 .mapTo(out) { SearchResult.NoteResult("note_${it.id}", it) }
         }
@@ -307,12 +345,16 @@ class CommandPaletteEngine(
     }
 
     private fun sortAndBudget(items: List<SearchResult>): List<SearchResult> {
+        val dedupedById = LinkedHashMap<String, SearchResult>(items.size)
+        for (item in items) {
+            dedupedById[item.id] = item
+        }
         val instant = ArrayList<SearchResult>()
         val apps = ArrayList<SearchResult.AppResult>()
         val content = ArrayList<SearchResult>()
         val fallbackWeb = ArrayList<SearchResult.WebSearch>()
 
-        for (item in items) {
+        for (item in dedupedById.values) {
             when {
                 item.sectionRank == 0 -> instant += item
                 item is SearchResult.AppResult -> apps += item

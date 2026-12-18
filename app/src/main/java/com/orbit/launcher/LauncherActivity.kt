@@ -49,6 +49,7 @@ import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
+import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.core.WallpaperDepthEngine
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.keepactive.KeepActiveService
@@ -56,6 +57,7 @@ import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.search.ClipboardVault
 import com.orbit.launcher.search.CommandPaletteOverlay
 import com.orbit.launcher.search.GoogleSearchHelper
+import com.orbit.launcher.search.SnippetManagerSheet
 import com.orbit.launcher.search.SystemCommands
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceCard
@@ -79,6 +81,7 @@ import com.orbit.launcher.workspace.HomeCockpitView
 import com.orbit.launcher.workspace.MindfulPauseOverlay
 import com.orbit.launcher.workspace.PageIndicatorView
 import com.orbit.launcher.workspace.PageManagerOverlay
+import com.orbit.launcher.workspace.PrivateVaultController
 import com.orbit.launcher.workspace.TapToMoveOverlay
 import com.orbit.launcher.workspace.WorkspaceActionsCoordinator
 import com.orbit.launcher.workspace.WorkspaceDragController
@@ -118,12 +121,14 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var workspaceActions: WorkspaceActionsCoordinator
     private lateinit var itemPopupCoordinator: LauncherItemPopupCoordinator
     private lateinit var gestureDispatcher: HomeGestureDispatcher
+    private lateinit var privateVaultController: PrivateVaultController
 
     private val clipboardVault = ClipboardVault()
     private val homePageViews = LinkedHashMap<String, HomeCockpitView>()
     private val editModeUndoStack = EditModeUndoStack()
     private var latestSmartspaceCards: List<SmartspaceCard> = emptyList()
     private var latestRenderPayload: RenderPayload? = null
+    private var usageRecentStorageKeys: List<String> = emptyList()
 
     private lateinit var editAddPageCard: EditAddPageCardView
     private var feedPageEnabled: Boolean = true
@@ -392,6 +397,15 @@ class LauncherActivity : AppCompatActivity() {
             startTapToMove = { pending -> startTapToMove(pending) }
         )
 
+        privateVaultController = PrivateVaultController(
+            activity = this,
+            store = graph.store,
+            iconPipeline = graph.iconPipeline,
+            paletteProvider = { OrbitTheme.resolve(this) },
+            appsProvider = { graph.catalog.snapshot.value.apps },
+            onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) }
+        )
+
         gestureDispatcher = HomeGestureDispatcher(
             context = this,
             prefsProvider = { graph.store.prefs.value },
@@ -401,6 +415,7 @@ class LauncherActivity : AppCompatActivity() {
             onCycleFocusMode = { cycleFocusMode() },
             onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
             onOpenAudioOutput = { workspaceActions.openAudioSheet() },
+            onOpenPrivateVault = { privateVaultController.requestUnlock() },
             onOpenAppByKey = { key ->
                 val entry = graph.catalog.find(key) ?: return@HomeGestureDispatcher false
                 launchAppWithMindfulCheck(entry, rootFrame)
@@ -992,6 +1007,31 @@ class LauncherActivity : AppCompatActivity() {
                 if (isFeedVisibleNow()) {
                     graph.smartspace.audioOutputSource.acquireUiDiscovery("feed")
                 }
+                // Phase 9: Lazy opt-in weather refresh (no-op if OFF or cache < 45m) & throttled Usage Access MRU
+                val currentPrefs = graph.store.prefs.value
+                if (currentPrefs.onlineFeaturesEnabled && currentPrefs.onlineWeatherEnabled) {
+                    lifecycleScope.launch {
+                        graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false)
+                    }
+                }
+                if (currentPrefs.usageAccessEnabled && UsageAccessSource.hasPermission(this@LauncherActivity)) {
+                    lifecycleScope.launch {
+                        val recentKeys = withContext(Dispatchers.IO) {
+                            val pkgs = UsageAccessSource.getRecentForegroundPackages(this@LauncherActivity)
+                            val byPkg = graph.catalog.snapshot.value.apps.associateBy { it.key.packageName }
+                            pkgs.mapNotNull { pkg -> byPkg[pkg]?.key?.storageKey }
+                        }
+                        if (recentKeys != usageRecentStorageKeys) {
+                            usageRecentStorageKeys = recentKeys
+                            latestRenderPayload?.let { payload ->
+                                renderDock(payload, filteredBadgesFor(payload))
+                                drawerDataDirty = true
+                            }
+                        }
+                    }
+                } else if (usageRecentStorageKeys.isNotEmpty()) {
+                    usageRecentStorageKeys = emptyList()
+                }
             }
             pendingPostFrameStartRunnable = startRunnable
             rootFrame.post(startRunnable)
@@ -1038,6 +1078,7 @@ class LauncherActivity : AppCompatActivity() {
         if (::dragController.isInitialized) dragController.cancelDrag()
         if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.dismissImmediate()
         if (::smartspaceNotifOverlay.isInitialized) smartspaceNotifOverlay.dismissImmediate()
+        if (::privateVaultController.isInitialized) privateVaultController.lock()
         if (::widgetPickerOverlay.isInitialized) widgetPickerOverlay.dismissImmediate()
         if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {
             tapToMoveOverlay.dismiss()
@@ -1270,6 +1311,25 @@ class LauncherActivity : AppCompatActivity() {
             graph.store.addQuickNote(text, isTask = false)
         }
         paletteOverlay.onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) }
+        paletteOverlay.onOpenPrivateVault = { privateVaultController.requestUnlock() }
+        paletteOverlay.onManageSnippets = {
+            SnippetManagerSheet.show(this, OrbitTheme.resolve(this), graph.store)
+        }
+        smartspaceNotifOverlay.isPackageInDigest = { pkg ->
+            pkg in graph.store.prefs.value.digestOnlyPackages
+        }
+        smartspaceNotifOverlay.onToggleDigestPackage = { pkg, appLabel, inDigest ->
+            graph.store.updatePrefs { p ->
+                val next = if (inDigest) p.digestOnlyPackages + pkg else p.digestOnlyPackages - pkg
+                p.copy(digestOnlyPackages = next)
+            }
+            val label = appLabel.ifBlank { "App" }
+            Toast.makeText(
+                this,
+                if (inDigest) "$label moved to Feed Quiet Digest" else "$label restored to Smartspace",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
 
         drawerSheet.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
         drawerSheet.onSelectFocusMode = { mode ->
@@ -1321,7 +1381,12 @@ class LauncherActivity : AppCompatActivity() {
             }
         }
         feedPane.onToggleNoteDone = { id -> graph.store.toggleNoteDone(id) }
+        feedPane.onToggleNotePinned = { id -> graph.store.toggleNotePinned(id) }
         feedPane.onDeleteNote = { id -> graph.store.deleteNote(id) }
+        feedPane.onRemoveDigestPackage = { pkg ->
+            graph.store.updatePrefs { p -> p.copy(digestOnlyPackages = p.digestOnlyPackages - pkg) }
+            Toast.makeText(this, "Restored to Smartspace", Toast.LENGTH_SHORT).show()
+        }
         feedPane.onPickFeedWidget = { widgetCoordinator.beginPickWidget(WidgetTarget.FEED) }
         feedPane.onRemoveFeedWidget = {
             val oldId = graph.store.layout.value.feedWidgetId
@@ -1646,6 +1711,18 @@ class LauncherActivity : AppCompatActivity() {
         view.smartspaceView.onExpandAppNotifications = { pkg, anchorRectInWindow ->
             openSmartspaceNotificationExpansion(pkg, anchorRectInWindow)
         }
+        view.smartspaceView.onTogglePinnedNoteDone = { id -> graph.store.toggleNoteDone(id) }
+        view.smartspaceView.onUnpinNote = { id -> graph.store.toggleNotePinned(id) }
+        view.smartspaceView.onRefreshWeather = {
+            lifecycleScope.launch {
+                val ok = graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
+                Toast.makeText(
+                    this@LauncherActivity,
+                    if (ok) "Weather updated" else "Weather up to date or offline",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
         val currentPrefs = graph.store.prefs.value
         view.setSmartspacePosition(currentPrefs.smartspacePosition)
         if (isPrimary) {
@@ -1955,8 +2032,13 @@ class LauncherActivity : AppCompatActivity() {
         if (!feedDataDirty) return
         feedDataDirty = false
         latestRenderPayload?.let { payload ->
-            feedPane.updateFocusMode(payload.prefs.focusMode)
+            val eff = effectivePrefs(payload.prefs)
+            feedPane.updateFocusMode(eff.focusMode)
             feedPane.updateFeedWidget(payload.layout.feedWidgetId)
+            feedPane.updateQuietDigest(
+                OrbitNotificationListener.snapshot.value.notifications,
+                payload.prefs.digestOnlyPackages
+            )
         }
         feedPane.updateAgenda(graph.smartspace.calendarSource.events.value)
         feedPane.updateMedia(graph.smartspace.mediaSource.media.value)
@@ -2052,8 +2134,9 @@ class LauncherActivity : AppCompatActivity() {
                             return@collect
                         }
 
+                        val effPrefs = effectivePrefs(payload.prefs)
                         val iconStyleChanged = graph.iconPipeline.updateStyle(
-                            IconRenderStyle.from(payload.prefs, currentPalette)
+                            IconRenderStyle.from(effPrefs, currentPalette)
                         )
                         blurEngine.setEnabled(payload.prefs.blurEnabled)
                         if (::wallpaperDepthEngine.isInitialized) {
@@ -2061,8 +2144,8 @@ class LauncherActivity : AppCompatActivity() {
                             wallpaperDepthEngine.setZoomEnabled(payload.prefs.blurEnabled)
                         }
                         if (iconStyleChanged) {
-                            drawerSheet.applyTheme(currentPalette, payload.prefs)
-                            paletteOverlay.applyTheme(currentPalette, payload.prefs)
+                            drawerSheet.applyTheme(currentPalette, effPrefs)
+                            paletteOverlay.applyTheme(currentPalette, effPrefs)
                             dockView.applyPalette(currentPalette)
                         }
                         val pages = payload.layout.effectivePages()
@@ -2083,7 +2166,7 @@ class LauncherActivity : AppCompatActivity() {
                                 layout = payload.layout,
                                 catalog = graph.catalog,
                                 iconPipeline = graph.iconPipeline,
-                                prefs = payload.prefs,
+                                prefs = effPrefs,
                                 badges = filteredBadges
                             )
                         }
@@ -2134,6 +2217,30 @@ class LauncherActivity : AppCompatActivity() {
                     OrbitNotificationListener.snapshot.collect { snap ->
                         if (::smartspaceNotifOverlay.isInitialized && smartspaceNotifOverlay.isOpen) {
                             smartspaceNotifOverlay.updateSnapshot(snap)
+                        }
+                        if (isFeedVisibleNow()) {
+                            feedPane.updateQuietDigest(
+                                snap.notifications,
+                                graph.store.prefs.value.digestOnlyPackages
+                            )
+                        } else {
+                            feedDataDirty = true
+                        }
+                    }
+                }
+
+                launch {
+                    graph.smartspace.contextModes.collect {
+                        homeResumeFilter.invalidate()
+                        applyPaletteToAll()
+                        latestRenderPayload?.let { payload ->
+                            val filteredBadges = filteredBadgesFor(payload)
+                            renderDock(payload, filteredBadges)
+                            if (isFeedVisibleNow()) {
+                                feedPane.updateFocusMode(effectivePrefs(payload.prefs).focusMode)
+                            } else {
+                                feedDataDirty = true
+                            }
                         }
                     }
                 }
@@ -2243,7 +2350,7 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun applyPaletteToAll() {
         val palette = OrbitTheme.resolve(this)
-        val prefs = graph.store.prefs.value
+        val prefs = effectivePrefs(graph.store.prefs.value)
         val iconStyleChanged = graph.iconPipeline.updateStyle(IconRenderStyle.from(prefs, palette))
         homePageViews.values.forEach { it.applyPalette(palette) }
         if (::editAddPageCard.isInitialized) editAddPageCard.applyPalette(palette)
@@ -2267,6 +2374,7 @@ class LauncherActivity : AppCompatActivity() {
         if (iconStyleChanged) {
             homeResumeFilter.invalidate()
             latestRenderPayload?.let { payload ->
+                val eff = effectivePrefs(payload.prefs)
                 val filteredBadges = filteredBadgesFor(payload)
                 renderDock(payload, filteredBadges)
                 payload.layout.effectivePages().forEachIndexed { idx, page ->
@@ -2275,7 +2383,7 @@ class LauncherActivity : AppCompatActivity() {
                         layout = payload.layout,
                         catalog = graph.catalog,
                         iconPipeline = graph.iconPipeline,
-                        prefs = payload.prefs,
+                        prefs = eff,
                         badges = filteredBadges
                     )
                 }
@@ -2283,31 +2391,85 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
+    private fun effectivePrefs(raw: OrbitPrefs): OrbitPrefs {
+        val modes = graph.smartspace.contextModes.value
+        val effFocus = modes.effectiveFocusMode
+        val effAutoMono = modes.effectiveAutoMonochrome
+        val effThemed = raw.themedIcons || effAutoMono
+        val effAudioDock = raw.smartAudioDockEnabled || modes.preferAudioDock
+        return if (effFocus == raw.focusMode &&
+            effAutoMono == raw.autoMonochrome &&
+            effThemed == raw.themedIcons &&
+            effAudioDock == raw.smartAudioDockEnabled
+        ) {
+            raw
+        } else {
+            raw.copy(
+                focusMode = effFocus,
+                autoMonochrome = effAutoMono,
+                themedIcons = effThemed,
+                smartAudioDockEnabled = effAudioDock
+            )
+        }
+    }
+
+    private fun mergedRecentLaunches(payload: RenderPayload): List<String> {
+        if (!payload.prefs.usageAccessEnabled || usageRecentStorageKeys.isEmpty()) {
+            return payload.recentLaunches
+        }
+        return (usageRecentStorageKeys + payload.recentLaunches).distinct().take(20)
+    }
+
     private fun launchAppWithMindfulCheck(entry: AppEntry, source: View?) {
         val prefs = graph.store.prefs.value
         val pkg = entry.key.packageName
         if (pkg in prefs.mindfulPackages && !graph.mindfulTimer.hasActiveGraceFor(pkg)) {
-            mindfulPauseOverlay.open(entry, source, graph.iconPipeline)
+            val strict = graph.smartspace.contextModes.value.strictMindfulPause
+            if (prefs.usageAccessEnabled && UsageAccessSource.hasPermission(this)) {
+                lifecycleScope.launch {
+                    val summary = withContext(Dispatchers.IO) {
+                        UsageAccessSource.getTodayUsageForPackage(this@LauncherActivity, pkg)
+                            ?.let { UsageAccessSource.formatDailyUsage(it) }
+                    }
+                    mindfulPauseOverlay.open(
+                        entry = entry,
+                        anchor = source,
+                        iconPipeline = graph.iconPipeline,
+                        dailyUsageSummary = summary,
+                        strictMode = strict
+                    )
+                }
+            } else {
+                mindfulPauseOverlay.open(
+                    entry = entry,
+                    anchor = source,
+                    iconPipeline = graph.iconPipeline,
+                    dailyUsageSummary = null,
+                    strictMode = strict
+                )
+            }
             return
         }
         graph.appLauncher.launch(entry, source)
     }
 
     private fun filteredBadgesFor(payload: RenderPayload): Map<String, Int> {
-        if (payload.prefs.focusMode == FocusMode.ALL || payload.badges.isEmpty()) return payload.badges
+        val effFocus = effectivePrefs(payload.prefs).focusMode
+        if (effFocus == FocusMode.ALL || payload.badges.isEmpty()) return payload.badges
         val workPackages = payload.catalog.apps
             .asSequence()
             .filter { it.profile == ProfileKind.WORK }
             .mapTo(HashSet()) { it.key.packageName }
         return FocusModeFilter.filterBadges(
             badges = payload.badges,
-            focusMode = payload.prefs.focusMode,
+            focusMode = effFocus,
             workPackages = workPackages,
             mindfulPackages = payload.prefs.mindfulPackages
         )
     }
 
     private fun renderDock(payload: RenderPayload, badges: Map<String, Int>) {
+        val eff = effectivePrefs(payload.prefs)
         val btConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
         val activeMediaPkg = graph.smartspace.mediaSource.media.value?.packageName
         homeResumeFilter.recordDockRendered(btConnected, activeMediaPkg)
@@ -2319,9 +2481,9 @@ class LauncherActivity : AppCompatActivity() {
             layout = payload.layout,
             catalog = graph.catalog,
             iconPipeline = graph.iconPipeline,
-            prefs = payload.prefs,
+            prefs = eff,
             badges = badges,
-            recentLaunches = payload.recentLaunches,
+            recentLaunches = mergedRecentLaunches(payload),
             launchCounts = payload.counts,
             routineStats = payload.routineStats,
             bluetoothAudioConnected = btConnected,

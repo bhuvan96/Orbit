@@ -82,6 +82,9 @@ class SmartspaceView @JvmOverloads constructor(
     var onResumeKeepActive: (() -> Unit)? = null
     var onExtendKeepActive: (() -> Unit)? = null
     var onExpandAppNotifications: ((packageName: String, anchorRectInWindow: Rect) -> Unit)? = null
+    var onTogglePinnedNoteDone: ((String) -> Unit)? = null
+    var onUnpinNote: ((String) -> Unit)? = null
+    var onRefreshWeather: (() -> Unit)? = null
 
     init {
         orientation = VERTICAL
@@ -580,6 +583,15 @@ class SmartspaceView @JvmOverloads constructor(
                             expandAction()
                         }
                     }
+                } else if (card.canReply && card.packageName.isNotBlank() && onExpandAppNotifications != null) {
+                    outputChipWrap.visibility = VISIBLE
+                    outputChip.text = "Reply"
+                    outputChipWrap.contentDescription = "Quick reply or snooze ${card.appLabel}"
+                    outputChipWrap.setOnClickListener {
+                        if (!pillContainer.wasRecentHorizontalMotion()) {
+                            expandAction()
+                        }
+                    }
                 } else if (card.extraCount > 0) {
                     subtitleView.text = if (card.text.isNotBlank()) {
                         "${card.appLabel} (+${card.extraCount}) • ${card.text}"
@@ -618,6 +630,71 @@ class SmartspaceView @JvmOverloads constructor(
                             OrbitNotificationListener.dismissNotification(card.key)
                         }
                     }
+                }
+                if (card.packageName.isNotBlank() && onExpandAppNotifications != null) {
+                    pillContainer.setOnLongClickListener {
+                        if (!pillContainer.wasRecentHorizontalMotion()) {
+                            expandAction()
+                            true
+                        } else false
+                    }
+                }
+            }
+
+            is SmartspaceCard.PinnedNoteCard -> {
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_pin))
+                val prefix = when {
+                    card.isTask && card.done -> "☑ "
+                    card.isTask -> "☐ "
+                    else -> ""
+                }
+                titleView.text = "$prefix${card.text}"
+                subtitleView.text = if (card.isTask) {
+                    if (card.done) "Pinned task • Completed" else "Pinned task • Tap to check off"
+                } else {
+                    "Pinned note • Tap to copy"
+                }
+                subtitleView.visibility = VISIBLE
+
+                actionChipWrap.visibility = VISIBLE
+                actionChip.text = if (card.isTask) {
+                    if (card.done) "Undo" else "Done"
+                } else {
+                    "Copy"
+                }
+                actionChipWrap.contentDescription = if (card.isTask) "Toggle pinned task done" else "Copy pinned note"
+                val primaryNoteAction = {
+                    OrbitUi.haptic(this, HapticPreset.CONFIRM)
+                    if (card.isTask) {
+                        onTogglePinnedNoteDone?.invoke(card.noteId)
+                    } else {
+                        context.getSystemService(android.content.ClipboardManager::class.java)
+                            ?.setPrimaryClip(android.content.ClipData.newPlainText("Pinned Note", card.text))
+                        android.widget.Toast.makeText(context, "Copied pinned note", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+                actionChipWrap.setOnClickListener { primaryNoteAction() }
+                pillContainer.setOnClickListener { primaryNoteAction() }
+
+                dismissChipWrap.visibility = VISIBLE
+                dismissChipWrap.contentDescription = "Unpin note from Smartspace"
+                dismissChipWrap.setOnClickListener {
+                    if (!pillContainer.wasRecentHorizontalMotion()) {
+                        OrbitUi.haptic(it, HapticPreset.TICK)
+                        onUnpinNote?.invoke(card.noteId)
+                    }
+                }
+            }
+
+            is SmartspaceCard.WeatherCard -> {
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_weather))
+                titleView.text = "${card.temperatureLabel} • ${card.conditionLabel}"
+                subtitleView.text = card.detailLabel
+                subtitleView.visibility = VISIBLE
+                pillContainer.contentDescription = "${card.temperatureLabel} ${card.conditionLabel} in ${card.locationLabel}. Tap to refresh."
+                pillContainer.setOnClickListener {
+                    OrbitUi.haptic(it, HapticPreset.TICK)
+                    onRefreshWeather?.invoke()
                 }
             }
 

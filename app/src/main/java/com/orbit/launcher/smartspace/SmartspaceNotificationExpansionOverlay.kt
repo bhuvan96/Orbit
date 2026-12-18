@@ -11,11 +11,15 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -48,6 +52,8 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
     private val appIconView = ImageView(context)
     private val appTitleView = TextView(context)
     private val countPill = TextView(context)
+    private val digestTouchWrap = FrameLayout(context)
+    private val digestPill = TextView(context)
     private val clearAllTouchWrap = FrameLayout(context)
     private val clearAllPill = TextView(context)
     private val headerDivider = View(context)
@@ -56,11 +62,16 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var activePackageName: String = ""
+    private var activeAppLabel: String = ""
     private var activeAnchorRect: Rect = Rect()
     private var openAboveAnchor: Boolean = false
     private var lastRenderedSignature: String = ""
+    private var expandedReplyKey: String? = null
+    private var expandedSnoozeKey: String? = null
 
     var onDismissed: (() -> Unit)? = null
+    var isPackageInDigest: ((String) -> Boolean)? = null
+    var onToggleDigestPackage: ((packageName: String, appLabel: String, inDigest: Boolean) -> Unit)? = null
 
     val isOpen: Boolean get() = visibility == VISIBLE
 
@@ -126,16 +137,53 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
         )
 
-        // Flexible spacer pushing Clear all cleanly to the trailing edge
+        // Flexible spacer pushing Digest & Clear all cleanly to the trailing edge
         headerRow.addView(
             View(context),
             LinearLayout.LayoutParams(0, 1, 1f)
+        )
+
+        digestPill.apply {
+            text = "Digest"
+            textSize = 11.8f
+            gravity = Gravity.CENTER
+            isDuplicateParentStateEnabled = true
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        digestTouchWrap.apply {
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Route this app to Quiet Digest in Feed"
+            addView(
+                digestPill,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            )
+            setOnClickListener {
+                val pkg = activePackageName
+                if (pkg.isBlank()) return@setOnClickListener
+                val nextInDigest = !(isPackageInDigest?.invoke(pkg) ?: false)
+                OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                onToggleDigestPackage?.invoke(pkg, activeAppLabel.ifBlank { pkg }, nextInDigest)
+                updateDigestPillAppearance(nextInDigest)
+                if (nextInDigest) {
+                    Toast.makeText(context, "${activeAppLabel.ifBlank { pkg }} moved to Quiet Digest", Toast.LENGTH_SHORT).show()
+                    dismiss()
+                }
+            }
+        }
+        headerRow.addView(
+            digestTouchWrap,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { marginEnd = dp(2) }
         )
 
         clearAllPill.apply {
             text = "Clear all"
             textSize = 12.5f
             gravity = Gravity.CENTER
+            isDuplicateParentStateEnabled = true
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
@@ -231,7 +279,21 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             strokePx = dp(1)
         )
         clearAllPill.setTextColor(palette.primary)
+        updateDigestPillAppearance(isPackageInDigest?.invoke(activePackageName) ?: false)
         headerDivider.setBackgroundColor((0x2E shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+    }
+
+    private fun updateDigestPillAppearance(inDigest: Boolean) {
+        digestPill.text = if (inDigest) "In Digest" else "Digest"
+        digestPill.background = OrbitUi.rippleCard(
+            fillColor = if (inDigest) palette.primaryContainer else palette.surfaceContainerHighest,
+            radiusPx = dp(16).toFloat(),
+            palette = palette,
+            strokeColor = (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF),
+            strokePx = dp(1)
+        )
+        digestPill.setTextColor(if (inDigest) palette.onPrimaryContainer else palette.onSurfaceVariant)
+        digestTouchWrap.visibility = if (onToggleDigestPackage != null) VISIBLE else GONE
     }
 
     fun show(
@@ -248,8 +310,11 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         }
 
         activePackageName = packageName
+        activeAppLabel = curated.appLabel
         activeAnchorRect = Rect(anchorRect)
         lastRenderedSignature = ""
+        expandedReplyKey = null
+        expandedSnoozeKey = null
 
         bindAppIcon(packageName, appIconBitmap, appIconDrawable)
         styleCardChrome()
@@ -327,8 +392,12 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
 
     fun dismiss() {
         if (!isOpen) return
+        hideKeyboard()
         activePackageName = ""
+        activeAppLabel = ""
         lastRenderedSignature = ""
+        expandedReplyKey = null
+        expandedSnoozeKey = null
         val slideOffset = if (openAboveAnchor) dp(10).toFloat() else -dp(10).toFloat()
         scrim.animate().cancel()
         scrim.animate().alpha(0f).setDuration(140L).start()
@@ -352,8 +421,12 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
 
     fun dismissImmediate() {
         val wasOpen = isOpen
+        hideKeyboard()
         activePackageName = ""
+        activeAppLabel = ""
         lastRenderedSignature = ""
+        expandedReplyKey = null
+        expandedSnoozeKey = null
         scrim.animate().cancel()
         card.animate().cancel()
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
@@ -369,6 +442,11 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         if (wasOpen) {
             onDismissed?.invoke()
         }
+    }
+
+    private fun hideKeyboard() {
+        val imm = context.getSystemService(InputMethodManager::class.java)
+        imm?.hideSoftInputFromWindow(windowToken, 0)
     }
 
     fun onPredictiveBackStart() {
@@ -423,13 +501,15 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
     }
 
     private fun buildSignature(curated: CuratedAppNotifications): String {
-        val sb = StringBuilder(128)
+        val sb = StringBuilder(160)
         sb.append(curated.appLabel).append('|').append(curated.totalCount).append('|')
+            .append(expandedReplyKey).append('|').append(expandedSnoozeKey).append('|')
         for (g in curated.groups) {
             sb.append(g.section.ordinal).append(':')
             for (item in g.items) {
                 sb.append(item.key).append('#').append(item.title).append('#')
-                    .append(item.text).append('#').append(item.postTimeMs).append(';')
+                    .append(item.text).append('#').append(item.postTimeMs)
+                    .append('#').append(item.canReply).append(';')
             }
         }
         return sb.toString()
@@ -496,12 +576,8 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         nowMs: Long,
         isLast: Boolean
     ): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(4), dp(10))
-            isClickable = true
-            isFocusable = true
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
             background = OrbitUi.rippleCard(
                 fillColor = palette.surface,
                 radiusPx = dp(16).toFloat(),
@@ -509,6 +585,8 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
                 strokeColor = (0x26 shl 24) or (palette.outlineVariant and 0x00FFFFFF),
                 strokePx = dp(1)
             )
+            isClickable = true
+            isFocusable = true
             setOnClickListener {
                 OrbitUi.haptic(it, HapticPreset.TAP)
                 val launched = PendingIntentHelper.sendOrLaunchPackage(
@@ -521,6 +599,12 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
                     OrbitNotificationListener.dismissNotification(item.key)
                 }
             }
+        }
+
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(4), dp(6))
         }
 
         val textCol = LinearLayout(context).apply {
@@ -600,6 +684,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
                 text = "×"
                 textSize = 15f
                 gravity = Gravity.CENTER
+                isDuplicateParentStateEnabled = true
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onSurfaceVariant)
                 background = OrbitUi.rippleCard(
@@ -618,7 +703,152 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             )
         }
 
-        return row.apply {
+        container.addView(
+            row,
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        )
+
+        // Action strip: inline Quick-Reply (if RemoteInput present) + 1-tap Snooze
+        val actionStrip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), dp(2))
+        }
+
+        if (item.canReply) {
+            val isReplying = expandedReplyKey == item.key
+            actionStrip.addView(
+                buildRowActionChip(
+                    label = if (isReplying) "Cancel reply" else "Reply",
+                    highlighted = isReplying,
+                    cd = "Reply inline to ${item.title.ifBlank { item.appLabel }}"
+                ) {
+                    OrbitUi.haptic(it, HapticPreset.TICK)
+                    expandedReplyKey = if (isReplying) null else item.key
+                    expandedSnoozeKey = null
+                    lastRenderedSignature = ""
+                    updateSnapshot(OrbitNotificationListener.snapshot.value)
+                }
+            )
+        }
+
+        val isSnoozing = expandedSnoozeKey == item.key
+        actionStrip.addView(
+            buildRowActionChip(
+                label = if (isSnoozing) "Snooze ▾" else "Snooze",
+                highlighted = isSnoozing,
+                cd = "Snooze notification"
+            ) {
+                OrbitUi.haptic(it, HapticPreset.TICK)
+                expandedSnoozeKey = if (isSnoozing) null else item.key
+                expandedReplyKey = null
+                lastRenderedSignature = ""
+                updateSnapshot(OrbitNotificationListener.snapshot.value)
+            }
+        )
+
+        container.addView(
+            actionStrip,
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        )
+
+        // Inline Snooze duration selector (15m / 1h / Tonight)
+        if (isSnoozing) {
+            val snoozeRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), 0, dp(8), dp(6))
+            }
+            val options = listOf(
+                "15m" to 15L * 60L * 1000L,
+                "1h" to 60L * 60L * 1000L,
+                "Tonight" to OrbitNotificationListener.computeTonightSnoozeMs(nowMs)
+            )
+            for ((label, durationMs) in options) {
+                snoozeRow.addView(
+                    buildRowActionChip(
+                        label = label,
+                        highlighted = true,
+                        cd = "Snooze for $label"
+                    ) {
+                        OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                        expandedSnoozeKey = null
+                        OrbitNotificationListener.snoozeNotification(item.key, durationMs)
+                        Toast.makeText(context, "Snoozed for $label", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+            container.addView(
+                snoozeRow,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            )
+        }
+
+        // Inline RemoteInput Quick-Reply composer
+        if (item.canReply && expandedReplyKey == item.key) {
+            val replyRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(2), dp(8), dp(10))
+            }
+            val input = EditText(context).apply {
+                hint = item.replyHint ?: "Reply…"
+                textSize = 13.5f
+                setTextColor(palette.onSurface)
+                setHintTextColor(palette.onSurfaceVariant)
+                maxLines = 3
+                imeOptions = EditorInfo.IME_ACTION_SEND
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(palette.surfaceContainerHighest)
+                    setStroke(dp(1), (0x44 shl 24) or (palette.primary and 0x00FFFFFF))
+                }
+            }
+            fun submitReply() {
+                val msg = input.text?.toString()?.trim().orEmpty()
+                if (msg.isEmpty()) return
+                val sent = OrbitNotificationListener.sendInlineReply(context, item.key, msg)
+                if (sent) {
+                    OrbitUi.haptic(input, HapticPreset.CONFIRM)
+                    hideKeyboard()
+                    expandedReplyKey = null
+                    Toast.makeText(context, "Reply sent", Toast.LENGTH_SHORT).show()
+                    lastRenderedSignature = ""
+                    updateSnapshot(OrbitNotificationListener.snapshot.value)
+                } else {
+                    Toast.makeText(context, "Reply action unavailable", Toast.LENGTH_SHORT).show()
+                }
+            }
+            input.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    submitReply()
+                    true
+                } else false
+            }
+            replyRow.addView(
+                input,
+                LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
+            )
+            replyRow.addView(
+                buildRowActionChip(
+                    label = "Send",
+                    highlighted = true,
+                    cd = "Send reply"
+                ) { submitReply() }
+            )
+            container.addView(
+                replyRow,
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            )
+            input.post {
+                input.requestFocus()
+                val imm = context.getSystemService(InputMethodManager::class.java)
+                imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+
+        return container.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT
@@ -626,6 +856,41 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
                 if (!isLast) bottomMargin = dp(6)
             }
         }
+    }
+
+    private fun buildRowActionChip(
+        label: String,
+        highlighted: Boolean,
+        cd: String,
+        onClick: (View) -> Unit
+    ): View {
+        val wrap = FrameLayout(context).apply {
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            isClickable = true
+            isFocusable = true
+            contentDescription = cd
+            setOnClickListener(onClick)
+        }
+        val pill = TextView(context).apply {
+            text = label
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            isDuplicateParentStateEnabled = true
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setTextColor(if (highlighted) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            background = OrbitUi.rippleCard(
+                fillColor = if (highlighted) palette.primaryContainer else palette.surfaceContainerHighest,
+                radiusPx = dp(12).toFloat(),
+                palette = palette
+            )
+        }
+        wrap.addView(pill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        wrap.layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply {
+            marginEnd = dp(2)
+        }
+        return wrap
     }
 
     private fun positionCardRelativeToAnchor(): Pair<Int, Int> {

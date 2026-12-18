@@ -1,0 +1,456 @@
+package com.orbit.launcher.core
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.core.content.ContextCompat
+import com.orbit.launcher.search.AsyncSearchProvider
+import com.orbit.launcher.search.ExpressionEngine
+import com.orbit.launcher.search.ExpressionMatch
+import com.orbit.launcher.search.SearchResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/**
+ * Pure Kotlin TTL, backoff, and coordinate privacy policy for Phase 9 opt-in online features.
+ * Tested directly in JVM unit tests.
+ */
+object OnlineCachePolicy {
+    const val WEATHER_TTL_MS: Long = 45L * 60L * 1000L // 45 minutes
+    const val FX_TTL_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
+    const val FAILURE_BACKOFF_MS: Long = 10L * 60L * 1000L // 10 minutes
+    const val PASSIVE_LOCATION_MAX_AGE_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
+
+    /** Rounds latitude/longitude to 2 decimals (~1.1 km neighborhood grid) before leaving device. */
+    fun roundCoarseCoordinate(value: Double): Double = (value * 100.0).roundToInt() / 100.0
+
+    fun isWeatherStale(cache: CachedWeatherSnapshot?, nowMs: Long): Boolean {
+        if (cache == null) return true
+        return (nowMs - cache.fetchedAtMs) >= WEATHER_TTL_MS
+    }
+
+    fun isFxStale(cache: CachedFxRates?, nowMs: Long): Boolean {
+        if (cache == null || cache.rates.isEmpty()) return true
+        return (nowMs - cache.fetchedAtMs) >= FX_TTL_MS
+    }
+
+    fun isInBackoff(lastFailureMs: Long, nowMs: Long): Boolean {
+        return lastFailureMs > 0L && (nowMs - lastFailureMs) < FAILURE_BACKOFF_MS
+    }
+
+    fun canPerformNetworkCall(
+        prefs: OrbitPrefs,
+        networkAvailable: Boolean,
+        featureToggleEnabled: Boolean
+    ): Boolean {
+        return prefs.onlineFeaturesEnabled && featureToggleEnabled && networkAvailable
+    }
+}
+
+data class GeocodedCity(
+    val displayName: String,
+    val latitude: Double,
+    val longitude: Double
+)
+
+/**
+ * Opt-in, keyless, zero-polling HTTPS engine for Weather/Rain/AQI (Open-Meteo),
+ * Live Currency FX rates (Frankfurter), and explicit `? <topic>` Instant Answers (Wikipedia).
+ *
+ * Battery & Privacy invariants:
+ * - Master switch [OrbitPrefs.onlineFeaturesEnabled] defaults to `false`: zero sockets opened when OFF.
+ * - Zero background WorkManager/AlarmManager polling; network only runs on Home resume (if stale >45m)
+ *   or explicit user action (`? <topic>`, currency query, manual refresh button).
+ * - Location reads ONLY `LocationManager.PASSIVE_PROVIDER` / `NETWORK_PROVIDER` `getLastKnownLocation`
+ *   — NEVER activates GPS radio, NEVER calls `requestLocationUpdates`, and rounds coordinates to ~1.1 km.
+ * - Strict 3.5s connect/read timeouts and 10-minute failure backoff so flaky links never burn battery.
+ */
+class OnlineFeaturesEngine(
+    private val context: Context,
+    private val store: OrbitStore
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val weatherMutex = Mutex()
+    private val fxMutex = Mutex()
+
+    @Volatile
+    private var lastWeatherFailureMs: Long = 0L
+
+    @Volatile
+    private var lastFxFailureMs: Long = 0L
+
+    fun hasCoarseLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun isNetworkAvailable(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Resolves coordinates strictly passively (last-known passive/network fix only — zero GPS wake),
+     * falling back cleanly to the user's saved manual city coordinates.
+     */
+    @SuppressLint("MissingPermission")
+    private fun resolveCoordinates(prefs: OrbitPrefs): Triple<Double, Double, String>? {
+        if (prefs.passiveLocationEnabled && hasCoarseLocationPermission()) {
+            val lm = context.getSystemService(LocationManager::class.java)
+            if (lm != null) {
+                val now = System.currentTimeMillis()
+                val candidates = listOf(LocationManager.PASSIVE_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                    .mapNotNull { provider ->
+                        runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
+                    }
+                    .filter { loc -> loc.time > 0L && (now - loc.time) <= OnlineCachePolicy.PASSIVE_LOCATION_MAX_AGE_MS }
+                    .sortedByDescending { it.time }
+
+                val best: Location? = candidates.firstOrNull()
+                if (best != null) {
+                    val lat = OnlineCachePolicy.roundCoarseCoordinate(best.latitude)
+                    val lon = OnlineCachePolicy.roundCoarseCoordinate(best.longitude)
+                    val label = prefs.manualWeatherCity.ifBlank { "Nearby" }
+                    return Triple(lat, lon, label)
+                }
+            }
+        }
+        val manualLat = prefs.manualWeatherLat
+        val manualLon = prefs.manualWeatherLon
+        if (manualLat != null && manualLon != null) {
+            return Triple(
+                OnlineCachePolicy.roundCoarseCoordinate(manualLat),
+                OnlineCachePolicy.roundCoarseCoordinate(manualLon),
+                prefs.manualWeatherCity.ifBlank { "Saved City" }
+            )
+        }
+        return null
+    }
+
+    /**
+     * Refreshes weather snapshot if opt-in weather is enabled and cache is stale (or [force] is true).
+     * Returns true if a fresh snapshot was saved.
+     */
+    suspend fun refreshWeatherIfNeeded(force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val prefs = store.prefs.value
+        val now = System.currentTimeMillis()
+        if (!OnlineCachePolicy.canPerformNetworkCall(prefs, isNetworkAvailable(), prefs.onlineWeatherEnabled)) {
+            return@withContext false
+        }
+        if (!force && !OnlineCachePolicy.isWeatherStale(store.weatherCache.value, now)) {
+            return@withContext false
+        }
+        if (!force && OnlineCachePolicy.isInBackoff(lastWeatherFailureMs, now)) {
+            return@withContext false
+        }
+
+        weatherMutex.withLock {
+            val innerNow = System.currentTimeMillis()
+            if (!force && !OnlineCachePolicy.isWeatherStale(store.weatherCache.value, innerNow)) {
+                return@withLock false
+            }
+            val coords = resolveCoordinates(store.prefs.value) ?: return@withLock false
+            val (lat, lon, locationLabel) = coords
+
+            val weatherUrl = String.format(
+                Locale.US,
+                "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=precipitation_probability&forecast_days=1",
+                lat,
+                lon
+            )
+            val body = httpGet(weatherUrl)
+            if (body == null) {
+                lastWeatherFailureMs = System.currentTimeMillis()
+                return@withLock false
+            }
+
+            val parsed = runCatching {
+                val root = json.parseToJsonElement(body).jsonObject
+                val current = root["current"]?.jsonObject ?: return@runCatching null
+                val tempC = current["temperature_2m"]?.jsonPrimitive?.doubleOrNull ?: return@runCatching null
+                val feelsC = current["apparent_temperature"]?.jsonPrimitive?.doubleOrNull ?: tempC
+                val code = current["weather_code"]?.jsonPrimitive?.intOrNull ?: 0
+                val isDay = (current["is_day"]?.jsonPrimitive?.intOrNull ?: 1) == 1
+
+                val precipArr = root["hourly"]?.jsonObject?.get("precipitation_probability")?.jsonArray
+                val maxRainPct = precipArr
+                    ?.take(6)
+                    ?.mapNotNull { it.jsonPrimitive.intOrNull }
+                    ?.maxOrNull() ?: 0
+
+                // Best-effort AQI lookup (optional, never blocks weather card)
+                val aqiUrl = String.format(
+                    Locale.US,
+                    "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.2f&longitude=%.2f&current=us_aqi",
+                    lat,
+                    lon
+                )
+                val usAqi = httpGet(aqiUrl)?.let { aqiBody ->
+                    runCatching {
+                        json.parseToJsonElement(aqiBody).jsonObject["current"]
+                            ?.jsonObject?.get("us_aqi")?.jsonPrimitive?.intOrNull
+                    }.getOrNull()
+                }
+
+                CachedWeatherSnapshot(
+                    locationLabel = locationLabel,
+                    temperatureC = tempC,
+                    apparentTempC = feelsC,
+                    weatherCode = code,
+                    precipitationProbPct = maxRainPct.coerceIn(0, 100),
+                    usAqi = usAqi,
+                    isDay = isDay,
+                    lat = lat,
+                    lon = lon,
+                    fetchedAtMs = System.currentTimeMillis()
+                )
+            }.getOrNull()
+
+            if (parsed != null) {
+                lastWeatherFailureMs = 0L
+                store.saveWeatherCache(parsed)
+                true
+            } else {
+                lastWeatherFailureMs = System.currentTimeMillis()
+                false
+            }
+        }
+    }
+
+    /**
+     * Resolves a human-entered city name to coarse coordinates via Open-Meteo Geocoding API once
+     * so manual weather requires zero location permissions.
+     */
+    suspend fun geocodeCity(cityQuery: String): GeocodedCity? = withContext(Dispatchers.IO) {
+        val prefs = store.prefs.value
+        val trimmed = cityQuery.trim()
+        if (trimmed.length < 2) return@withContext null
+        if (!OnlineCachePolicy.canPerformNetworkCall(prefs, isNetworkAvailable(), featureToggleEnabled = true)) {
+            return@withContext null
+        }
+        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=en&format=json"
+        val body = httpGet(url) ?: return@withContext null
+        runCatching {
+            val first = json.parseToJsonElement(body).jsonObject["results"]
+                ?.jsonArray?.firstOrNull()?.jsonObject ?: return@runCatching null
+            val name = first["name"]?.jsonPrimitive?.content ?: trimmed
+            val admin1 = first["admin1"]?.jsonPrimitive?.content.orEmpty()
+            val countryCode = first["country_code"]?.jsonPrimitive?.content.orEmpty()
+            val lat = first["latitude"]?.jsonPrimitive?.doubleOrNull ?: return@runCatching null
+            val lon = first["longitude"]?.jsonPrimitive?.doubleOrNull ?: return@runCatching null
+            val display = listOf(name, admin1.ifBlank { countryCode }).filter { it.isNotBlank() }.joinToString(", ")
+            GeocodedCity(
+                displayName = display,
+                latitude = OnlineCachePolicy.roundCoarseCoordinate(lat),
+                longitude = OnlineCachePolicy.roundCoarseCoordinate(lon)
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Fetches USD-based FX rates from Frankfurter (ECB rates, keyless) on-demand when a currency
+     * query is typed and the 6-hour disk cache is missing or stale.
+     */
+    suspend fun ensureFreshFxRates(force: Boolean = false): CachedFxRates? = withContext(Dispatchers.IO) {
+        val cached = store.fxCache.value
+        val now = System.currentTimeMillis()
+        if (!force && !OnlineCachePolicy.isFxStale(cached, now)) return@withContext cached
+        val prefs = store.prefs.value
+        if (!OnlineCachePolicy.canPerformNetworkCall(prefs, isNetworkAvailable(), prefs.onlineAnswersEnabled)) {
+            return@withContext cached
+        }
+        if (!force && OnlineCachePolicy.isInBackoff(lastFxFailureMs, now)) {
+            return@withContext cached
+        }
+
+        fxMutex.withLock {
+            val innerCached = store.fxCache.value
+            val innerNow = System.currentTimeMillis()
+            if (!force && !OnlineCachePolicy.isFxStale(innerCached, innerNow)) return@withLock innerCached
+
+            val body = httpGet("https://api.frankfurter.app/latest?from=USD")
+            if (body == null) {
+                lastFxFailureMs = System.currentTimeMillis()
+                return@withLock innerCached
+            }
+
+            val parsed = runCatching {
+                val root = json.parseToJsonElement(body).jsonObject
+                val ratesObj = root["rates"]?.jsonObject ?: return@runCatching null
+                val map = HashMap<String, Double>(ratesObj.size + 1)
+                map["USD"] = 1.0
+                for ((code, elem) in ratesObj) {
+                    val v = elem.jsonPrimitive.doubleOrNull
+                    if (v != null && v > 0.0) map[code.uppercase(Locale.US)] = v
+                }
+                if (map.size <= 1) return@runCatching null
+                val dateLabel = root["date"]?.jsonPrimitive?.content.orEmpty()
+                CachedFxRates(
+                    base = "USD",
+                    rates = map,
+                    dateLabel = dateLabel,
+                    fetchedAtMs = System.currentTimeMillis()
+                )
+            }.getOrNull()
+
+            if (parsed != null) {
+                lastFxFailureMs = 0L
+                store.saveFxCache(parsed)
+                parsed
+            } else {
+                lastFxFailureMs = System.currentTimeMillis()
+                innerCached
+            }
+        }
+    }
+
+    /**
+     * Fetches a concise Wikipedia REST summary ONLY when explicitly prefixed with `? <topic>`
+     * and both `onlineFeaturesEnabled` and `onlineAnswersEnabled` are ON.
+     */
+    suspend fun fetchInstantAnswer(topic: String): SearchResult.InstantAnswer? = withContext(Dispatchers.IO) {
+        val prefs = store.prefs.value
+        if (!OnlineCachePolicy.canPerformNetworkCall(prefs, isNetworkAvailable(), prefs.onlineAnswersEnabled)) {
+            return@withContext null
+        }
+        val clean = topic.trim()
+        if (clean.length < 2) return@withContext null
+
+        val slug = URLEncoder.encode(clean.replace(' ', '_'), "UTF-8")
+        val body = httpGet("https://en.wikipedia.org/api/rest_v1/page/summary/$slug")
+            ?: return@withContext null
+
+        runCatching {
+            val root = json.parseToJsonElement(body).jsonObject
+            val title = root["title"]?.jsonPrimitive?.content ?: clean
+            val extract = root["extract"]?.jsonPrimitive?.content?.trim().orEmpty()
+            if (extract.isEmpty()) return@runCatching null
+            val pageUrl = root["content_urls"]?.jsonObject
+                ?.get("mobile")?.jsonObject
+                ?.get("page")?.jsonPrimitive?.content
+                ?: root["content_urls"]?.jsonObject
+                    ?.get("desktop")?.jsonObject
+                    ?.get("page")?.jsonPrimitive?.content
+            SearchResult.InstantAnswer(
+                id = "wiki_${title.lowercase(Locale.US)}",
+                title = title,
+                summary = extract,
+                sourceLabel = "Wikipedia",
+                url = pageUrl
+            )
+        }.getOrNull()
+    }
+
+    private fun httpGet(urlString: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "OrbitLauncher/1.0 (Android; privacy-first)")
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode !in 200..299) return null
+            BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                val sb = StringBuilder(1024)
+                var total = 0
+                val buf = CharArray(1024)
+                while (true) {
+                    val read = reader.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_RESPONSE_CHARS) break
+                    sb.append(buf, 0, read)
+                }
+                sb.toString()
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    companion object {
+        private const val TIMEOUT_MS = 3_500
+        private const val MAX_RESPONSE_CHARS = 128_000
+    }
+}
+
+/**
+ * Async Command Palette provider for opt-in online queries:
+ * - Explicit `? <topic>` -> Wikipedia instant summary card.
+ * - Live currency query (e.g. `100 usd to inr`) -> refreshes 6h FX cache on-demand if missing/stale.
+ *
+ * Normal searches NEVER trigger any network request.
+ */
+class OnlinePaletteAsyncProvider(
+    private val onlineEngine: OnlineFeaturesEngine,
+    private val store: OrbitStore
+) : AsyncSearchProvider {
+
+    override suspend fun search(query: String): List<SearchResult> {
+        val prefs = store.prefs.value
+        if (!prefs.onlineFeaturesEnabled || !prefs.onlineAnswersEnabled) return emptyList()
+        val trimmed = query.trim()
+
+        // 1. Explicit `? <topic>` instant answer
+        if (trimmed.startsWith("?")) {
+            val topic = trimmed.removePrefix("?").trim()
+            if (topic.length < 2) return emptyList()
+            val answer = onlineEngine.fetchInstantAnswer(topic) ?: return emptyList()
+            return listOf(answer)
+        }
+
+        // 2. Live currency conversion when cache was missing or stale
+        if (ExpressionEngine.isCurrencyQuery(trimmed)) {
+            val before = store.fxCache.value
+            val now = System.currentTimeMillis()
+            if (before == null || OnlineCachePolicy.isFxStale(before, now)) {
+                val fresh = onlineEngine.ensureFreshFxRates(force = false) ?: return emptyList()
+                val match = ExpressionEngine.evaluateCurrency(trimmed, fresh) as? ExpressionMatch.Answer
+                    ?: return emptyList()
+                return listOf(
+                    SearchResult.Calculation(
+                        id = "calc_$trimmed",
+                        query = trimmed,
+                        formattedResult = match.value,
+                        subtitle = match.detail
+                    )
+                )
+            }
+        }
+
+        return emptyList()
+    }
+}

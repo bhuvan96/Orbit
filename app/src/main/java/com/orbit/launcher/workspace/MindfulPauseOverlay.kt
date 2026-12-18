@@ -41,6 +41,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
     private val iconView = ImageView(context)
     private val titleView = TextView(context)
     private val subtitleView = TextView(context)
+    private val usageBadgeView = TextView(context)
     private val breathTrack = FrameLayout(context)
     private val breathFill = View(context)
     private val stayFocusedBtn = TextView(context)
@@ -96,6 +97,20 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         }
         card.addView(titleView)
         card.addView(subtitleView)
+
+        usageBadgeView.apply {
+            textSize = 12f
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            visibility = GONE
+        }
+        card.addView(usageBadgeView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            bottomMargin = dp(12)
+        })
 
         breathTrack.apply {
             clipToOutline = true
@@ -192,6 +207,11 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         )
         titleView.setTextColor(palette.onSurface)
         subtitleView.setTextColor(palette.onSurfaceVariant)
+        usageBadgeView.background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(palette.primaryContainer)
+        }
+        usageBadgeView.setTextColor(palette.onPrimaryContainer)
         breathTrack.background = GradientDrawable().apply {
             cornerRadius = dp(3).toFloat()
             setColor(palette.surfaceContainerHighest)
@@ -222,16 +242,32 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         }
     }
 
-    fun open(entry: AppEntry, anchor: View?, iconPipeline: IconPipeline) {
+    fun open(
+        entry: AppEntry,
+        anchor: View?,
+        iconPipeline: IconPipeline,
+        dailyUsageSummary: String? = null,
+        strictMode: Boolean = false
+    ) {
         PlatformCapabilities.requestHighRefreshRate(this)
         pendingEntry = entry
         pendingAnchor = anchor
         titleView.text = "Pause before ${entry.label}"
-        subtitleView.text = "Take a 2-second breath — is opening this intentional?"
+        subtitleView.text = if (strictMode) {
+            "Night Wind-Down is active — take a slower breath before opening."
+        } else {
+            "Take a 2-second breath — is opening this intentional?"
+        }
+        if (!dailyUsageSummary.isNullOrBlank()) {
+            usageBadgeView.text = dailyUsageSummary
+            usageBadgeView.visibility = VISIBLE
+        } else {
+            usageBadgeView.visibility = GONE
+        }
         stayFocusedBtn.text = "Stay Focused"
         open5mBtn.text = "Open 5m"
         open15mBtn.text = "Open 15m"
-        openOnceBtn.visibility = VISIBLE
+        openOnceBtn.visibility = if (strictMode) GONE else VISIBLE
         breathTrack.visibility = VISIBLE
         iconView.visibility = VISIBLE
         overlayHintBtn.visibility = if (Settings.canDrawOverlays(context)) GONE else VISIBLE
@@ -257,7 +293,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
 
         breathAnimator?.cancel()
         breathAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2200L
+            duration = if (strictMode) 3200L else 2200L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val frac = anim.animatedValue as Float
@@ -268,7 +304,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
                     }
                     breathFill.requestLayout()
                 }
-                if (frac >= 0.85f && !openOnceBtn.isEnabled) {
+                if (frac >= 0.85f && !open5mBtn.isEnabled) {
                     setActionsReady(true)
                 }
             }
@@ -293,6 +329,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         open5mBtn.text = "+5 min"
         open15mBtn.text = "+15 min"
         openOnceBtn.visibility = GONE
+        usageBadgeView.visibility = GONE
         breathTrack.visibility = GONE
         overlayHintBtn.visibility = GONE
         if (entry != null) {

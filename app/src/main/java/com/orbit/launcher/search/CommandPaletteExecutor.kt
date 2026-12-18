@@ -32,6 +32,8 @@ internal class CommandPaletteExecutor(
     private val onJumpToPageProvider: () -> ((Int) -> Unit)? = { null },
     private val onOpenFeedProvider: () -> (() -> Unit)? = { null },
     private val onOpenDrawerProvider: () -> (() -> Unit)? = { null },
+    private val onOpenPrivateVaultProvider: () -> (() -> Unit)? = { null },
+    private val onManageSnippetsProvider: () -> (() -> Unit)? = { null },
     private val onLaunchAppProvider: () -> ((AppEntry, View) -> Unit)?
 ) {
 
@@ -77,6 +79,39 @@ internal class CommandPaletteExecutor(
                 ).show()
                 onClose()
             }
+            is SearchResult.AppBangAction -> {
+                val uri = Uri.parse(item.targetUri)
+                val launchedDirect = item.preferredPackage?.let { pkg ->
+                    val targeted = Intent(Intent.ACTION_VIEW, uri).apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching {
+                        context.startActivity(targeted)
+                        true
+                    }.getOrDefault(false)
+                } ?: false
+                if (!launchedDirect) {
+                    appLauncher?.safeStartIntent(Intent(Intent.ACTION_VIEW, uri))
+                }
+                onClose()
+            }
+            is SearchResult.SnippetResult -> {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText(item.snippet.label, item.snippet.body))
+                Toast.makeText(context, "Copied ;${item.snippet.trigger}", Toast.LENGTH_SHORT).show()
+                onClose()
+            }
+            is SearchResult.InstantAnswer -> {
+                if (!item.url.isNullOrBlank()) {
+                    appLauncher?.safeStartIntent(Intent(Intent.ACTION_VIEW, Uri.parse(item.url)))
+                } else {
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText(item.title, item.summary))
+                    Toast.makeText(context, "Copied answer", Toast.LENGTH_SHORT).show()
+                }
+                onClose()
+            }
             is SearchResult.SystemCommand -> {
                 val jumpIdx = SlashCommandRegistry.parseJumpPageIndex(item.commandId)
                 when {
@@ -85,6 +120,8 @@ internal class CommandPaletteExecutor(
                     item.commandId == SlashCommandRegistry.CMD_TOGGLE_EDIT -> onToggleEditModeProvider()?.invoke()
                     item.commandId == SlashCommandRegistry.CMD_OPEN_FEED -> onOpenFeedProvider()?.invoke()
                     item.commandId == SlashCommandRegistry.CMD_OPEN_DRAWER -> onOpenDrawerProvider()?.invoke()
+                    item.commandId == SlashCommandRegistry.CMD_OPEN_VAULT -> onOpenPrivateVaultProvider()?.invoke()
+                    item.commandId == SlashCommandRegistry.CMD_MANAGE_SNIPPETS -> onManageSnippetsProvider()?.invoke()
                     item.commandId == "audio_output" -> onOpenAudioOutputProvider()?.invoke() ?: SystemCommands.execute(context, item.commandId)
                     item.commandId == "focus_all" -> onSelectFocusModeProvider()?.invoke(FocusMode.ALL)
                     item.commandId == "focus_work" -> onSelectFocusModeProvider()?.invoke(FocusMode.WORK)

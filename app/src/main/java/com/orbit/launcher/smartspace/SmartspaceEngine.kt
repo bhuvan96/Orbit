@@ -7,6 +7,8 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.orbit.launcher.core.ActiveContextModes
+import com.orbit.launcher.core.ContextModeEngine
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.keepactive.KeepActiveRegistry
@@ -98,6 +100,11 @@ object SmartspaceBoundaryScheduler {
             if (alarmEnd > nowMs && alarmEnd < earliest) earliest = alarmEnd
         }
 
+        val windDownAt = ContextModeEngine.nextWindDownBoundaryMs(prefs, nowMs, timeZone)
+        if (windDownAt != null && windDownAt > nowMs && windDownAt < earliest) {
+            earliest = windDownAt
+        }
+
         return earliest
     }
 
@@ -163,6 +170,26 @@ class SmartspaceEngine(
     private val batteryFlow: StateFlow<BatteryStatusInfo?> =
         localSignalsSource?.battery ?: MutableStateFlow(null)
 
+    val contextModes: StateFlow<ActiveContextModes> = combine(
+        store.prefs,
+        calendarSource.events,
+        audioOutputSource.snapshot,
+        bluetoothSource.devices,
+        clockTick
+    ) { prefs, events, audioOut, btDevices, _ ->
+        val audioConnected = audioOut.activeKind != AudioRouteKind.PHONE || btDevices.isNotEmpty()
+        ContextModeEngine.evaluate(
+            prefs = prefs,
+            nowMs = System.currentTimeMillis(),
+            audioConnected = audioConnected,
+            calendarEvents = events
+        )
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 1000L),
+        initialValue = ActiveContextModes()
+    )
+
     val cards: StateFlow<List<SmartspaceCard>> = combine(
         combine(
             store.prefs,
@@ -182,9 +209,14 @@ class SmartspaceEngine(
             alarmFlow,
             ::Triple
         ),
-        batteryFlow,
+        combine(
+            batteryFlow,
+            store.notes,
+            store.weatherCache,
+            ::Triple
+        ),
         clockTick
-    ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), batt, _ ->
+    ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), (batt, notes, weather), _ ->
         val nowMs = System.currentTimeMillis()
         if (active) {
             audioOutputSource.setMediaDiscoveryActive(media != null)
@@ -201,7 +233,9 @@ class SmartspaceEngine(
             mindfulSession = mindful,
             keepActiveSession = keepActive,
             nextAlarm = alarm,
-            batteryStatus = batt
+            batteryStatus = batt,
+            quickNotes = notes,
+            weatherSnapshot = weather
         )
     }.stateIn(
         scope = scope,

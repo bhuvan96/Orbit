@@ -6,6 +6,8 @@ import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppLauncher
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.core.NoteAttachmentStore
+import com.orbit.launcher.core.OnlineFeaturesEngine
+import com.orbit.launcher.core.OnlinePaletteAsyncProvider
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.screenshot.ScreenshotWatcher
 import com.orbit.launcher.search.CommandPaletteEngine
@@ -65,12 +67,15 @@ class AppGraph(app: Application) {
         context = app
     )
     val screenshotWatcher = ScreenshotWatcher(app) { store.prefs.value }
+    val onlineFeaturesEngine = OnlineFeaturesEngine(app, store)
+    private val onlinePaletteProvider = OnlinePaletteAsyncProvider(onlineFeaturesEngine, store)
 
     val commandPaletteEngine = CommandPaletteEngine(
         scope = processScope,
         asyncProviders = listOf(
             shortcutSearchProvider,
-            ContactSearchProvider(app)
+            ContactSearchProvider(app),
+            onlinePaletteProvider
         ),
         appsProvider = { catalog.snapshot.value.apps },
         launchCountsProvider = { store.launchCounts.value },
@@ -78,6 +83,8 @@ class AppGraph(app: Application) {
         hiddenAppsProvider = { store.prefs.value.hiddenApps },
         aliasesProvider = { store.prefs.value.appAliases },
         notesProvider = { store.notes.value },
+        snippetsProvider = { store.snippets.value },
+        fxRatesProvider = { store.fxCache.value },
         notificationSnapshotProvider = { OrbitNotificationListener.snapshot.value },
         homePageCountProvider = { store.layout.value.effectivePages().size }
     )

@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.pm.ShortcutInfo
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.core.QuickNote
+import com.orbit.launcher.core.TextSnippet
 
 data class NotificationEntry(
     val key: String,
@@ -45,6 +46,34 @@ sealed interface SearchResult {
         override val id: String,
         val text: String,
         val isTask: Boolean
+    ) : SearchResult {
+        override val sectionRank: Int = 0
+    }
+
+    data class AppBangAction(
+        override val id: String,
+        val bangId: String,
+        val appTitle: String,
+        val query: String,
+        val targetUri: String,
+        val preferredPackage: String? = null
+    ) : SearchResult {
+        override val sectionRank: Int = 0
+    }
+
+    data class SnippetResult(
+        override val id: String,
+        val snippet: TextSnippet
+    ) : SearchResult {
+        override val sectionRank: Int = 0
+    }
+
+    data class InstantAnswer(
+        override val id: String,
+        val title: String,
+        val summary: String,
+        val sourceLabel: String,
+        val url: String? = null
     ) : SearchResult {
         override val sectionRank: Int = 0
     }

@@ -1,14 +1,17 @@
 package com.orbit.launcher.smartspace
 
 import android.app.PendingIntent
+import com.orbit.launcher.core.CachedWeatherSnapshot
 import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.keepactive.KeepActiveSession
 import com.orbit.launcher.keepactive.KeepActiveStatus
 import com.orbit.launcher.mindful.MindfulTimerSession
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 sealed interface SmartspaceCard {
     val priorityRank: Int
@@ -88,10 +91,32 @@ sealed interface SmartspaceCard {
         val postTimeMs: Long = 0L,
         val extraCount: Int = 0,
         val priority: NotificationPriority = NotificationPriority.NORMAL,
-        val hasAnyClearable: Boolean = isClearable || autoCancel
+        val hasAnyClearable: Boolean = isClearable || autoCancel,
+        val canReply: Boolean = false
     ) : SmartspaceCard {
         override val priorityRank: Int = 3
         override val id: String = if (packageName.isNotBlank()) "notif_pkg_$packageName" else "notif_$key"
+    }
+
+    data class PinnedNoteCard(
+        val noteId: String,
+        val text: String,
+        val isTask: Boolean,
+        val done: Boolean
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 3
+        override val id: String = "pinned_note_$noteId"
+    }
+
+    data class WeatherCard(
+        val locationLabel: String,
+        val temperatureLabel: String,
+        val conditionLabel: String,
+        val detailLabel: String,
+        val fetchedAtMs: Long
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 4
+        override val id: String = "weather_card"
     }
 
     data class UpcomingEventCard(
@@ -296,6 +321,21 @@ object SmartspacePrioritizer {
         return "At $timeFmt"
     }
 
+    fun weatherCodeLabel(code: Int): String = when (code) {
+        0 -> "Clear"
+        1 -> "Mainly clear"
+        2 -> "Partly cloudy"
+        3 -> "Overcast"
+        45, 48 -> "Foggy"
+        51, 53, 55, 56, 57 -> "Drizzle"
+        61, 63, 65, 66, 67 -> "Rain"
+        71, 73, 75, 77 -> "Snow"
+        80, 81, 82 -> "Showers"
+        85, 86 -> "Snow showers"
+        95, 96, 99 -> "Thunderstorm"
+        else -> "Weather"
+    }
+
     fun buildCards(
         nowMs: Long,
         prefs: OrbitPrefs,
@@ -307,9 +347,11 @@ object SmartspacePrioritizer {
         mindfulSession: MindfulTimerSession? = null,
         keepActiveSession: KeepActiveSession? = null,
         nextAlarm: NextAlarmInfo? = null,
-        batteryStatus: BatteryStatusInfo? = null
+        batteryStatus: BatteryStatusInfo? = null,
+        quickNotes: List<QuickNote> = emptyList(),
+        weatherSnapshot: CachedWeatherSnapshot? = null
     ): List<SmartspaceCard> {
-        val cards = ArrayList<SmartspaceCard>(8)
+        val cards = ArrayList<SmartspaceCard>(10)
 
         // 0a. Active Keep-Active presence session
         if (keepActiveSession != null && keepActiveSession.expiresAtMs > nowMs) {
@@ -394,12 +436,13 @@ object SmartspacePrioritizer {
             )
         }
 
-        // 3. Up to 3 distinct apps as swipeable notification cards, curated strictly by
-        //    Important (Communication -> Normal) -> News -> Suggested -> Promotions -> Other,
-        //    then most recent timestamp.
+        // 3a. Up to 3 distinct apps as swipeable notification cards, excluding Quiet Digest packages,
+        //     curated strictly by Important (Communication -> Normal) -> News -> Suggested -> Promotions -> Other.
         if (prefs.smartspaceShowNotifications && notifSnapshot.notifications.isNotEmpty()) {
+            val digestSet = prefs.digestOnlyPackages
             val groupedByApp = LinkedHashMap<String, MutableList<ActiveNotificationItem>>()
             for (item in notifSnapshot.notifications) {
+                if (item.packageName in digestSet) continue
                 val bucket = item.packageName.ifBlank { item.key }
                 groupedByApp.getOrPut(bucket) { ArrayList() }.add(item)
             }
@@ -432,9 +475,43 @@ object SmartspacePrioritizer {
                     postTimeMs = lead.postTimeMs,
                     extraCount = (group.count - 1).coerceAtLeast(0),
                     priority = lead.priority,
-                    hasAnyClearable = group.hasAnyClearable
+                    hasAnyClearable = group.hasAnyClearable,
+                    canReply = lead.canReply
                 )
             }
+        }
+
+        // 3b. Pinned Quick Note / Checklist Card (non-private)
+        val pinnedNote = quickNotes.firstOrNull { it.pinned && !it.isPrivate && it.text.isNotBlank() }
+        if (pinnedNote != null) {
+            cards += SmartspaceCard.PinnedNoteCard(
+                noteId = pinnedNote.id,
+                text = pinnedNote.text,
+                isTask = pinnedNote.isTask,
+                done = pinnedNote.done
+            )
+        }
+
+        // 4a. Opt-in cached Weather & AQI card (rendered strictly when Online Features & Weather are enabled)
+        if (prefs.onlineFeaturesEnabled && prefs.onlineWeatherEnabled && weatherSnapshot != null) {
+            val tempVal = if (prefs.weatherUseFahrenheit) {
+                "${(weatherSnapshot.temperatureC * 9.0 / 5.0 + 32.0).roundToInt()}°F"
+            } else {
+                "${weatherSnapshot.temperatureC.roundToInt()}°C"
+            }
+            val cond = weatherCodeLabel(weatherSnapshot.weatherCode)
+            val details = buildList {
+                if (weatherSnapshot.locationLabel.isNotBlank()) add(weatherSnapshot.locationLabel)
+                weatherSnapshot.precipitationProbPct?.takeIf { it > 0 }?.let { add("Rain $it%") }
+                weatherSnapshot.usAqi?.takeIf { it > 0 }?.let { add("AQI $it") }
+            }.joinToString(" • ").ifBlank { "Tap to refresh" }
+            cards += SmartspaceCard.WeatherCard(
+                locationLabel = weatherSnapshot.locationLabel,
+                temperatureLabel = tempVal,
+                conditionLabel = cond,
+                detailLabel = details,
+                fetchedAtMs = weatherSnapshot.fetchedAtMs
+            )
         }
 
         // 4b. Next Alarm within 12 hours

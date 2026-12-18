@@ -2,10 +2,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Hard privacy guarantee: block any transitive INTERNET permission -->
+    <!-- Opt-in online & passive location permissions (strictly gated behind Settings master toggle, default OFF) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <!-- Native framework BiometricPrompt for Private Vault -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
+    <!-- Optional on-demand Usage Access for Mindful Pause daily screen-time & accurate MRU dock -->
     <uses-permission
-        android:name="android.permission.INTERNET"
-        tools:node="remove" />
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Core launcher permissions -->
     <uses-permission

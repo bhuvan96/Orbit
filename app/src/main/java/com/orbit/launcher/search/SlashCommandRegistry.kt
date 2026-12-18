@@ -34,6 +34,8 @@ object SlashCommandRegistry {
     const val CMD_RECENTS = "recents"
     const val CMD_SCREENSHOT = "screenshot"
     const val CMD_AUDIO_OUTPUT = "audio_output"
+    const val CMD_OPEN_VAULT = "open_vault"
+    const val CMD_MANAGE_SNIPPETS = "manage_snippets"
     const val CMD_JUMP_PAGE_PREFIX = "jump_page_"
 
     private val specs = listOf(
@@ -146,6 +148,21 @@ object SlashCommandRegistry {
             aliases = listOf("drawer", "apps"),
             title = "/drawer — App Drawer",
             subtitle = "Open the full A–Z App Drawer"
+        ),
+        SlashCommandSpec(
+            commandId = CMD_OPEN_VAULT,
+            primarySlash = "/vault",
+            aliases = listOf("vault", "private", "hidden", "secret"),
+            title = "/vault — Private Vault",
+            subtitle = "Biometric vault for hidden apps & private notes",
+            featuredOrder = 4
+        ),
+        SlashCommandSpec(
+            commandId = CMD_MANAGE_SNIPPETS,
+            primarySlash = "/snippets",
+            aliases = listOf("snippets", "snippet", "templates", "macros"),
+            title = "/snippets — Text Snippets",
+            subtitle = "Create & edit reusable ;trigger text snippets"
         ),
         SlashCommandSpec(
             commandId = CMD_OPEN_BACKUP,

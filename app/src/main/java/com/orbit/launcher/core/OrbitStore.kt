@@ -95,8 +95,14 @@ class OrbitStore internal constructor(
         const val KEY_RECENTS = "orbit_recent_launches_v1"
         const val KEY_NOTES = "orbit_quick_notes_v1"
         const val KEY_ROUTINE_STATS = "orbit_routine_stats_v1"
+        const val KEY_SNIPPETS = "orbit_text_snippets_v1"
+        const val KEY_WEATHER_CACHE = "orbit_weather_cache_v1"
+        const val KEY_FX_CACHE = "orbit_fx_cache_v1"
 
-        val ALL_KEY_NAMES = listOf(KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS)
+        val ALL_KEY_NAMES = listOf(
+            KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS,
+            KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE
+        )
     }
 
     private sealed interface WriteCommand {
@@ -127,6 +133,15 @@ class OrbitStore internal constructor(
 
     private val _routineStats = MutableStateFlow<Map<String, AppRoutineHistogram>>(emptyMap())
     val routineStats: StateFlow<Map<String, AppRoutineHistogram>> = _routineStats.asStateFlow()
+
+    private val _snippets = MutableStateFlow<List<TextSnippet>>(emptyList())
+    val snippets: StateFlow<List<TextSnippet>> = _snippets.asStateFlow()
+
+    private val _weatherCache = MutableStateFlow<CachedWeatherSnapshot?>(null)
+    val weatherCache: StateFlow<CachedWeatherSnapshot?> = _weatherCache.asStateFlow()
+
+    private val _fxCache = MutableStateFlow<CachedFxRates?>(null)
+    val fxCache: StateFlow<CachedFxRates?> = _fxCache.asStateFlow()
 
     @Volatile
     private var isHydrated: Boolean = false
@@ -183,6 +198,18 @@ class OrbitStore internal constructor(
                     runCatching { json.decodeFromString<Map<String, AppRoutineHistogram>>(it) }.getOrNull()
                 } ?: emptyMap()
 
+                val decodedSnippets = snapshot[KEY_SNIPPETS]?.let {
+                    runCatching { json.decodeFromString<List<TextSnippet>>(it) }.getOrNull()
+                } ?: emptyList()
+
+                val decodedWeather = snapshot[KEY_WEATHER_CACHE]?.let {
+                    runCatching { json.decodeFromString<CachedWeatherSnapshot>(it) }.getOrNull()
+                }
+
+                val decodedFx = snapshot[KEY_FX_CACHE]?.let {
+                    runCatching { json.decodeFromString<CachedFxRates>(it) }.getOrNull()
+                }
+
                 synchronized(stateLock) {
                     _prefs.value = decodedPrefs
                     OrbitUi.hapticsEnabled = decodedPrefs.hapticsEnabled
@@ -192,6 +219,9 @@ class OrbitStore internal constructor(
                     _recentLaunches.value = decodedRecents
                     _notes.value = decodedNotes
                     _routineStats.value = decodedRoutineStats
+                    _snippets.value = decodedSnippets
+                    _weatherCache.value = decodedWeather
+                    _fxCache.value = decodedFx
                     isHydrated = true
                 }
             } finally {
@@ -320,7 +350,8 @@ class OrbitStore internal constructor(
     fun addQuickNote(
         text: String,
         isTask: Boolean,
-        attachmentPaths: List<String> = emptyList()
+        attachmentPaths: List<String> = emptyList(),
+        isPrivate: Boolean = false
     ) {
         val formatted = com.orbit.launcher.search.QuickNoteFormatter.capitalizeSentences(text)
         val cleanAttachments = attachmentPaths
@@ -337,7 +368,9 @@ class OrbitStore internal constructor(
             isTask = isTask,
             done = false,
             createdAtMs = System.currentTimeMillis(),
-            attachmentPaths = cleanAttachments
+            attachmentPaths = cleanAttachments,
+            pinned = false,
+            isPrivate = isPrivate
         )
         mutateAndPersist {
             val updated = listOf(note) + _notes.value
@@ -394,6 +427,41 @@ class OrbitStore internal constructor(
         }
     }
 
+    /** Pins or unpins a non-private quick note to Smartspace (at most one pinned note at a time). */
+    fun toggleNotePinned(id: String) {
+        mutateAndPersist {
+            val target = _notes.value.firstOrNull { it.id == id } ?: return@mutateAndPersist null
+            if (target.isPrivate) return@mutateAndPersist null
+            val willPin = !target.pinned
+            val updated = _notes.value.map { note ->
+                when {
+                    note.id == id -> note.copy(pinned = willPin)
+                    willPin && note.pinned -> note.copy(pinned = false)
+                    else -> note
+                }
+            }
+            _notes.value = updated
+            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+        }
+    }
+
+    fun setNotePrivate(id: String, isPrivate: Boolean) {
+        mutateAndPersist {
+            val updated = _notes.value.map { note ->
+                if (note.id == id) {
+                    note.copy(
+                        isPrivate = isPrivate,
+                        pinned = if (isPrivate) false else note.pinned
+                    )
+                } else {
+                    note
+                }
+            }
+            _notes.value = updated
+            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+        }
+    }
+
     fun deleteNote(id: String) {
         mutateAndPersist {
             val removedAttachments = _notes.value
@@ -408,12 +476,72 @@ class OrbitStore internal constructor(
         }
     }
 
+    fun upsertSnippet(trigger: String, label: String, body: String, existingId: String? = null) {
+        val cleanTrigger = trigger.trim().removePrefix(";").lowercase().replace(Regex("\\s+"), "")
+        val cleanBody = body.trim()
+        if (cleanTrigger.isEmpty() || cleanBody.isEmpty()) return
+        val cleanLabel = label.trim().ifEmpty { cleanTrigger }
+        mutateAndPersist {
+            val current = _snippets.value
+            val matchId = existingId ?: current.firstOrNull { it.trigger == cleanTrigger }?.id
+            val updated = if (matchId != null) {
+                current.map {
+                    if (it.id == matchId) it.copy(trigger = cleanTrigger, label = cleanLabel, body = cleanBody)
+                    else it
+                }
+            } else {
+                listOf(
+                    TextSnippet(
+                        id = UUID.randomUUID().toString(),
+                        trigger = cleanTrigger,
+                        label = cleanLabel,
+                        body = cleanBody,
+                        createdAtMs = System.currentTimeMillis()
+                    )
+                ) + current
+            }
+            _snippets.value = updated
+            { mapOf(KEY_SNIPPETS to json.encodeToString(updated)) }
+        }
+    }
+
+    fun deleteSnippet(id: String) {
+        mutateAndPersist {
+            val updated = _snippets.value.filterNot { it.id == id }
+            _snippets.value = updated
+            { mapOf(KEY_SNIPPETS to json.encodeToString(updated)) }
+        }
+    }
+
+    fun saveWeatherCache(snapshot: CachedWeatherSnapshot?) {
+        mutateAndPersist {
+            _weatherCache.value = snapshot
+            if (snapshot == null) {
+                { mapOf(KEY_WEATHER_CACHE to "") }
+            } else {
+                { mapOf(KEY_WEATHER_CACHE to json.encodeToString(snapshot)) }
+            }
+        }
+    }
+
+    fun saveFxCache(rates: CachedFxRates?) {
+        mutateAndPersist {
+            _fxCache.value = rates
+            if (rates == null) {
+                { mapOf(KEY_FX_CACHE to "") }
+            } else {
+                { mapOf(KEY_FX_CACHE to json.encodeToString(rates)) }
+            }
+        }
+    }
+
     fun exportBackupJson(): String {
         return synchronized(stateLock) {
             OrbitBackupManager.encodeBackup(
                 prefs = _prefs.value,
                 layout = _layout.value,
-                notes = _notes.value
+                notes = _notes.value,
+                snippets = _snippets.value
             )
         }
     }
@@ -427,11 +555,13 @@ class OrbitStore internal constructor(
             OrbitUi.blurEnabled = payload.prefs.blurEnabled
             _layout.value = sanitizedLayout
             _notes.value = payload.notes
+            _snippets.value = payload.snippets
             {
                 mapOf(
                     KEY_PREFS to json.encodeToString(payload.prefs),
                     KEY_LAYOUT to json.encodeToString(sanitizedLayout),
-                    KEY_NOTES to json.encodeToString(payload.notes)
+                    KEY_NOTES to json.encodeToString(payload.notes),
+                    KEY_SNIPPETS to json.encodeToString(payload.snippets)
                 )
             }
         }

@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Person
+import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.os.Build
@@ -14,6 +16,8 @@ import android.os.UserHandle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import java.util.Calendar
+import java.util.TimeZone
 import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.LiveUpdatesParser
 import kotlinx.coroutines.CoroutineScope
@@ -75,7 +79,9 @@ data class ActiveNotificationItem(
     val systemSummary: String? = null,
     val autoCancel: Boolean = true,
     val isClearable: Boolean = autoCancel,
-    val priority: NotificationPriority = NotificationPriority.NORMAL
+    val priority: NotificationPriority = NotificationPriority.NORMAL,
+    val canReply: Boolean = false,
+    val replyHint: String? = null
 )
 
 data class LiveActivityItem(
@@ -136,6 +142,7 @@ class OrbitNotificationListener : NotificationListenerService() {
         if (activeListener?.get() === this) {
             activeListener = null
         }
+        replyActionCache.clear()
         _snapshot.value = NotificationSnapshot()
     }
 
@@ -234,6 +241,7 @@ class OrbitNotificationListener : NotificationListenerService() {
         recentlyDismissedKeys.entries.removeIf { (_, dismissedAt) ->
             now - dismissedAt > RECENT_DISMISS_TTL_MS
         }
+        val activeReplyKeys = HashSet<String>(active.size)
 
         // Pre-scan which (user, package, groupKey) groups have non-summary child notifications.
         // If an app posts ONLY a standalone FLAG_GROUP_SUMMARY (no child items), we keep it
@@ -334,6 +342,12 @@ class OrbitNotificationListener : NotificationListenerService() {
                 packageName = sbn.packageName
             )
 
+            val replyHolder = extractReplyAction(n)
+            if (replyHolder != null) {
+                replyActionCache[sbn.key] = replyHolder
+                activeReplyKeys += sbn.key
+            }
+
             items += ActiveNotificationItem(
                 key = sbn.key,
                 packageName = sbn.packageName,
@@ -345,9 +359,13 @@ class OrbitNotificationListener : NotificationListenerService() {
                 systemSummary = osSummary,
                 autoCancel = ((n.flags and Notification.FLAG_AUTO_CANCEL) != 0) && sbn.isClearable,
                 isClearable = sbn.isClearable,
-                priority = priority
+                priority = priority,
+                canReply = replyHolder != null,
+                replyHint = replyHolder?.label
             )
         }
+
+        replyActionCache.keys.removeIf { it !in activeReplyKeys }
 
         items.sortByDescending { it.postTimeMs }
         liveItems.sortByDescending { it.postTimeMs }
@@ -408,8 +426,37 @@ class OrbitNotificationListener : NotificationListenerService() {
         @Volatile
         var onCallNotificationDetected: ((String) -> Unit)? = null
 
+        private data class ReplyActionHolder(
+            val actionIntent: PendingIntent,
+            val remoteInput: RemoteInput,
+            val resultKey: String,
+            val label: String
+        )
+
         private val labelCache = ConcurrentHashMap<String, String>()
         private val recentlyDismissedKeys = ConcurrentHashMap<String, Long>()
+        private val replyActionCache = ConcurrentHashMap<String, ReplyActionHolder>()
+
+        private fun extractReplyAction(notification: Notification): ReplyActionHolder? {
+            val actions = notification.actions ?: return null
+            for (action in actions) {
+                val pending = action?.actionIntent ?: continue
+                val inputs = action.remoteInputs ?: continue
+                val remoteInput = inputs.firstOrNull {
+                    !it.resultKey.isNullOrBlank() && it.allowFreeFormInput
+                } ?: inputs.firstOrNull { !it.resultKey.isNullOrBlank() } ?: continue
+                val hint = remoteInput.label?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: action.title?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "Reply"
+                return ReplyActionHolder(
+                    actionIntent = pending,
+                    remoteInput = remoteInput,
+                    resultKey = remoteInput.resultKey,
+                    label = hint
+                )
+            }
+            return null
+        }
 
         @Volatile
         private var activeListener: WeakReference<OrbitNotificationListener>? = null
@@ -537,7 +584,74 @@ class OrbitNotificationListener : NotificationListenerService() {
         }
 
         fun dismissNotification(key: String) {
+            replyActionCache.remove(key)
             dismissNotifications(listOf(key))
+        }
+
+        /**
+         * Sends an inline reply to a notification carrying an Android [RemoteInput] action
+         * without leaving Orbit Home.
+         */
+        fun sendInlineReply(context: Context, key: String, replyText: String): Boolean {
+            val clean = replyText.trim()
+            if (clean.isEmpty()) return false
+            val holder = replyActionCache[key] ?: return false
+            return runCatching {
+                val fillIn = Intent()
+                val bundle = Bundle().apply {
+                    putCharSequence(holder.resultKey, clean)
+                }
+                RemoteInput.addResultsToIntent(arrayOf(holder.remoteInput), fillIn, bundle)
+                holder.actionIntent.send(context, 0, fillIn)
+                true
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Delegates snoozing directly to Android's native [NotificationListenerService.snoozeNotification]
+         * (zero Orbit background timers or wakeups).
+         */
+        fun snoozeNotification(key: String, durationMs: Long) {
+            if (key.isBlank() || durationMs <= 0L) return
+            val clampedMs = durationMs.coerceIn(60_000L, 24L * 60L * 60L * 1000L)
+            val now = System.currentTimeMillis()
+            recentlyDismissedKeys[key] = now
+            replyActionCache.remove(key)
+            _snapshot.value = removeFromSnapshot(_snapshot.value, key)
+            dismissScope.launch {
+                val listener = activeListener?.get() ?: return@launch
+                runCatching { listener.snoozeNotification(key, clampedMs) }
+            }
+        }
+
+        /**
+         * Computes the duration until 8:00 PM tonight (or 9:00 AM tomorrow if already past 7:30 PM).
+         */
+        fun computeTonightSnoozeMs(
+            nowMs: Long,
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): Long {
+            val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
+            val evening = Calendar.getInstance(timeZone).apply {
+                timeInMillis = nowMs
+                set(Calendar.HOUR_OF_DAY, 20)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val minGapMs = 30L * 60L * 1000L
+            val targetMs = if (evening.timeInMillis - nowMs >= minGapMs) {
+                evening.timeInMillis
+            } else {
+                cal.apply {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                    set(Calendar.HOUR_OF_DAY, 9)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            }
+            return (targetMs - nowMs).coerceIn(15L * 60L * 1000L, 16L * 60L * 60L * 1000L)
         }
 
         internal fun prettifyPackageName(pkg: String): String {

@@ -138,7 +138,40 @@ data class QuickNote(
     val isTask: Boolean,
     val done: Boolean = false,
     val createdAtMs: Long,
-    val attachmentPaths: List<String> = emptyList()
+    val attachmentPaths: List<String> = emptyList(),
+    val pinned: Boolean = false,
+    val isPrivate: Boolean = false
+)
+
+@Serializable
+data class TextSnippet(
+    val id: String,
+    val trigger: String,
+    val label: String,
+    val body: String,
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class CachedWeatherSnapshot(
+    val locationLabel: String,
+    val temperatureC: Double,
+    val apparentTempC: Double? = null,
+    val weatherCode: Int,
+    val precipitationProbPct: Int? = null,
+    val usAqi: Int? = null,
+    val isDay: Boolean = true,
+    val lat: Double,
+    val lon: Double,
+    val fetchedAtMs: Long
+)
+
+@Serializable
+data class CachedFxRates(
+    val base: String = "USD",
+    val rates: Map<String, Double> = emptyMap(),
+    val dateLabel: String = "",
+    val fetchedAtMs: Long = 0L
 )
 
 @Serializable
@@ -600,6 +633,7 @@ enum class HomeGestureAction(val displayName: String, val subtitle: String) {
     RECENT_APPS("Recent Apps", "Open Android Recents overview"),
     TAKE_SCREENSHOT("Take Screenshot", "Capture screen via Accessibility"),
     ORBIT_SETTINGS("Orbit Settings", "Open Orbit Settings Hub"),
+    OPEN_PRIVATE_VAULT("Private Vault", "Biometric vault for hidden apps & private notes"),
     OPEN_APP("Launch Specific App…", "Open any installed app directly")
 }
 
@@ -653,5 +687,21 @@ data class OrbitPrefs(
     val keepActivePocketShield: Boolean = true,
     val keepActiveMicroScroll: Boolean = true,
     val keepActiveLockOnFinish: Boolean = true,
-    val quickPopupShortcutsCollapsed: Boolean = false
+    val quickPopupShortcutsCollapsed: Boolean = false,
+    // Phase 9: Quiet Digest, Event-Driven Context Modes, Usage Access, and Opt-In Online Layer
+    val digestOnlyPackages: Set<String> = emptySet(),
+    val contextAudioModeEnabled: Boolean = false,
+    val contextMeetingModeEnabled: Boolean = false,
+    val contextWindDownEnabled: Boolean = false,
+    val windDownStartHour: Int = 22,
+    val windDownEndHour: Int = 6,
+    val usageAccessEnabled: Boolean = false,
+    val onlineFeaturesEnabled: Boolean = false,
+    val onlineWeatherEnabled: Boolean = true,
+    val onlineAnswersEnabled: Boolean = true,
+    val passiveLocationEnabled: Boolean = false,
+    val manualWeatherCity: String = "",
+    val manualWeatherLat: Double? = null,
+    val manualWeatherLon: Double? = null,
+    val weatherUseFahrenheit: Boolean = true
 )

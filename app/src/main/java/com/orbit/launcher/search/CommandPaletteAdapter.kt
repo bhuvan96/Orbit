@@ -167,6 +167,33 @@ internal class CommandPaletteAdapter(
                     pill.text = "Save"
                     pill.visibility = View.VISIBLE
                 }
+                is SearchResult.AppBangAction -> {
+                    if (!item.preferredPackage.isNullOrBlank()) {
+                        bindPackageIconOrGlyph(item.preferredPackage, R.drawable.ic_open_in_new, palette)
+                    } else {
+                        setGlyph(R.drawable.ic_open_in_new, palette)
+                    }
+                    title.text = "${item.appTitle}: ${item.query}"
+                    subtitle.text = "Instant deep link • Zero network search"
+                    pill.text = "Open"
+                    pill.visibility = View.VISIBLE
+                }
+                is SearchResult.SnippetResult -> {
+                    setGlyph(R.drawable.ic_copy, palette)
+                    title.text = ";${item.snippet.trigger} — ${item.snippet.label}"
+                    subtitle.maxLines = 2
+                    subtitle.text = item.snippet.body
+                    pill.text = "Copy"
+                    pill.visibility = View.VISIBLE
+                }
+                is SearchResult.InstantAnswer -> {
+                    setGlyph(R.drawable.ic_sparkle, palette)
+                    title.text = item.title
+                    subtitle.maxLines = 3
+                    subtitle.text = "${item.summary} (${item.sourceLabel})"
+                    pill.text = if (!item.url.isNullOrBlank()) "Read" else "Copy"
+                    pill.visibility = View.VISIBLE
+                }
                 is SearchResult.SystemCommand -> {
                     setGlyph(commandGlyphRes(item.commandId), palette)
                     title.text = item.title
@@ -324,6 +351,8 @@ internal class CommandPaletteAdapter(
         private fun commandGlyphRes(commandId: String): Int = when {
             commandId == "flashlight" -> R.drawable.ic_flashlight
             commandId == "lock" -> R.drawable.ic_lock
+            commandId == SlashCommandRegistry.CMD_OPEN_VAULT -> R.drawable.ic_lock
+            commandId == SlashCommandRegistry.CMD_MANAGE_SNIPPETS -> R.drawable.ic_copy
             commandId == "orbit_settings" -> R.drawable.ic_settings
             commandId == "open_backup" -> R.drawable.ic_share
             commandId == "open_drawer" -> R.drawable.ic_apps

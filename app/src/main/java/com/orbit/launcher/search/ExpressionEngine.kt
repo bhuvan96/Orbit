@@ -1,6 +1,8 @@
 package com.orbit.launcher.search
 
+import com.orbit.launcher.core.CachedFxRates
 import java.text.DecimalFormat
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -9,6 +11,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
 import java.time.temporal.WeekFields
 import java.util.Locale
 import kotlin.math.abs
@@ -34,7 +37,19 @@ object ExpressionEngine {
     private val TIME_WITH_DAY_FMT = DateTimeFormatter.ofPattern("h:mm a • EEE", Locale.US)
 
     private val UNIT_REGEX = Regex(
-        """^\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z°]+)\s+(?:to|in)\s+([a-zA-Z°]+)\s*$""",
+        """^\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z°/]+(?:\s+(?:ft|m))?)\s+(?:to|in)\s+([a-zA-Z°/]+(?:\s+(?:ft|m))?)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val RELATIVE_TIME_REGEX = Regex(
+        """^\s*(?:(\d+)\s*h(?:ours?|rs?)?\s*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(from\s+now|ago)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val NEXT_WEEKDAY_REGEX = Regex(
+        """^\s*(next|this)\s+(mon|monday|tue|tues|tuesday|wed|wednesday|thu|thur|thurs|thursday|fri|friday|sat|saturday|sun|sunday)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val FX_REGEX = Regex(
+        """^\s*(\$|€|£|₹|¥)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*([a-zA-Z]{3})?\s+(?:to|in)\s+([a-zA-Z]{3})\s*$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -170,19 +185,122 @@ object ExpressionEngine {
         "nzst" to "Pacific/Auckland"
     )
 
-    fun evaluate(rawQuery: String, now: Instant = Instant.now(), localZone: ZoneId = ZoneId.systemDefault()): ExpressionMatch? {
+    fun evaluate(
+        rawQuery: String,
+        now: Instant = Instant.now(),
+        localZone: ZoneId = ZoneId.systemDefault(),
+        fxRates: CachedFxRates? = null
+    ): ExpressionMatch? {
         val q = rawQuery.trim()
         if (q.isEmpty()) return null
 
         parseTimer(q)?.let { return it }
         parseAlarm(q)?.let { return it }
+        parseRelativeTime(q, now, localZone)?.let { return it }
         parseDateAndEpoch(q, now, localZone)?.let { return it }
         parsePercentageAndTip(q)?.let { return it }
         parseUnitConversion(q)?.let { return it }
+        evaluateCurrency(q, fxRates)?.let { return it }
         parseTimezone(q, now, localZone)?.let { return it }
         parseMath(q)?.let { return it }
         return null
     }
+
+    fun isCurrencyQuery(rawQuery: String): Boolean {
+        val m = FX_REGEX.matchEntire(rawQuery.trim()) ?: return false
+        val from = resolveCurrencyCode(m.groupValues[1], m.groupValues[3]) ?: return false
+        val to = resolveCurrencyCode("", m.groupValues[4]) ?: return false
+        return from != to
+    }
+
+    fun evaluateCurrency(rawQuery: String, fxRates: CachedFxRates?): ExpressionMatch.Answer? {
+        val m = FX_REGEX.matchEntire(rawQuery.trim()) ?: return null
+        val amount = m.groupValues[2].replace(",", "").toDoubleOrNull() ?: return null
+        val from = resolveCurrencyCode(m.groupValues[1], m.groupValues[3]) ?: return null
+        val to = resolveCurrencyCode("", m.groupValues[4]) ?: return null
+        if (from == to) return null
+        val rates = fxRates?.rates ?: return null
+        val base = fxRates.base.uppercase(Locale.US)
+        val fromRate = if (from == base) 1.0 else rates[from] ?: return null
+        val toRate = if (to == base) 1.0 else rates[to] ?: return null
+        if (fromRate <= 0.0 || toRate <= 0.0) return null
+
+        val converted = amount * (toRate / fromRate)
+        val formatted = "${MONEY_FORMAT.format(converted)} $to"
+        val dateSuffix = fxRates.dateLabel.takeIf { it.isNotBlank() }?.let { " • FX $it" }.orEmpty()
+        return ExpressionMatch.Answer(
+            value = formatted,
+            detail = "${FORMAT.format(amount)} $from → $formatted$dateSuffix"
+        )
+    }
+
+    private fun resolveCurrencyCode(symbol: String, rawCode: String): String? {
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (code.length == 3 && code in SUPPORTED_CURRENCIES) return code
+        return when (symbol) {
+            "$" -> "USD"
+            "€" -> "EUR"
+            "£" -> "GBP"
+            "₹" -> "INR"
+            "¥" -> "JPY"
+            else -> null
+        }
+    }
+
+    private fun parseRelativeTime(q: String, now: Instant, localZone: ZoneId): ExpressionMatch.Answer? {
+        RELATIVE_TIME_REGEX.matchEntire(q)?.let { m ->
+            val h = m.groupValues[1].toLongOrNull() ?: 0L
+            val min = m.groupValues[2].toLongOrNull() ?: 0L
+            val totalMin = h * 60L + min
+            if (totalMin <= 0L) return null
+            val isAgo = m.groupValues[3].equals("ago", ignoreCase = true)
+            val zoned = ZonedDateTime.ofInstant(now, localZone)
+            val target = if (isAgo) zoned.minusMinutes(totalMin) else zoned.plusMinutes(totalMin)
+            val dayDiff = ChronoUnit.DAYS.between(zoned.toLocalDate(), target.toLocalDate())
+            val dayTag = when {
+                dayDiff > 0L -> " (+${dayDiff}d)"
+                dayDiff < 0L -> " (${dayDiff}d)"
+                else -> ""
+            }
+            return ExpressionMatch.Answer(
+                value = "${target.format(TIME_FMT)}$dayTag",
+                detail = target.format(DATE_PRETTY)
+            )
+        }
+        NEXT_WEEKDAY_REGEX.matchEntire(q)?.let { m ->
+            val isNext = m.groupValues[1].equals("next", ignoreCase = true)
+            val dow = parseDayOfWeek(m.groupValues[2]) ?: return null
+            val today = ZonedDateTime.ofInstant(now, localZone).toLocalDate()
+            val target = if (isNext) {
+                today.with(TemporalAdjusters.next(dow))
+            } else {
+                today.with(TemporalAdjusters.nextOrSame(dow))
+            }
+            val diff = ChronoUnit.DAYS.between(today, target)
+            return ExpressionMatch.Answer(
+                value = target.format(DATE_PRETTY),
+                detail = if (diff == 0L) "Today" else "In $diff ${if (diff == 1L) "day" else "days"}"
+            )
+        }
+        return null
+    }
+
+    private fun parseDayOfWeek(raw: String): DayOfWeek? = when (raw.lowercase(Locale.US)) {
+        "mon", "monday" -> DayOfWeek.MONDAY
+        "tue", "tues", "tuesday" -> DayOfWeek.TUESDAY
+        "wed", "wednesday" -> DayOfWeek.WEDNESDAY
+        "thu", "thur", "thurs", "thursday" -> DayOfWeek.THURSDAY
+        "fri", "friday" -> DayOfWeek.FRIDAY
+        "sat", "saturday" -> DayOfWeek.SATURDAY
+        "sun", "sunday" -> DayOfWeek.SUNDAY
+        else -> null
+    }
+
+    private val SUPPORTED_CURRENCIES = setOf(
+        "USD", "EUR", "GBP", "INR", "JPY", "CAD", "AUD", "CHF", "CNY", "SGD",
+        "HKD", "KRW", "MXN", "BRL", "NZD", "SEK", "NOK", "DKK", "PLN", "TRY",
+        "ZAR", "PHP", "THB", "IDR", "MYR", "CZK", "HUF", "ILS", "RON", "BGN"
+    )
 
     private fun parseTimer(q: String): ExpressionMatch.TimerIntent? {
         TIMER_PLAIN_MIN_REGEX.matchEntire(q)?.let { m ->
@@ -424,7 +542,9 @@ object ExpressionEngine {
         return ExpressionMatch.Answer(label, "${FORMAT.format(value)} $from → $label")
     }
 
-    private fun normalizeUnit(raw: String): String = when (raw.lowercase(Locale.US).replace("°", "")) {
+    private fun normalizeUnit(raw: String): String = when (
+        raw.lowercase(Locale.US).replace("°", "").replace(Regex("\\s+"), "")
+    ) {
         "c", "celsius" -> "c"
         "f", "fahrenheit" -> "f"
         "k", "kelvin" -> "k"
@@ -435,37 +555,85 @@ object ExpressionEngine {
         "mi", "mile", "miles" -> "mi"
         "ft", "foot", "feet" -> "ft"
         "in", "inch", "inches" -> "in"
+        "yd", "yard", "yards" -> "yd"
         "kg", "kilogram", "kilograms" -> "kg"
         "g", "gram", "grams" -> "g"
+        "mg", "milligram", "milligrams" -> "mg"
         "lb", "lbs", "pound", "pounds" -> "lb"
         "oz", "ounce", "ounces" -> "oz"
         "l", "liter", "liters", "litre", "litres" -> "l"
         "ml", "milliliter", "milliliters" -> "ml"
         "gal", "gallon", "gallons" -> "gal"
+        "cup", "cups" -> "cup"
+        "tbsp", "tablespoon", "tablespoons" -> "tbsp"
+        "tsp", "teaspoon", "teaspoons" -> "tsp"
+        "floz" -> "floz"
+        "pt", "pint", "pints" -> "pt"
+        "qt", "quart", "quarts" -> "qt"
         "kb" -> "kb"
         "mb" -> "mb"
         "gb" -> "gb"
         "tb" -> "tb"
+        "mph" -> "mph"
+        "kph", "kmh", "km/h" -> "km/h"
+        "mps", "m/s" -> "m/s"
+        "kt", "kts", "knot", "knots" -> "knots"
+        "sqft", "ft2" -> "sqft"
+        "sqm", "m2" -> "sqm"
+        "acre", "acres" -> "acres"
+        "ha", "hectare", "hectares" -> "ha"
+        "s", "sec", "secs", "second", "seconds" -> "sec"
+        "min", "mins", "minute", "minutes" -> "min"
+        "h", "hr", "hrs", "hour", "hours" -> "hr"
+        "d", "day", "days" -> "day"
+        "wk", "wks", "week", "weeks" -> "week"
         else -> raw.lowercase(Locale.US)
     }
 
     private fun convertLinearFactor(from: String, to: String): Double? {
         val lengthToMeters = mapOf(
             "mm" to 0.001, "cm" to 0.01, "m" to 1.0, "km" to 1000.0,
-            "in" to 0.0254, "ft" to 0.3048, "mi" to 1609.344
+            "in" to 0.0254, "ft" to 0.3048, "yd" to 0.9144, "mi" to 1609.344
         )
         if (from in lengthToMeters && to in lengthToMeters) {
             return lengthToMeters.getValue(from) / lengthToMeters.getValue(to)
         }
 
-        val massToGrams = mapOf("g" to 1.0, "kg" to 1000.0, "oz" to 28.349523125, "lb" to 453.59237)
+        val massToGrams = mapOf(
+            "mg" to 0.001, "g" to 1.0, "kg" to 1000.0, "oz" to 28.349523125, "lb" to 453.59237
+        )
         if (from in massToGrams && to in massToGrams) {
             return massToGrams.getValue(from) / massToGrams.getValue(to)
         }
 
-        val volToMl = mapOf("ml" to 1.0, "l" to 1000.0, "gal" to 3785.411784)
+        val volToMl = mapOf(
+            "ml" to 1.0, "l" to 1000.0, "gal" to 3785.411784,
+            "tsp" to 4.92892159375, "tbsp" to 14.78676478125, "floz" to 29.5735295625,
+            "cup" to 236.5882365, "pt" to 473.176473, "qt" to 946.352946
+        )
         if (from in volToMl && to in volToMl) {
             return volToMl.getValue(from) / volToMl.getValue(to)
+        }
+
+        val speedToMps = mapOf(
+            "m/s" to 1.0, "km/h" to (1.0 / 3.6), "mph" to 0.44704, "knots" to 0.5144444444
+        )
+        if (from in speedToMps && to in speedToMps) {
+            return speedToMps.getValue(from) / speedToMps.getValue(to)
+        }
+
+        val areaToSqm = mapOf(
+            "sqm" to 1.0, "sqft" to 0.09290304, "acres" to 4046.8564224, "ha" to 10000.0
+        )
+        if (from in areaToSqm && to in areaToSqm) {
+            return areaToSqm.getValue(from) / areaToSqm.getValue(to)
+        }
+
+        val durationToSec = mapOf(
+            "sec" to 1.0, "min" to 60.0, "hr" to 3600.0, "day" to 86400.0, "week" to 604800.0
+        )
+        if (from in durationToSec && to in durationToSec) {
+            return durationToSec.getValue(from) / durationToSec.getValue(to)
         }
 
         val dataToKb = mapOf("kb" to 1.0, "mb" to 1024.0, "gb" to 1024.0 * 1024.0, "tb" to 1024.0 * 1024.0 * 1024.0)

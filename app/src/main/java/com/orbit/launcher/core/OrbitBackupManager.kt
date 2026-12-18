@@ -11,7 +11,8 @@ data class OrbitBackupPayload(
     val exportedAtMs: Long,
     val prefs: OrbitPrefs,
     val layout: OrbitLayout,
-    val notes: List<QuickNote> = emptyList()
+    val notes: List<QuickNote> = emptyList(),
+    val snippets: List<TextSnippet> = emptyList()
 )
 
 /**
@@ -67,6 +68,7 @@ object OrbitBackupManager {
         prefs: OrbitPrefs,
         layout: OrbitLayout,
         notes: List<QuickNote>,
+        snippets: List<TextSnippet> = emptyList(),
         nowMs: Long = System.currentTimeMillis()
     ): String {
         return json.encodeToString(
@@ -75,7 +77,8 @@ object OrbitBackupManager {
                 exportedAtMs = nowMs,
                 prefs = prefs,
                 layout = layout,
-                notes = notes
+                notes = notes,
+                snippets = snippets
             )
         )
     }
@@ -113,6 +116,15 @@ object OrbitBackupManager {
                 .filter { it.isNotEmpty() }
                 .take(MAX_PREF_COLLECTION_ITEMS)
                 .toSet(),
+            digestOnlyPackages = decoded.prefs.digestOnlyPackages
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(MAX_PREF_COLLECTION_ITEMS)
+                .toSet(),
+            windDownStartHour = decoded.prefs.windDownStartHour.coerceIn(0, 23),
+            windDownEndHour = decoded.prefs.windDownEndHour.coerceIn(0, 23),
+            manualWeatherCity = decoded.prefs.manualWeatherCity.trim().take(120),
             appAliases = safeAliases
         )
 
@@ -135,6 +147,7 @@ object OrbitBackupManager {
 
         val seenNoteIds = HashSet<String>(decoded.notes.size.coerceAtMost(MAX_NOTES))
         val safeNotes = ArrayList<QuickNote>(decoded.notes.size.coerceAtMost(MAX_NOTES))
+        var seenPinned = false
         for (note in decoded.notes) {
             if (safeNotes.size >= MAX_NOTES) break
             val cleanText = note.text.trim().take(MAX_NOTE_TEXT_CHARS)
@@ -149,18 +162,37 @@ object OrbitBackupManager {
             if (cleanText.isEmpty() && cleanAttachments.isEmpty()) continue
             val noteId = note.id.trim().takeIf { it.isNotEmpty() && seenNoteIds.add(it) }
                 ?: UUID.randomUUID().toString().also { seenNoteIds.add(it) }
+            val pinnedFlag = note.pinned && !note.isPrivate && !seenPinned
+            if (pinnedFlag) seenPinned = true
             safeNotes += note.copy(
                 id = noteId,
                 text = cleanText,
                 done = if (note.isTask) note.done else false,
-                attachmentPaths = cleanAttachments
+                attachmentPaths = cleanAttachments,
+                pinned = pinnedFlag
+            )
+        }
+
+        val seenTriggers = HashSet<String>()
+        val safeSnippets = ArrayList<TextSnippet>()
+        for (snip in decoded.snippets) {
+            if (safeSnippets.size >= MAX_NOTES) break
+            val trigger = snip.trigger.trim().removePrefix(";").lowercase().take(32)
+            val body = snip.body.trim().take(MAX_NOTE_TEXT_CHARS)
+            if (trigger.isEmpty() || body.isEmpty() || !seenTriggers.add(trigger)) continue
+            safeSnippets += snip.copy(
+                id = snip.id.trim().ifEmpty { UUID.randomUUID().toString() },
+                trigger = trigger,
+                label = snip.label.trim().take(60).ifEmpty { trigger },
+                body = body
             )
         }
 
         return decoded.copy(
             prefs = safePrefs,
             layout = safeLayout,
-            notes = safeNotes
+            notes = safeNotes,
+            snippets = safeSnippets
         )
     }
 }

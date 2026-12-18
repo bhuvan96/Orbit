@@ -41,12 +41,15 @@ import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.core.ShareHelper
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.screenshot.ScreenshotHelper
+import com.orbit.launcher.smartspace.ActiveNotificationItem
 import com.orbit.launcher.smartspace.AudioOutputController
 import com.orbit.launcher.smartspace.AudioOutputSnapshot
 import com.orbit.launcher.smartspace.AudioRouteKind
 import com.orbit.launcher.smartspace.BluetoothDeviceBattery
 import com.orbit.launcher.smartspace.CalendarEventItem
 import com.orbit.launcher.smartspace.MediaInfo
+import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.core.PendingIntentHelper
 import com.orbit.launcher.widgets.OrbitWidgetHost
 import com.orbit.launcher.widgets.OrbitWidgetHostView
 import java.text.SimpleDateFormat
@@ -94,6 +97,13 @@ class FeedPaneView @JvmOverloads constructor(
     private val agendaHeaderTitle = TextView(context)
     private val agendaList = LinearLayout(context)
 
+    private val digestCard = LinearLayout(context)
+    private val digestHeaderTitle = TextView(context)
+    private val digestClearBtn = TextView(context)
+    private val digestList = LinearLayout(context)
+    private var digestExpanded = false
+    private var currentDigestItems: List<ActiveNotificationItem> = emptyList()
+
     private val notesCard = LinearLayout(context)
     private val notesHeaderTitle = TextView(context)
     private val notesShareBtn = ImageView(context)
@@ -133,6 +143,7 @@ class FeedPaneView @JvmOverloads constructor(
         val checkCircle: FrameLayout,
         val checkIcon: ImageView,
         val label: TextView,
+        val pinBtn: ImageView,
         val sendExternal: ImageView,
         val deleteBtn: ImageView,
         var strip: LinearLayout? = null,
@@ -148,7 +159,9 @@ class FeedPaneView @JvmOverloads constructor(
     var onPickNoteImages: ((Int, (List<String>) -> Unit) -> Unit)? = null
     var onAttachLatestScreenshot: (((String?) -> Unit) -> Unit)? = null
     var onToggleNoteDone: ((String) -> Unit)? = null
+    var onToggleNotePinned: ((String) -> Unit)? = null
     var onDeleteNote: ((String) -> Unit)? = null
+    var onRemoveDigestPackage: ((String) -> Unit)? = null
     var onPickFeedWidget: (() -> Unit)? = null
     var onRemoveFeedWidget: (() -> Unit)? = null
     var onOpenAudioOutput: (() -> Unit)? = null
@@ -176,6 +189,7 @@ class FeedPaneView @JvmOverloads constructor(
         buildAudioOutputCard()
         buildFocusCard()
         buildAgendaCard()
+        buildDigestCard()
         buildNotesCard()
         buildWidgetCard()
 
@@ -234,7 +248,7 @@ class FeedPaneView @JvmOverloads constructor(
 
         val cardBg = (0xDA shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
         val stroke = (0x2A shl 24) or (palette.outlineVariant and 0x00FFFFFF)
-        listOf(focusCard, agendaCard, notesCard, widgetCard).forEach { card ->
+        listOf(focusCard, agendaCard, digestCard, notesCard, widgetCard).forEach { card ->
             card.background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
                 setColor(cardBg)
@@ -274,6 +288,10 @@ class FeedPaneView @JvmOverloads constructor(
         audioSwitchBtn.setTextColor(palette.onPrimaryContainer)
 
         agendaHeaderTitle.setTextColor(palette.primary)
+        digestHeaderTitle.setTextColor(palette.primary)
+        digestClearBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(16).toFloat(), palette)
+        digestClearBtn.setTextColor(palette.primary)
+        renderDigest()
         notesHeaderTitle.setTextColor(palette.primary)
         notesShareBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(24).toFloat(), palette)
         notesShareBtn.setColorFilter(palette.primary)
@@ -416,14 +434,122 @@ class FeedPaneView @JvmOverloads constructor(
     }
 
     fun updateNotes(notes: List<QuickNote>) {
-        currentNotes = notes
-        val validIds = notes.mapTo(HashSet()) { it.id }
+        // Private notes live exclusively inside the Biometric Private Vault
+        val publicNotes = notes.filterNot { it.isPrivate }
+        currentNotes = publicNotes
+        val validIds = publicNotes.mapTo(HashSet()) { it.id }
         selectedNoteIds.retainAll(validIds)
-        if (notes.isEmpty()) {
+        if (publicNotes.isEmpty()) {
             notesSelectionMode = false
             selectedNoteIds.clear()
         }
         renderNotes()
+    }
+
+    fun updateQuietDigest(notifications: List<ActiveNotificationItem>, digestPackages: Set<String>) {
+        currentDigestItems = if (digestPackages.isEmpty()) {
+            emptyList()
+        } else {
+            notifications.filter { it.packageName in digestPackages }
+        }
+        renderDigest()
+    }
+
+    private fun renderDigest() {
+        if (currentDigestItems.isEmpty()) {
+            digestCard.visibility = GONE
+            digestList.removeAllViews()
+            return
+        }
+        digestCard.visibility = VISIBLE
+        val count = currentDigestItems.size
+        digestHeaderTitle.text = if (digestExpanded) {
+            "Quiet Digest • $count ▴"
+        } else {
+            "Quiet Digest • $count ▾"
+        }
+        digestList.removeAllViews()
+        if (!digestExpanded) {
+            val summaryApps = currentDigestItems.map { it.appLabel }.distinct().take(3).joinToString(", ")
+            val preview = TextView(context).apply {
+                text = "Tap to view quiet updates from $summaryApps"
+                textSize = 13f
+                setTextColor(palette.onSurfaceVariant)
+            }
+            digestList.addView(preview)
+            return
+        }
+
+        for (item in currentDigestItems.take(12)) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(8), dp(4), dp(8))
+                isClickable = true
+                isFocusable = true
+                background = OrbitUi.rippleCard(palette.surface, dp(14).toFloat(), palette)
+                setOnClickListener {
+                    OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+                    val launched = PendingIntentHelper.sendOrLaunchPackage(
+                        context = context,
+                        pendingIntent = item.contentIntent,
+                        packageName = item.packageName
+                    )
+                    if (launched && item.autoCancel && item.key.isNotBlank()) {
+                        OrbitNotificationListener.dismissNotification(item.key)
+                    }
+                }
+            }
+            val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            val title = TextView(context).apply {
+                text = "${item.appLabel} • ${item.title.ifBlank { item.text }}"
+                textSize = 13.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setTextColor(palette.onSurface)
+            }
+            col.addView(title)
+            if (item.text.isNotBlank() && item.title.isNotBlank()) {
+                val sub = TextView(context).apply {
+                    text = item.text
+                    textSize = 12f
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(palette.onSurfaceVariant)
+                }
+                col.addView(sub)
+            }
+            row.addView(col, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+
+            val unmuteWrap = FrameLayout(context).apply {
+                minimumWidth = dp(48)
+                minimumHeight = dp(48)
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Remove ${item.appLabel} from Quiet Digest"
+                setOnClickListener {
+                    OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+                    onRemoveDigestPackage?.invoke(item.packageName)
+                    Toast.makeText(context, "${item.appLabel} restored to Smartspace", Toast.LENGTH_SHORT).show()
+                }
+            }
+            val unmutePill = TextView(context).apply {
+                text = "Restore"
+                textSize = 11f
+                gravity = Gravity.CENTER
+                isDuplicateParentStateEnabled = true
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                setTextColor(palette.primary)
+                background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(10).toFloat(), palette)
+            }
+            unmuteWrap.addView(unmutePill, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            row.addView(unmuteWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+
+            digestList.addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            })
+        }
     }
 
     private fun bindNoteRowHolder(holder: NoteRowHolder, note: QuickNote) {
@@ -472,6 +598,10 @@ class FeedPaneView @JvmOverloads constructor(
         )
 
         val actionVis = if (notesSelectionMode) GONE else VISIBLE
+        holder.pinBtn.visibility = actionVis
+        holder.pinBtn.setColorFilter(if (note.pinned) palette.primary else palette.onSurfaceVariant)
+        holder.pinBtn.alpha = if (note.pinned) 1f else 0.55f
+        holder.pinBtn.contentDescription = if (note.pinned) "Unpin from Smartspace" else "Pin to Smartspace"
         holder.sendExternal.visibility = actionVis
         holder.sendExternal.contentDescription = if (note.isTask) "Send task to Google Tasks" else "Send note to Google Keep"
         holder.deleteBtn.visibility = actionVis
@@ -532,6 +662,11 @@ class FeedPaneView @JvmOverloads constructor(
                 val label = TextView(context).apply {
                     textSize = 14f
                 }
+                val pinBtn = ImageView(context).apply {
+                    setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_pin))
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                    background = OrbitUi.rippleCard(0x00000000, dp(24).toFloat(), palette)
+                }
                 val sendExternal = ImageView(context).apply {
                     setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_open_in_new))
                     setColorFilter(palette.primary)
@@ -546,6 +681,7 @@ class FeedPaneView @JvmOverloads constructor(
                     background = OrbitUi.rippleCard(0x00000000, dp(24).toFloat(), palette)
                 }
                 row.addView(label, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(pinBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
                 row.addView(sendExternal, LinearLayout.LayoutParams(dp(48), dp(48)))
                 row.addView(del, LinearLayout.LayoutParams(dp(48), dp(48)))
                 itemContainer.addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -556,6 +692,7 @@ class FeedPaneView @JvmOverloads constructor(
                     checkCircle = checkCircle,
                     checkIcon = checkIcon,
                     label = label,
+                    pinBtn = pinBtn,
                     sendExternal = sendExternal,
                     deleteBtn = del,
                     attachmentPaths = note.attachmentPaths,
@@ -601,6 +738,16 @@ class FeedPaneView @JvmOverloads constructor(
                     }
                     renderNotes()
                     true
+                }
+                pinBtn.setOnClickListener {
+                    OrbitUi.haptic(pinBtn, HapticFeedbackConstants.KEYBOARD_TAP)
+                    val cur = holder.boundNote
+                    onToggleNotePinned?.invoke(cur.id)
+                    Toast.makeText(
+                        context,
+                        if (cur.pinned) "Unpinned from Smartspace" else "Pinned to Smartspace",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
                 sendExternal.setOnClickListener {
                     OrbitUi.haptic(sendExternal, HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1007,6 +1154,61 @@ class FeedPaneView @JvmOverloads constructor(
         agendaList.orientation = LinearLayout.VERTICAL
         agendaCard.addView(agendaList)
         contentCol.addView(agendaCard, cardLp())
+    }
+
+    private fun buildDigestCard() {
+        digestCard.apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(12), dp(14))
+            visibility = GONE
+        }
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+                digestExpanded = !digestExpanded
+                renderDigest()
+            }
+        }
+        digestHeaderTitle.apply {
+            text = "Quiet Digest"
+            textSize = 13f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        digestClearBtn.apply {
+            text = "Clear"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            isDuplicateParentStateEnabled = true
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+        }
+        val clearWrap = FrameLayout(context).apply {
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Clear all Quiet Digest notifications"
+            setOnClickListener {
+                OrbitUi.haptic(it, HapticFeedbackConstants.CONFIRM)
+                val keys = currentDigestItems.mapNotNull { item ->
+                    item.key.takeIf { k -> k.isNotBlank() && (item.isClearable || item.autoCancel) }
+                }
+                if (keys.isNotEmpty()) {
+                    OrbitNotificationListener.dismissNotifications(keys)
+                }
+            }
+            addView(digestClearBtn, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+        header.addView(digestHeaderTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(clearWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+        digestCard.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        digestList.orientation = LinearLayout.VERTICAL
+        digestCard.addView(digestList, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        contentCol.addView(digestCard, cardLp())
     }
 
     private fun buildNotesCard() {

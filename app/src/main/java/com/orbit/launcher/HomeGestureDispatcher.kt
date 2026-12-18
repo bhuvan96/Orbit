@@ -24,6 +24,7 @@ internal class HomeGestureDispatcher(
     private val onCycleFocusMode: () -> Unit,
     private val onOpenSettings: () -> Unit,
     private val onOpenAudioOutput: () -> Unit,
+    private val onOpenPrivateVault: () -> Unit = {},
     private val onOpenAppByKey: (AppKey) -> Boolean
 ) {
 
@@ -72,6 +73,7 @@ internal class HomeGestureDispatcher(
             HomeGestureAction.EDIT_MODE -> onToggleEditMode()
             HomeGestureAction.CYCLE_FOCUS_MODE -> onCycleFocusMode()
             HomeGestureAction.ORBIT_SETTINGS -> onOpenSettings()
+            HomeGestureAction.OPEN_PRIVATE_VAULT -> onOpenPrivateVault()
             HomeGestureAction.OPEN_APP -> {
                 val targetKey = HomeGestureResolver.appTargetKey(prefs, slot)
                 if (targetKey == null || !onOpenAppByKey(targetKey)) {

@@ -38,10 +38,13 @@ import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SmartspacePosition
 import com.orbit.launcher.core.SpringPhysics
+import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.keepactive.KeepActiveLaunchSheet
 import com.orbit.launcher.screenshot.ScreenshotHelper
+import com.orbit.launcher.search.SnippetManagerSheet
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.workspace.AppPickerSheet
+import com.orbit.launcher.workspace.PrivateVaultController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,6 +73,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var contentCol: LinearLayout
     private lateinit var ui: SettingsComponents
     private lateinit var palette: OrbitPalette
+    private lateinit var privateVaultController: PrivateVaultController
     private var currentPage: SettingsPage = SettingsPage.HUB
 
     private val permissionLauncher = registerForActivityResult(
@@ -148,6 +152,14 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(dp(18), dp(20), dp(18), dp(28))
         }
         ui = SettingsComponents(this, contentCol) { palette }
+        privateVaultController = PrivateVaultController(
+            activity = this,
+            store = graph.store,
+            iconPipeline = graph.iconPipeline,
+            paletteProvider = { palette },
+            appsProvider = { graph.catalog.snapshot.value.apps },
+            onLaunchApp = { entry, anchor -> graph.appLauncher.launch(entry, anchor) }
+        )
         rootScroll.addView(
             contentCol,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -221,6 +233,11 @@ class SettingsActivity : AppCompatActivity() {
         rebuildUi()
     }
 
+    override fun onStop() {
+        if (::privateVaultController.isInitialized) privateVaultController.lock()
+        super.onStop()
+    }
+
     private fun navigateTo(page: SettingsPage) {
         if (currentPage == page) return
         val forward = page != SettingsPage.HUB
@@ -277,7 +294,7 @@ class SettingsActivity : AppCompatActivity() {
             SettingsPage.GESTURES -> renderGesturesPage(prefs)
             SettingsPage.SMARTSPACE -> renderSmartspacePage(prefs)
             SettingsPage.FOCUS_MINDFUL -> renderFocusPage(prefs)
-            SettingsPage.PERMISSIONS -> renderPermissionsPage()
+            SettingsPage.PERMISSIONS -> renderPermissionsPage(prefs)
             SettingsPage.BACKUP -> renderBackupPage(prefs)
         }
     }
@@ -340,14 +357,14 @@ class SettingsActivity : AppCompatActivity() {
             HubCategory(
                 page = SettingsPage.PERMISSIONS,
                 iconRes = R.drawable.ic_lock,
-                title = "Permissions & Privacy",
-                subtitle = "$grantedCount/7 active • Zero internet & location"
+                title = "Permissions, Online & Privacy",
+                subtitle = "$grantedCount/7 active • ${if (prefs.onlineFeaturesEnabled) "Online opt-in ON" else "100% offline"}"
             ),
             HubCategory(
                 page = SettingsPage.BACKUP,
                 iconRes = R.drawable.ic_share,
-                title = "Backup & Hidden Apps",
-                subtitle = "Export/Restore .orbit.json • ${prefs.hiddenApps.size} hidden"
+                title = "Vault, Snippets & Backup",
+                subtitle = "${prefs.hiddenApps.size} hidden • ${graph.store.snippets.value.size} snippets • .orbit.json"
             )
         )
 
@@ -693,6 +710,7 @@ class SettingsActivity : AppCompatActivity() {
         HomeGestureAction.EDIT_MODE -> R.drawable.ic_reorder
         HomeGestureAction.CYCLE_FOCUS_MODE -> R.drawable.ic_shield
         HomeGestureAction.ORBIT_SETTINGS -> R.drawable.ic_settings
+        HomeGestureAction.OPEN_PRIVATE_VAULT -> R.drawable.ic_lock
         HomeGestureAction.OPEN_APP -> R.drawable.ic_apps
     }
 
@@ -891,6 +909,58 @@ class SettingsActivity : AppCompatActivity() {
             graph.store.updatePrefs { it.copy(smartAudioDockEnabled = on) }
         }
 
+        // Phase 9: Event-Driven Context Modes (Individual Opt-In Toggles, Zero Polling)
+        ui.addSectionHeader("Context Modes (Zero Polling)")
+        ui.addSwitch(
+            iconRes = R.drawable.ic_headphones,
+            title = "Audio / Commute Mode",
+            subtitle = "Surface audio & media apps in Smart Dock when headphones or car connect",
+            checked = prefs.contextAudioModeEnabled,
+            pos = OrbitUi.SegmentPos.TOP
+        ) { on ->
+            graph.store.updatePrefs { it.copy(contextAudioModeEnabled = on) }
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_calendar,
+            title = "Meeting / Work Focus Mode",
+            subtitle = "Auto-activate Work Focus during active calendar meetings (event-driven)",
+            checked = prefs.contextMeetingModeEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(contextMeetingModeEnabled = on) }
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_shield,
+            title = "Night Wind-Down Mode",
+            subtitle = "Auto-monochrome icons & stricter Mindful Pause during Wind-Down hours",
+            checked = prefs.contextWindDownEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(contextWindDownEnabled = on) }
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_alarm,
+            title = "Wind-Down Schedule",
+            subtitle = "Active between ${formatHour24(prefs.windDownStartHour)} and ${formatHour24(prefs.windDownEndHour)}",
+            chipText = "${prefs.windDownStartHour}:00–${prefs.windDownEndHour}:00",
+            chipAccent = prefs.contextWindDownEnabled,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) {
+            val nextStart = when (prefs.windDownStartHour) {
+                21 -> 22
+                22 -> 23
+                23 -> 20
+                else -> 22
+            }
+            val nextEnd = when (prefs.windDownEndHour) {
+                6 -> 7
+                7 -> 5
+                else -> 6
+            }
+            graph.store.updatePrefs { it.copy(windDownStartHour = nextStart, windDownEndHour = nextEnd) }
+            rebuildUi()
+        }
+
         // Keep-Active Presence Mode controls
         ui.addSectionHeader("Keep-Active Mode (Pocket-Safe)")
         ui.addActionRow(
@@ -975,7 +1045,111 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderPermissionsPage() {
+    private fun renderPermissionsPage(prefs: OrbitPrefs) {
+        // ---- Phase 9: Opt-In Online Features & Passive Coarse Location (Default OFF) ----
+        ui.addSectionHeader("Online Features & Passive Location (Opt-In)")
+        ui.addSwitch(
+            iconRes = R.drawable.ic_weather,
+            title = "Enable Online Features",
+            subtitle = "Default OFF. Keyless HTTPS only for Weather, FX & ? Answers — zero tracking or background polling",
+            checked = prefs.onlineFeaturesEnabled,
+            pos = OrbitUi.SegmentPos.TOP
+        ) { on ->
+            graph.store.updatePrefs { it.copy(onlineFeaturesEnabled = on) }
+            if (on && prefs.onlineWeatherEnabled) {
+                lifecycleScope.launch { graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false) }
+            }
+            rebuildUi()
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_weather,
+            title = "Weather, Rain & AQI Card",
+            subtitle = "Open-Meteo 45m cache in Smartspace (refreshes only on Home resume)",
+            checked = prefs.onlineWeatherEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(onlineWeatherEnabled = on) }
+            if (on && graph.store.prefs.value.onlineFeaturesEnabled) {
+                lifecycleScope.launch { graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false) }
+            }
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_tune,
+            title = "Temperature Unit",
+            subtitle = "Display Smartspace weather in Fahrenheit or Celsius",
+            chipText = if (prefs.weatherUseFahrenheit) "°F" else "°C",
+            chipAccent = prefs.onlineFeaturesEnabled && prefs.onlineWeatherEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) {
+            graph.store.updatePrefs { it.copy(weatherUseFahrenheit = !it.weatherUseFahrenheit) }
+            rebuildUi()
+        }
+        val coarseGranted = SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+        ui.addSwitch(
+            iconRes = R.drawable.ic_weather,
+            title = "Passive Coarse Location",
+            subtitle = if (coarseGranted) {
+                "Reads last-known cell/Wi-Fi only (~1 km rounded, zero GPS radio wake)"
+            } else {
+                "Optional: allow coarse location for automatic local weather (never uses GPS)"
+            },
+            checked = prefs.passiveLocationEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(passiveLocationEnabled = on) }
+            if (on && !coarseGranted) {
+                permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
+            } else if (on && graph.store.prefs.value.onlineFeaturesEnabled) {
+                lifecycleScope.launch { graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true) }
+            }
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_search,
+            title = "Manual Weather City",
+            subtitle = prefs.manualWeatherCity.ifBlank { "Set a city if you prefer zero location permissions" },
+            chipText = if (prefs.manualWeatherCity.isBlank()) "Set City" else "Change",
+            chipAccent = prefs.onlineFeaturesEnabled && prefs.onlineWeatherEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) {
+            showManualCitySheet(prefs)
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_sparkle,
+            title = "? Instant Answers & Live Currency",
+            subtitle = "Type ? <topic> for Wikipedia summaries & 6h cached ECB currency conversion",
+            checked = prefs.onlineAnswersEnabled,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) { on ->
+            graph.store.updatePrefs { it.copy(onlineAnswersEnabled = on) }
+        }
+
+        // ---- Phase 9: Optional Usage Access ----
+        ui.addSectionHeader("Usage Access (Optional)")
+        val usageGranted = UsageAccessSource.hasPermission(this)
+        ui.addSwitch(
+            iconRes = R.drawable.ic_timer,
+            title = "Real Screen-Time & Smart MRU Dock",
+            subtitle = "Shows today's real usage in Mindful Pause & improves recent Dock slot (on-demand only)",
+            checked = prefs.usageAccessEnabled,
+            pos = OrbitUi.SegmentPos.TOP
+        ) { on ->
+            graph.store.updatePrefs { it.copy(usageAccessEnabled = on) }
+            if (on && !usageGranted) {
+                UsageAccessSource.openSettings(this)
+            }
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_shield,
+            title = "Usage Access Permission",
+            subtitle = if (usageGranted) "Granted — queried only on Mindful Pause & Home resume" else "Tap Allow to enable Android Usage Access for Orbit",
+            chipText = if (usageGranted) "Granted" else "Allow",
+            chipAccent = !usageGranted,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) {
+            UsageAccessSource.openSettings(this)
+        }
+
+        ui.addSectionHeader("System Permissions")
         val isHome = SettingsSystemHelper.isDefaultHome(this)
         ui.addActionRow(
             iconRes = R.drawable.ic_apps,
@@ -1118,10 +1292,49 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun renderBackupPage(prefs: OrbitPrefs) {
+        ui.addSectionHeader("Private Vault, Snippets & Quiet Digest")
+        ui.addActionRow(
+            iconRes = R.drawable.ic_lock,
+            title = "Open Private Vault",
+            subtitle = "Biometric-locked hidden apps (${prefs.hiddenApps.size}) & private notes (${graph.store.notes.value.count { it.isPrivate }})",
+            chipText = "Unlock",
+            chipAccent = true,
+            pos = OrbitUi.SegmentPos.TOP
+        ) {
+            privateVaultController.requestUnlock()
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_note,
+            title = "Text Snippets (${graph.store.snippets.value.size})",
+            subtitle = "Manage reusable ;trigger snippets for Command Palette",
+            chipText = "Manage",
+            chipAccent = false,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) {
+            SnippetManagerSheet.show(this, palette, graph.store)
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_sparkle,
+            title = "Quiet Digest Apps (${prefs.digestOnlyPackages.size})",
+            subtitle = "Apps routed quietly to Feed instead of Smartspace",
+            chipText = if (prefs.digestOnlyPackages.isEmpty()) "None" else "Clear All",
+            chipAccent = prefs.digestOnlyPackages.isNotEmpty(),
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) {
+            if (prefs.digestOnlyPackages.isNotEmpty()) {
+                graph.store.updatePrefs { it.copy(digestOnlyPackages = emptySet()) }
+                Toast.makeText(this, "Quiet Digest apps restored to Smartspace", Toast.LENGTH_SHORT).show()
+                rebuildUi()
+            } else {
+                Toast.makeText(this, "Long-press a Smartspace alert › tap Digest to quiet an app", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        ui.addSectionHeader("Backup & Restore")
         ui.addActionRow(
             iconRes = R.drawable.ic_share,
             title = "Export Orbit Backup",
-            subtitle = "Save pages, slots, folders, shortcuts, aliases & notes to .orbit.json",
+            subtitle = "Save pages, slots, folders, shortcuts, aliases, snippets & notes to .orbit.json",
             chipText = "Export",
             chipAccent = true,
             pos = OrbitUi.SegmentPos.TOP
@@ -1131,7 +1344,7 @@ class SettingsActivity : AppCompatActivity() {
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
             title = "Restore Orbit Backup",
-            subtitle = "Load saved layout, preferences & notes from a backup file",
+            subtitle = "Load saved layout, preferences, snippets & notes from a backup file",
             chipText = "Import",
             chipAccent = false,
             pos = OrbitUi.SegmentPos.MIDDLE
@@ -1153,6 +1366,92 @@ class SettingsActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(this, "No apps are currently hidden", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private fun showManualCitySheet(prefs: OrbitPrefs) {
+        val sheet = OrbitUi.createBottomSheet(
+            context = this,
+            palette = palette,
+            title = "Manual Weather City",
+            subtitle = "Resolved once via Open-Meteo — works with zero location permissions"
+        ) { dialog, col ->
+            val input = android.widget.EditText(this).apply {
+                hint = "City name (e.g. Seattle, London, Tokyo)"
+                setText(prefs.manualWeatherCity)
+                textSize = 15f
+                isSingleLine = true
+                setTextColor(palette.onSurface)
+                setHintTextColor(palette.onSurfaceVariant)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(palette.surfaceContainerHighest)
+                    setStroke(dp(1), (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+                }
+            }
+            val saveBtn = TextView(this).apply {
+                text = "Save & Refresh Weather"
+                textSize = 14f
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setTextColor(palette.onPrimaryContainer)
+                background = OrbitUi.rippleCard(palette.primaryContainer, dp(16).toFloat(), palette)
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                setOnClickListener {
+                    val city = input.text?.toString()?.trim().orEmpty()
+                    if (city.isEmpty()) {
+                        graph.store.updatePrefs {
+                            it.copy(manualWeatherCity = "", manualWeatherLat = null, manualWeatherLon = null)
+                        }
+                        dialog.dismiss()
+                        rebuildUi()
+                        return@setOnClickListener
+                    }
+                    if (!graph.store.prefs.value.onlineFeaturesEnabled) {
+                        Toast.makeText(this@SettingsActivity, "Enable Online Features above first", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    text = "Looking up $city…"
+                    isEnabled = false
+                    lifecycleScope.launch {
+                        val geo = graph.onlineFeaturesEngine.geocodeCity(city)
+                        if (geo != null) {
+                            graph.store.updatePrefs {
+                                it.copy(
+                                    manualWeatherCity = geo.displayName,
+                                    manualWeatherLat = geo.latitude,
+                                    manualWeatherLon = geo.longitude
+                                )
+                            }
+                            graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
+                            Toast.makeText(this@SettingsActivity, "Saved ${geo.displayName}", Toast.LENGTH_SHORT).show()
+                            dialog.dismiss()
+                            rebuildUi()
+                        } else {
+                            text = "Save & Refresh Weather"
+                            isEnabled = true
+                            Toast.makeText(this@SettingsActivity, "City not found or offline", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+            col.addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            })
+            col.addView(saveBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        sheet.show()
+    }
+
+    private fun formatHour24(hour: Int): String {
+        val h = hour.coerceIn(0, 23)
+        return when {
+            h == 0 -> "12:00 AM"
+            h < 12 -> "$h:00 AM"
+            h == 12 -> "12:00 PM"
+            else -> "${h - 12}:00 PM"
         }
     }
 

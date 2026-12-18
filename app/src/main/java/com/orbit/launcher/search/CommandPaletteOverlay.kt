@@ -86,6 +86,8 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     var onJumpToPage: ((Int) -> Unit)? = null
     var onOpenFeed: (() -> Unit)? = null
     var onOpenDrawer: (() -> Unit)? = null
+    var onOpenPrivateVault: (() -> Unit)? = null
+    var onManageSnippets: (() -> Unit)? = null
     var onPinShortcut: ((android.content.pm.ShortcutInfo) -> Unit)? = null
     var onSaveClipToNote: ((String) -> Unit)? = null
     var onLaunchApp: ((AppEntry, View) -> Unit)? = null
@@ -108,6 +110,8 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         onJumpToPageProvider = { onJumpToPage },
         onOpenFeedProvider = { onOpenFeed },
         onOpenDrawerProvider = { onOpenDrawer },
+        onOpenPrivateVaultProvider = { onOpenPrivateVault },
+        onManageSnippetsProvider = { onManageSnippets },
         onLaunchAppProvider = { onLaunchApp }
     )
 
