@@ -229,7 +229,7 @@ class FeedPaneView @JvmOverloads constructor(
         headerDate.setShadowLayer(3f, 0f, 1f, shadowColor)
 
         val gearBg = (0x55 shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
-        headerSettingsBtn.background = OrbitUi.rippleCard(gearBg, dp(19).toFloat(), palette)
+        headerSettingsBtn.background = OrbitUi.rippleCard(gearBg, dp(24).toFloat(), palette)
         headerSettingsBtn.setColorFilter(homeColor)
 
         val cardBg = (0xDA shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
@@ -259,9 +259,9 @@ class FeedPaneView @JvmOverloads constructor(
         )
         mediaTitle.setTextColor(palette.onSurface)
         mediaArtist.setTextColor(palette.onSurfaceVariant)
-        mediaPlayBtn.background = OrbitUi.rippleCard(palette.primaryContainer, dp(20).toFloat(), palette)
+        mediaPlayBtn.background = OrbitUi.rippleCard(palette.primaryContainer, dp(24).toFloat(), palette)
         mediaPlayBtn.setColorFilter(palette.onPrimaryContainer)
-        mediaNextBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(18).toFloat(), palette)
+        mediaNextBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(24).toFloat(), palette)
         mediaNextBtn.setColorFilter(palette.onSurface)
 
         audioOutputIcon.background = GradientDrawable().apply {
@@ -275,9 +275,9 @@ class FeedPaneView @JvmOverloads constructor(
 
         agendaHeaderTitle.setTextColor(palette.primary)
         notesHeaderTitle.setTextColor(palette.primary)
-        notesShareBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
+        notesShareBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(24).toFloat(), palette)
         notesShareBtn.setColorFilter(palette.primary)
-        notesAddBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
+        notesAddBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(16).toFloat(), palette)
         notesAddBtn.setTextColor(palette.primary)
         notesEditSelBtn.background = OrbitUi.rippleCard(palette.primaryContainer, dp(14).toFloat(), palette)
         notesEditSelBtn.setTextColor(palette.onPrimaryContainer)
@@ -535,19 +535,19 @@ class FeedPaneView @JvmOverloads constructor(
                 val sendExternal = ImageView(context).apply {
                     setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_open_in_new))
                     setColorFilter(palette.primary)
-                    setPadding(dp(9), dp(9), dp(9), dp(9))
-                    background = OrbitUi.rippleCard(0x00000000, dp(18).toFloat(), palette)
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                    background = OrbitUi.rippleCard(0x00000000, dp(24).toFloat(), palette)
                 }
                 val del = ImageView(context).apply {
                     setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
                     setColorFilter(palette.onSurfaceVariant)
-                    setPadding(dp(9), dp(9), dp(9), dp(9))
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
                     contentDescription = "Delete item"
-                    background = OrbitUi.rippleCard(0x00000000, dp(18).toFloat(), palette)
+                    background = OrbitUi.rippleCard(0x00000000, dp(24).toFloat(), palette)
                 }
                 row.addView(label, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                row.addView(sendExternal, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(2) })
-                row.addView(del, LinearLayout.LayoutParams(dp(36), dp(36)))
+                row.addView(sendExternal, LinearLayout.LayoutParams(dp(48), dp(48)))
+                row.addView(del, LinearLayout.LayoutParams(dp(48), dp(48)))
                 itemContainer.addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
                 val holder = NoteRowHolder(
@@ -834,11 +834,12 @@ class FeedPaneView @JvmOverloads constructor(
 
         headerSettingsBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_settings))
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = context.getString(R.string.cd_open_settings)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { onOpenSettings?.invoke() }
         }
         headerRow.addView(col, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        headerRow.addView(headerSettingsBtn, LinearLayout.LayoutParams(dp(38), dp(38)))
+        headerRow.addView(headerSettingsBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         contentCol.addView(headerRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(10)
         })
@@ -887,7 +888,8 @@ class FeedPaneView @JvmOverloads constructor(
         col.addView(mediaTitle)
         col.addView(mediaArtist)
         mediaPlayBtn.apply {
-            setPadding(dp(9), dp(9), dp(9), dp(9))
+            contentDescription = context.getString(R.string.cd_media_play_pause)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
                 it.scaleX = 0.90f
@@ -898,7 +900,8 @@ class FeedPaneView @JvmOverloads constructor(
         }
         mediaNextBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_next))
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = context.getString(R.string.cd_media_next)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
                 onMediaNext?.invoke()
@@ -906,8 +909,8 @@ class FeedPaneView @JvmOverloads constructor(
         }
         mediaCard.addView(mediaArt)
         mediaCard.addView(col, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        mediaCard.addView(mediaPlayBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
-        mediaCard.addView(mediaNextBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+        mediaCard.addView(mediaPlayBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) })
+        mediaCard.addView(mediaNextBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         contentCol.addView(mediaCard, cardLp())
     }
 
@@ -923,6 +926,7 @@ class FeedPaneView @JvmOverloads constructor(
         }
         audioOutputIcon.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_phone))
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         audioOutputTitle.apply {
@@ -935,8 +939,12 @@ class FeedPaneView @JvmOverloads constructor(
         audioSwitchBtn.apply {
             text = "Switch"
             textSize = 12.5f
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            contentDescription = context.getString(R.string.cd_audio_output)
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { openSheet() }
         }
         audioOutputCard.addView(audioOutputIcon, LinearLayout.LayoutParams(dp(36), dp(36)).apply {
@@ -1009,7 +1017,7 @@ class FeedPaneView @JvmOverloads constructor(
         }
         notesShareBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_share))
-            setPadding(dp(7), dp(7), dp(7), dp(7))
+            setPadding(dp(14), dp(14), dp(14), dp(14))
             contentDescription = "Select & Share Notes"
             visibility = GONE
             setOnClickListener {
@@ -1025,12 +1033,16 @@ class FeedPaneView @JvmOverloads constructor(
         notesAddBtn.apply {
             text = "+ Add"
             textSize = 12.5f
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            contentDescription = "Add quick note or task"
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(11), dp(5), dp(11), dp(5))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { showAddNoteSheet() }
         }
         header.addView(notesHeaderTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(notesShareBtn, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(6) })
+        header.addView(notesShareBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(4) })
         header.addView(notesAddBtn)
         notesCard.addView(header)
         notesList.orientation = LinearLayout.VERTICAL

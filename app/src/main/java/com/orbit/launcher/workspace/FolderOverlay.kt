@@ -114,8 +114,11 @@ class FolderOverlay @JvmOverloads constructor(
             text = "Cover"
             textSize = 12f
             gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            contentDescription = "Toggle folder cover mode"
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             setOnClickListener {
                 val folder = currentFolder ?: return@setOnClickListener
                 val toggled = folder.copy(isCoverFolder = !folder.isCoverFolder)
@@ -128,8 +131,11 @@ class FolderOverlay @JvmOverloads constructor(
             text = "Ungroup"
             textSize = 12f
             gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            contentDescription = "Ungroup folder"
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             setOnClickListener {
                 val folder = currentFolder ?: return@setOnClickListener
                 close()
@@ -138,7 +144,9 @@ class FolderOverlay @JvmOverloads constructor(
         }
         addBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_add))
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            contentDescription = "Add apps to folder"
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener {
                 val folder = currentFolder ?: return@setOnClickListener
                 close()
@@ -147,7 +155,9 @@ class FolderOverlay @JvmOverloads constructor(
         }
         closeBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            contentDescription = "Close folder"
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { close() }
         }
         header.addView(titleEdit, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -163,8 +173,8 @@ class FolderOverlay @JvmOverloads constructor(
                 marginEnd = dp(4)
             }
         )
-        header.addView(addBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) })
-        header.addView(closeBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+        header.addView(addBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(closeBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
 
         card.addView(header)
         grid.columnCount = 3

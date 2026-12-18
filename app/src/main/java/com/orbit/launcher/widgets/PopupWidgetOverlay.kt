@@ -80,7 +80,11 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         changeBtn.apply {
             text = "Change"
             textSize = 12f
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            contentDescription = "Change popup widget"
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener {
                 val key = activeBinding?.appStorageKey ?: return@setOnClickListener
                 close()
@@ -89,15 +93,17 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         }
         closeBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            contentDescription = "Close popup widget"
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { close() }
         }
 
         header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(changeBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(6)
+            marginEnd = dp(4)
         })
-        header.addView(closeBtn, LinearLayout.LayoutParams(dp(30), dp(30)))
+        header.addView(closeBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
 
         card.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         card.addView(hostStage, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(220)))

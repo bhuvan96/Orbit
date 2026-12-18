@@ -33,8 +33,8 @@ class PinRequestActivity : AppCompatActivity() {
                 val sheet = OrbitUi.createBottomSheet(
                     context = this,
                     palette = palette,
-                    title = "Pin to Home",
-                    subtitle = "Add \"$label\" to Orbit Home?",
+                    title = getString(R.string.pin_shortcut_title),
+                    subtitle = getString(R.string.pin_shortcut_subtitle, label),
                     scrollable = false
                 ) { dialog, col ->
                     col.addView(
@@ -42,7 +42,7 @@ class PinRequestActivity : AppCompatActivity() {
                             context = this,
                             palette = palette,
                             iconRes = R.drawable.ic_add,
-                            title = "Add to Home",
+                            title = getString(R.string.pin_shortcut_confirm),
                             pos = OrbitUi.SegmentPos.TOP,
                             tintPrimary = true
                         ) {
@@ -59,7 +59,7 @@ class PinRequestActivity : AppCompatActivity() {
                                 graph.store.updateLayout { layout ->
                                     layout.pinShortcutToHome(
                                         shortcut = shortcutItem,
-                                        pageIndex = 0,
+                                        pageIndex = layout.primaryPageIndex(),
                                         gridColumns = prefs.gridColumns,
                                         gridRows = prefs.gridRows,
                                         newPageIdProvider = { "page_${UUID.randomUUID()}" }
@@ -74,7 +74,7 @@ class PinRequestActivity : AppCompatActivity() {
                             context = this,
                             palette = palette,
                             iconRes = R.drawable.ic_close,
-                            title = "Cancel",
+                            title = getString(R.string.action_cancel),
                             pos = OrbitUi.SegmentPos.BOTTOM,
                             bottomMarginDp = 0
                         ) {
@@ -92,8 +92,8 @@ class PinRequestActivity : AppCompatActivity() {
                 val sheet = OrbitUi.createBottomSheet(
                     context = this,
                     palette = palette,
-                    title = "Pin Widget",
-                    subtitle = "Add \"$label\" to your Home Widget Stack?",
+                    title = getString(R.string.pin_widget_title),
+                    subtitle = getString(R.string.pin_widget_subtitle, label),
                     scrollable = false
                 ) { dialog, col ->
                     col.addView(
@@ -101,7 +101,7 @@ class PinRequestActivity : AppCompatActivity() {
                             context = this,
                             palette = palette,
                             iconRes = R.drawable.ic_widgets,
-                            title = "Add to Widget Stack",
+                            title = getString(R.string.pin_widget_confirm),
                             pos = OrbitUi.SegmentPos.TOP,
                             tintPrimary = true
                         ) {
@@ -111,7 +111,7 @@ class PinRequestActivity : AppCompatActivity() {
                             }
                             if (req.accept(extras)) {
                                 graph.store.updateLayout { layout ->
-                                    layout.withUpdatedPage(0) { p ->
+                                    layout.withUpdatedPage(layout.primaryPageIndex()) { p ->
                                         val ids = p.widgetStack.widgetIds + widgetId
                                         p.copy(
                                             widgetStack = p.widgetStack.copy(
@@ -133,7 +133,7 @@ class PinRequestActivity : AppCompatActivity() {
                             context = this,
                             palette = palette,
                             iconRes = R.drawable.ic_close,
-                            title = "Cancel",
+                            title = getString(R.string.action_cancel),
                             pos = OrbitUi.SegmentPos.BOTTOM,
                             bottomMarginDp = 0
                         ) {

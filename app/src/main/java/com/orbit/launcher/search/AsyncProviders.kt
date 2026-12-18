@@ -93,6 +93,46 @@ object ShortcutRanker {
     }
 }
 
+/**
+ * Pure thread-safe TTL cache for queried shortcut candidates, preventing redundant
+ * LauncherApps.getShortcuts() Binder IPCs on every Command Palette keystroke.
+ */
+internal class ShortcutCandidateCache<T>(
+    private val ttlMs: Long = DEFAULT_TTL_MS,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
+) {
+    private val lock = Any()
+    private var cached: List<ShortcutCandidate<T>>? = null
+    private var cachedAtMs: Long = 0L
+
+    fun getOrLoad(loader: () -> List<ShortcutCandidate<T>>): List<ShortcutCandidate<T>> {
+        val now = clockMs()
+        synchronized(lock) {
+            val current = cached
+            if (current != null && (now - cachedAtMs) in 0L until ttlMs) {
+                return current
+            }
+        }
+        val fresh = loader()
+        synchronized(lock) {
+            cached = fresh
+            cachedAtMs = clockMs()
+        }
+        return fresh
+    }
+
+    fun invalidate() {
+        synchronized(lock) {
+            cached = null
+            cachedAtMs = 0L
+        }
+    }
+
+    companion object {
+        const val DEFAULT_TTL_MS = 20_000L
+    }
+}
+
 class ShortcutSearchProvider(
     private val context: Context,
     private val catalog: AppCatalog
@@ -100,6 +140,11 @@ class ShortcutSearchProvider(
 
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
     private val userManager = context.getSystemService(UserManager::class.java)
+    private val cache = ShortcutCandidateCache<android.content.pm.ShortcutInfo>()
+
+    fun invalidateCache() {
+        cache.invalidate()
+    }
 
     override suspend fun search(query: String): List<SearchResult> {
         val la = launcherApps ?: return emptyList()
@@ -107,6 +152,19 @@ class ShortcutSearchProvider(
         val hasPerm = runCatching { la.hasShortcutHostPermission() }.getOrDefault(false)
         if (!hasPerm) return emptyList()
 
+        val candidates = cache.getOrLoad { queryAllShortcuts(la) }
+        return ShortcutRanker.rank(candidates, query, limit = 4).map { c ->
+            SearchResult.ShortcutResult(
+                id = "sc_${c.packageName}_${c.id}_${c.userSerial}",
+                shortcut = c.payload,
+                label = c.shortcutLabel,
+                appLabel = c.appLabel,
+                userSerial = c.userSerial
+            )
+        }
+    }
+
+    private fun queryAllShortcuts(la: LauncherApps): List<ShortcutCandidate<android.content.pm.ShortcutInfo>> {
         val candidates = ArrayList<ShortcutCandidate<android.content.pm.ShortcutInfo>>(32)
         runCatching {
             val queryFlags = LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
@@ -141,15 +199,7 @@ class ShortcutSearchProvider(
                 }
             }
         }
-        return ShortcutRanker.rank(candidates, query, limit = 4).map { c ->
-            SearchResult.ShortcutResult(
-                id = "sc_${c.packageName}_${c.id}_${c.userSerial}",
-                shortcut = c.payload,
-                label = c.shortcutLabel,
-                appLabel = c.appLabel,
-                userSerial = c.userSerial
-            )
-        }
+        return candidates
     }
 }
 

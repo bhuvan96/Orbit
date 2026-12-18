@@ -8,4 +8,54 @@
     <string name="dock_search_hint">Search Orbit &amp; Google</string>
     <string name="add_widget_cta">+ Add Widget</string>
     <string name="empty_notes_hint">Use "n " or "t " in search to quick-capture notes &amp; tasks</string>
+
+    <!-- Backup & Restore -->
+    <string name="backup_exported_toast">Orbit backup exported</string>
+    <string name="backup_export_failed_toast">Export failed</string>
+    <string name="backup_restored_toast">Orbit backup restored</string>
+    <string name="backup_invalid_toast">Invalid or oversized Orbit backup file</string>
+
+    <!-- Picture-in-Picture Guide -->
+    <string name="pip_guide_title">Picture-in-Picture &amp; Mini-Players</string>
+    <string name="pip_guide_subtitle">How floating players behave on Google Pixel with third-party launchers</string>
+    <string name="pip_guide_body">Orbit uses PiP-safe Home transitions so Android can shrink YouTube or Webex cleanly.\n\nOn Google Pixel, Android\'s bottom swipe-up gesture is handled by Pixel Launcher and can sometimes hide mini-players on third-party launchers while audio keeps playing.\n\nTip: Tap the active Media or Meeting pill in Orbit Smartspace at the top of Home to jump right back into YouTube or Webex in one tap.</string>
+    <string name="pip_action_permissions_title">Picture-in-Picture App Permissions</string>
+    <string name="pip_action_permissions_subtitle">Confirm YouTube, Webex &amp; video apps are allowed to enter PiP</string>
+    <string name="pip_action_navigation_title">Android System Navigation</string>
+    <string name="pip_action_navigation_subtitle">3-button navigation avoids Pixel\'s third-party gesture PiP bug</string>
+    <string name="pip_action_smartspace_title">Smartspace Quick-Resume Settings</string>
+    <string name="pip_action_smartspace_subtitle">Make sure Live Media &amp; Notifications are enabled for 1-tap Return</string>
+    <string name="pip_action_notif_title">Enable Notification Access</string>
+    <string name="pip_action_notif_subtitle">Required for 1-tap Webex meeting &amp; YouTube return in Smartspace</string>
+    <string name="pip_settings_open_error">Could not open Android Settings</string>
+    <string name="action_open">Open</string>
+    <string name="action_review">Review</string>
+    <string name="action_enable">Enable</string>
+    <string name="action_cancel">Cancel</string>
+
+    <!-- Pin Request -->
+    <string name="pin_shortcut_title">Pin to Home</string>
+    <string name="pin_shortcut_subtitle">Add \"%1$s\" to Orbit Home?</string>
+    <string name="pin_shortcut_confirm">Add to Home</string>
+    <string name="pin_widget_title">Pin Widget</string>
+    <string name="pin_widget_subtitle">Add \"%1$s\" to your Home Widget Stack?</string>
+    <string name="pin_widget_confirm">Add to Widget Stack</string>
+
+    <!-- Screenshot Actions -->
+    <string name="screenshot_copied">Screenshot copied</string>
+    <string name="screenshot_copy_failed">Unable to copy screenshot</string>
+    <string name="screenshot_copied_deleted">Screenshot copied &amp; deleted</string>
+    <string name="screenshot_share_title">Share screenshot</string>
+    <string name="screenshot_share_failed">Unable to share screenshot</string>
+
+    <!-- Accessibility Content Descriptions -->
+    <string name="cd_open_settings">Open Orbit Settings</string>
+    <string name="cd_close_widget_picker">Close Widget Studio</string>
+    <string name="cd_dismiss_smartspace_card">Dismiss Smartspace notification</string>
+    <string name="cd_media_play_pause">Play or pause media</string>
+    <string name="cd_media_next">Skip to next track</string>
+    <string name="cd_search_google">Search Google</string>
+    <string name="cd_voice_search">Voice search</string>
+    <string name="cd_google_lens">Open Google Lens</string>
+    <string name="cd_audio_output">Switch audio output</string>
 </resources>

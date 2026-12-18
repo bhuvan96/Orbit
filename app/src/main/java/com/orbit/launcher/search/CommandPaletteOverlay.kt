@@ -218,7 +218,11 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         clipsClearBtn.apply {
             text = "Clear"
             textSize = 11.5f
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            contentDescription = "Clear clipboard vault"
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             setOnClickListener {
                 clipboardVault?.clear()
                 renderClipsStrip(visible = false)
@@ -253,6 +257,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         }
         searchIcon.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_search))
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) }
         }
         inputField.apply {
@@ -288,8 +293,10 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         }
         clearBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            contentDescription = "Clear search query"
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             visibility = GONE
             setOnClickListener { inputField.setText("") }
         }

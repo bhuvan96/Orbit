@@ -39,10 +39,6 @@ android {
         jvmTarget = "17"
     }
 
-    buildFeatures {
-        viewBinding = true
-    }
-
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -52,7 +48,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
-    implementation(libs.androidx.constraintlayout)
+    // implementation(libs.androidx.constraintlayout) // Unused: UI is 100% programmatic Views
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.viewpager2)
     implementation(libs.androidx.dynamicanimation)

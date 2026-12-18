@@ -297,7 +297,10 @@ object OrbitUi {
 
         dialog.setOnShowListener {
             dialog.window?.let { win ->
-                win.navigationBarColor = Color.TRANSPARENT
+                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    @Suppress("DEPRECATION")
+                    win.navigationBarColor = Color.TRANSPARENT
+                }
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                     win.isNavigationBarContrastEnforced = false
                 }

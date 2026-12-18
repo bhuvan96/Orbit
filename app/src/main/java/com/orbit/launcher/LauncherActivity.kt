@@ -116,6 +116,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var dragController: WorkspaceDragController
     private lateinit var widgetCoordinator: LauncherWidgetCoordinator
     private lateinit var workspaceActions: WorkspaceActionsCoordinator
+    private lateinit var itemPopupCoordinator: LauncherItemPopupCoordinator
     private lateinit var gestureDispatcher: HomeGestureDispatcher
 
     private val clipboardVault = ClipboardVault()
@@ -378,6 +379,17 @@ class LauncherActivity : AppCompatActivity() {
             onLaunchAppWithMindfulCheck = { entry, source -> launchAppWithMindfulCheck(entry, source) },
             onRequestBluetoothPermissions = { perms -> bluetoothRoutingPermLauncher.launch(perms) },
             rootAnchorProvider = { rootFrame }
+        )
+
+        itemPopupCoordinator = LauncherItemPopupCoordinator(
+            context = this,
+            graph = graph,
+            anchoredQuickPopup = anchoredQuickPopup,
+            workspaceActions = workspaceActions,
+            widgetCoordinator = widgetCoordinator,
+            obtainHomePageView = { page, idx -> obtainHomePageView(page, idx) },
+            updateLayoutWithEditUndo = { transform -> updateLayoutWithEditUndo(transform) },
+            startTapToMove = { pending -> startTapToMove(pending) }
         )
 
         gestureDispatcher = HomeGestureDispatcher(
@@ -2660,142 +2672,7 @@ class LauncherActivity : AppCompatActivity() {
         isDock: Boolean,
         pageIndex: Int
     ) {
-        val rect = Rect()
-        if (!anchor.getGlobalVisibleRect(rect)) return
-        when (item) {
-            is WorkspaceItem.App -> {
-                val app = entry ?: graph.catalog.find(item.key) ?: return
-                anchoredQuickPopup.showAppPopup(
-                    anchorRect = rect,
-                    entry = app,
-                    isOnHome = true,
-                    shortcutsCollapsed = graph.store.prefs.value.quickPopupShortcutsCollapsed,
-                    onToggleShortcutsCollapsed = { collapsed ->
-                        graph.store.updatePrefs { it.copy(quickPopupShortcutsCollapsed = collapsed) }
-                    },
-                    onMoveClick = {
-                        startTapToMove(
-                            PendingTapToMove.SingleItem(
-                                label = app.label,
-                                itemId = item.id,
-                                fromDock = isDock,
-                                sourcePageIndex = pageIndex,
-                                allowDock = !isDock
-                            )
-                        )
-                    },
-                    onCustomizeClick = { workspaceActions.showAppActionMenu(app) },
-                    onInfoClick = { graph.appLauncher.openAppInfo(app) },
-                    onToggleHomeClick = {
-                        updateLayoutWithEditUndo { cur ->
-                            if (isDock) {
-                                cur.copy(dock = cur.dock.filterNot { it.id == item.id })
-                            } else {
-                                cur.withUpdatedPage(pageIndex) { p ->
-                                    p.copy(items = p.items.filterNot { it.id == item.id })
-                                }
-                            }
-                        }
-                    },
-                    onUninstallClick = { graph.appLauncher.uninstall(app) },
-                    onLaunchShortcut = { sc -> graph.appLauncher.launchShortcut(sc, anchor) },
-                    onPinShortcut = { sc -> workspaceActions.pinShortcutToHome(sc) },
-                    onAddInlineWidget = { info ->
-                        widgetCoordinator.bindInlineAppWidget(info, pageIndex)
-                    }
-                )
-            }
-            is WorkspaceItem.Folder -> {
-                anchoredQuickPopup.showFolderPopup(
-                    anchorRect = rect,
-                    folder = item,
-                    onMoveClick = {
-                        startTapToMove(
-                            PendingTapToMove.SingleItem(
-                                label = item.title,
-                                itemId = item.id,
-                                fromDock = isDock,
-                                sourcePageIndex = pageIndex,
-                                allowDock = !isDock && !item.isLargeFolder
-                            )
-                        )
-                    },
-                    onToggleLargeFolder = {
-                        if (isDock) {
-                            Toast.makeText(this, "Move folder to Home to expand to 2×2", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val prefs = graph.store.prefs.value
-                            updateLayoutWithEditUndo { cur ->
-                                cur.toggleFolderLargeMode(
-                                    pageIndex = pageIndex,
-                                    folderId = item.id,
-                                    gridColumns = prefs.gridColumns,
-                                    gridRows = prefs.gridRows,
-                                    newPageIdProvider = { "page_${UUID.randomUUID()}" }
-                                )
-                            }
-                        }
-                    },
-                    onToggleCoverMode = {
-                        updateLayoutWithEditUndo { cur -> cur.toggleFolderCoverMode(item.id) }
-                    },
-                    onAddAppsClick = { workspaceActions.showAddAppsToFolderSheet(item) },
-                    onUngroupClick = { workspaceActions.ungroupFolderById(item.id) },
-                    onRemoveClick = {
-                        updateLayoutWithEditUndo { cur ->
-                            if (isDock) {
-                                cur.copy(dock = cur.dock.filterNot { it.id == item.id })
-                            } else {
-                                cur.withUpdatedPage(pageIndex) { p ->
-                                    p.copy(items = p.items.filterNot { it.id == item.id })
-                                }
-                            }
-                        }
-                    }
-                )
-            }
-            is WorkspaceItem.Shortcut -> {
-                val prefs = graph.store.prefs.value
-                val visibleCap = DockResolver.visiblePinnedCapacity(prefs.showRecentDockApp, prefs.gridColumns.coerceIn(4, 5))
-                anchoredQuickPopup.showShortcutPopup(
-                    anchorRect = rect,
-                    shortcut = item,
-                    isInDock = isDock,
-                    onMoveClick = {
-                        startTapToMove(
-                            PendingTapToMove.SingleItem(
-                                label = item.label,
-                                itemId = item.id,
-                                fromDock = isDock,
-                                sourcePageIndex = pageIndex,
-                                allowDock = !isDock
-                            )
-                        )
-                    },
-                    onRenameClick = { workspaceActions.showRenameShortcutSheet(item) },
-                    onToggleDockClick = {
-                        updateLayoutWithEditUndo { cur ->
-                            if (isDock) {
-                                cur.copy(dock = cur.dock.filterNot { it.id == item.id })
-                            } else {
-                                cur.pinShortcutToDock(
-                                    shortcut = item.copy(id = "dock_sc_${UUID.randomUUID()}", slot = -1),
-                                    maxDockSlots = visibleCap
-                                )
-                            }
-                        }
-                    },
-                    onRemoveClick = {
-                        updateLayoutWithEditUndo { cur ->
-                            val cleanedPages = cur.effectivePages().map { p ->
-                                p.copy(items = p.items.filterNot { it.id == item.id })
-                            }
-                            cur.withPages(cleanedPages).copy(dock = cur.dock.filterNot { it.id == item.id })
-                        }
-                    }
-                )
-            }
-        }
+        itemPopupCoordinator.showItemPopup(item, entry, anchor, isDock, pageIndex)
     }
 
     private fun showAnchoredWidgetPopup(
@@ -2803,32 +2680,7 @@ class LauncherActivity : AppCompatActivity() {
         widgetView: WidgetStackView,
         pageIndex: Int
     ) {
-        val rect = Rect()
-        if (!widgetView.getGlobalVisibleRect(rect)) return
-        val (activeId, title, canConfigure) = widgetCoordinator.activeWidgetMeta(widgetItem)
-        anchoredQuickPopup.showWidgetPopup(
-            anchorRect = rect,
-            title = title,
-            widgetItem = widgetItem,
-            canConfigure = canConfigure,
-            onResizeClick = {
-                val page = graph.store.layout.value.effectivePages().getOrNull(pageIndex) ?: return@showWidgetPopup
-                obtainHomePageView(page, pageIndex).beginWidgetPlacement(widgetItem, isNew = false)
-            },
-            onStackAddClick = {
-                widgetCoordinator.beginPickWidget(
-                    target = WidgetTarget.STACK,
-                    pageIndex = pageIndex,
-                    stackTargetWidgetId = widgetItem.id
-                )
-            },
-            onConfigureClick = {
-                if (activeId != null) widgetCoordinator.reconfigureWidget(activeId)
-            },
-            onRemoveClick = {
-                widgetCoordinator.removeWidgetItem(pageIndex, widgetItem)
-            }
-        )
+        itemPopupCoordinator.showWidgetPopup(widgetItem, widgetView, pageIndex)
     }
 
     private fun clearAllBatchSelections() {
@@ -3084,24 +2936,6 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
-
-    private sealed class PendingTapToMove {
-        abstract val label: String
-
-        data class SingleItem(
-            override val label: String,
-            val itemId: String,
-            val fromDock: Boolean,
-            val sourcePageIndex: Int,
-            val allowDock: Boolean
-        ) : PendingTapToMove()
-
-        data class BatchItems(
-            override val label: String,
-            val itemIds: List<String>,
-            val sourcePageIndex: Int
-        ) : PendingTapToMove()
-    }
 
     private data class RenderPayload(
         val prefs: OrbitPrefs,

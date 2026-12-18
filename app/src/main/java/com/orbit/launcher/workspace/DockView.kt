@@ -240,11 +240,11 @@ class DockView @JvmOverloads constructor(
         }
         googleBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_google_g))
-            contentDescription = "Google Search"
+            contentDescription = context.getString(R.string.cd_search_google)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
-            setPadding(dp(11), dp(12), dp(11), dp(12))
+            setPadding(dp(13), dp(12), dp(13), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenGoogleSearch?.invoke()
@@ -259,11 +259,11 @@ class DockView @JvmOverloads constructor(
         }
         micBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_mic))
-            contentDescription = "Voice Search"
+            contentDescription = context.getString(R.string.cd_voice_search)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
-            setPadding(dp(11), dp(12), dp(11), dp(12))
+            setPadding(dp(13), dp(12), dp(13), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenVoiceSearch?.invoke()
@@ -273,7 +273,7 @@ class DockView @JvmOverloads constructor(
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
-            setPadding(dp(11), dp(12), dp(11), dp(12))
+            setPadding(dp(13), dp(12), dp(13), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 val custom = onQuickActionClick
@@ -290,18 +290,18 @@ class DockView @JvmOverloads constructor(
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
-            setPadding(dp(11), dp(12), dp(11), dp(12))
+            setPadding(dp(13), dp(12), dp(13), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenGemini?.invoke()
             }
         }
 
-        searchPill.addView(googleBtn, LayoutParams(dp(44), dp(48)))
+        searchPill.addView(googleBtn, LayoutParams(dp(48), dp(48)))
         searchPill.addView(searchText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        searchPill.addView(micBtn, LayoutParams(dp(44), dp(48)))
-        searchPill.addView(quickActionBtn, LayoutParams(dp(44), dp(48)))
-        searchPill.addView(geminiBtn, LayoutParams(dp(44), dp(48)))
+        searchPill.addView(micBtn, LayoutParams(dp(48), dp(48)))
+        searchPill.addView(quickActionBtn, LayoutParams(dp(48), dp(48)))
+        searchPill.addView(geminiBtn, LayoutParams(dp(48), dp(48)))
 
         addView(searchPill, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)

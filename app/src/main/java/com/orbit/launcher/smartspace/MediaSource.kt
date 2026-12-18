@@ -1,6 +1,7 @@
 package com.orbit.launcher.smartspace
 
 import android.app.PendingIntent
+import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
@@ -131,6 +132,22 @@ class MediaSource(private val context: Context) {
             sessionManager?.removeOnActiveSessionsChangedListener(sessionsListener)
         }
         detachController()
+        releaseArtFromSnapshot()
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            cachedArtKey = null
+            cachedArtBitmap = null
+            releaseArtFromSnapshot()
+        }
+    }
+
+    private fun releaseArtFromSnapshot() {
+        val current = _media.value ?: return
+        if (current.art != null) {
+            _media.value = current.copy(art = null)
+        }
     }
 
     fun playPause() {

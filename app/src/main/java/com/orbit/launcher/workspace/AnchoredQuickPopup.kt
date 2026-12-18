@@ -60,9 +60,6 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
     private val scrim = View(context)
     private val card = LinearLayout(context)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val bgExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "OrbitAnchoredPopup").apply { isDaemon = true }
-    }
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var interactiveScrim = false
@@ -767,4 +764,10 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+    private companion object {
+        val bgExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "OrbitAnchoredPopup").apply { isDaemon = true }
+        }
+    }
 }

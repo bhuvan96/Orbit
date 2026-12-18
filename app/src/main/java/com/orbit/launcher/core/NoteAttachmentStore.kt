@@ -24,17 +24,26 @@ object NoteAttachmentStore {
     private const val ATTACHMENTS_DIR = "note_attachments"
     const val MAX_ATTACHMENTS_PER_NOTE = 4
     private const val ORPHAN_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+    private const val MAX_THUMB_CACHE_BYTES = 6 * 1024 * 1024 // 6 MB byte ceiling
 
-    private val thumbCache = object : LruCache<String, Bitmap>(28) {}
+    private val thumbCache = object : LruCache<String, Bitmap>(MAX_THUMB_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+    }
 
     private fun dir(context: Context): File =
         File(context.applicationContext.filesDir, ATTACHMENTS_DIR).apply { mkdirs() }
 
-    private fun isSafeFileName(fileName: String): Boolean {
-        if (fileName.isBlank()) return false
-        if (fileName.contains('/') || fileName.contains('\\') || fileName.contains("..")) return false
-        return true
-    }
+    private fun isSafeFileName(fileName: String): Boolean =
+        OrbitBackupManager.isSafeAttachmentFileName(fileName)
+
+    fun listExistingFileNames(context: Context): Set<String> = runCatching {
+        dir(context).listFiles()
+            ?.asSequence()
+            ?.filter { it.isFile && it.length() > 0L }
+            ?.map { it.name }
+            ?.toSet()
+            .orEmpty()
+    }.getOrDefault(emptySet())
 
     fun resolveFile(context: Context, fileName: String): File? {
         if (!isSafeFileName(fileName)) return null
@@ -274,18 +283,22 @@ object NoteAttachmentStore {
 
     fun deleteFiles(context: Context, fileNames: List<String>) {
         if (fileNames.isEmpty()) return
+        val cacheKeys = thumbCache.snapshot().keys
         for (name in fileNames) {
             if (!isSafeFileName(name)) continue
             runCatching { File(dir(context), name).delete() }
-            thumbCache.remove("${name}_256")
-            thumbCache.remove("${name}_192")
+            val prefix = "${name}_"
+            for (key in cacheKeys) {
+                if (key.startsWith(prefix)) {
+                    thumbCache.remove(key)
+                }
+            }
         }
     }
 
     fun trimMemory(level: Int) {
-        when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> thumbCache.evictAll()
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> thumbCache.trimToSize(thumbCache.maxSize() / 2)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            thumbCache.evictAll()
         }
     }
 

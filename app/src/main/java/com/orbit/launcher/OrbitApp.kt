@@ -33,9 +33,11 @@ class AppGraph(app: Application) {
     val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val store = OrbitStore(app)
     val catalog = AppCatalog(app)
+    val shortcutSearchProvider = ShortcutSearchProvider(app, catalog)
     val iconPipeline = IconPipeline(app, catalog::activityInfoFor).also { pipeline ->
         catalog.onPackagesChanged = { changedPackages ->
             pipeline.invalidatePackages(changedPackages)
+            shortcutSearchProvider.invalidateCache()
         }
     }
     val calendarSource = CalendarSource(app)
@@ -67,7 +69,7 @@ class AppGraph(app: Application) {
     val commandPaletteEngine = CommandPaletteEngine(
         scope = processScope,
         asyncProviders = listOf(
-            ShortcutSearchProvider(app, catalog),
+            shortcutSearchProvider,
             ContactSearchProvider(app)
         ),
         appsProvider = { catalog.snapshot.value.apps },
@@ -106,8 +108,10 @@ class OrbitApp : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         NoteAttachmentStore.trimMemory(level)
+        com.orbit.launcher.widgets.WidgetPickerOverlay.trimMemory(level)
         if (graphInitialized) {
             graph.iconPipeline.trimMemory(level)
+            graph.mediaSource.trimMemory(level)
         }
     }
 }

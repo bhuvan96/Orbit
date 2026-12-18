@@ -60,7 +60,9 @@ class SmartspaceView @JvmOverloads constructor(
     private val titleView = TextView(context)
     private val subtitleView = TextView(context)
     private val liveProgressBar = LiveProgressBarView(context)
+    private val outputChipWrap = FrameLayout(context)
     private val outputChip = TextView(context)
+    private val actionChipWrap = FrameLayout(context)
     private val actionChip = TextView(context)
     private val dismissChipWrap = FrameLayout(context)
     private val dismissChip = TextView(context)
@@ -106,6 +108,7 @@ class SmartspaceView @JvmOverloads constructor(
         }
 
         iconView.apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             layoutParams = LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) }
         }
         pillContainer.addView(iconView)
@@ -142,20 +145,40 @@ class SmartspaceView @JvmOverloads constructor(
             compoundDrawablePadding = dp(5)
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setPadding(dp(10), dp(6), dp(10), dp(6))
-            visibility = GONE
         }
-        pillContainer.addView(outputChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = dp(6)
+        outputChipWrap.apply {
+            isClickable = true
+            isFocusable = true
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            visibility = GONE
+            addView(
+                outputChip,
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            )
+        }
+        pillContainer.addView(outputChipWrap, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply {
+            marginStart = dp(4)
         })
 
         actionChip.apply {
             textSize = 12f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            visibility = GONE
         }
-        pillContainer.addView(actionChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = dp(8)
+        actionChipWrap.apply {
+            isClickable = true
+            isFocusable = true
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            visibility = GONE
+            addView(
+                actionChip,
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            )
+        }
+        pillContainer.addView(actionChipWrap, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply {
+            marginStart = dp(4)
         })
 
         dismissChip.apply {
@@ -167,7 +190,7 @@ class SmartspaceView @JvmOverloads constructor(
         dismissChipWrap.apply {
             isClickable = true
             isFocusable = true
-            contentDescription = "Clear notifications for this app"
+            contentDescription = context.getString(R.string.cd_dismiss_smartspace_card)
             visibility = GONE
             addView(
                 dismissChip,
@@ -184,7 +207,10 @@ class SmartspaceView @JvmOverloads constructor(
         dotsRow.apply {
             orientation = HORIZONTAL
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(6), dp(6), 0)
+            minimumWidth = dp(48)
+            minimumHeight = dp(32)
+            contentDescription = "Cycle Smartspace cards"
+            setPadding(dp(6), dp(6), dp(6), dp(4))
             visibility = GONE
             setOnClickListener { cycleCard(+1) }
         }
@@ -351,12 +377,13 @@ class SmartspaceView @JvmOverloads constructor(
         pillContainer.visibility = VISIBLE
         renderDots()
 
-        outputChip.visibility = GONE
-        outputChip.setOnClickListener(null)
-        outputChip.contentDescription = null
+        outputChipWrap.visibility = GONE
+        outputChipWrap.setOnClickListener(null)
+        outputChipWrap.contentDescription = null
         outputChip.setCompoundDrawablesRelative(null, null, null, null)
-        actionChip.visibility = GONE
-        actionChip.setOnClickListener(null)
+        actionChipWrap.visibility = GONE
+        actionChipWrap.setOnClickListener(null)
+        actionChipWrap.contentDescription = null
         actionChip.maxWidth = Int.MAX_VALUE
         dismissChipWrap.visibility = GONE
         dismissChipWrap.setOnClickListener(null)
@@ -377,15 +404,17 @@ class SmartspaceView @JvmOverloads constructor(
                 subtitleView.text = "Keep Active • $stateTag • Tap to open"
                 subtitleView.visibility = VISIBLE
 
-                outputChip.visibility = VISIBLE
+                outputChipWrap.visibility = VISIBLE
                 outputChip.text = "+10m"
-                outputChip.setOnClickListener {
+                outputChipWrap.contentDescription = "Extend Keep Active by 10 minutes"
+                outputChipWrap.setOnClickListener {
                     OrbitUi.haptic(it, HapticPreset.TICK)
                     onExtendKeepActive?.invoke()
                 }
-                actionChip.visibility = VISIBLE
+                actionChipWrap.visibility = VISIBLE
                 actionChip.text = "Stop"
-                actionChip.setOnClickListener {
+                actionChipWrap.contentDescription = "Stop Keep Active"
+                actionChipWrap.setOnClickListener {
                     OrbitUi.haptic(it, HapticPreset.CONFIRM)
                     onStopKeepActive?.invoke()
                 }
@@ -397,9 +426,10 @@ class SmartspaceView @JvmOverloads constructor(
                 titleView.text = "${card.appLabel} • ${card.remainingMinutes}m left"
                 subtitleView.text = "Mindful Pause timer active"
                 subtitleView.visibility = VISIBLE
-                actionChip.visibility = VISIBLE
+                actionChipWrap.visibility = VISIBLE
                 actionChip.text = "End"
-                actionChip.setOnClickListener {
+                actionChipWrap.contentDescription = "End Mindful Pause timer"
+                actionChipWrap.setOnClickListener {
                     OrbitUi.haptic(it, HapticPreset.CONFIRM)
                     onCancelMindfulTimer?.invoke(card.packageName)
                 }
@@ -414,9 +444,10 @@ class SmartspaceView @JvmOverloads constructor(
                 subtitleView.text = card.relativeLabel.ifBlank { formatTimeRange(card.startMs, card.endMs) }
                 subtitleView.visibility = VISIBLE
                 if (card.meetingLink != null) {
-                    actionChip.visibility = VISIBLE
+                    actionChipWrap.visibility = VISIBLE
                     actionChip.text = "Join ${card.meetingLink.provider}"
-                    actionChip.setOnClickListener { openUrl(card.meetingLink.url) }
+                    actionChipWrap.contentDescription = "Join ${card.meetingLink.provider} meeting"
+                    actionChipWrap.setOnClickListener { openUrl(card.meetingLink.url) }
                 }
                 pillContainer.setOnClickListener { openCalendarEvent(card.eventId) }
             }
@@ -438,11 +469,13 @@ class SmartspaceView @JvmOverloads constructor(
                     else -> card.appLabel
                 }
                 subtitleView.visibility = VISIBLE
-                actionChip.visibility = VISIBLE
+                actionChipWrap.visibility = VISIBLE
                 actionChip.maxLines = 1
                 actionChip.ellipsize = TextUtils.TruncateAt.END
                 actionChip.maxWidth = dp(104)
-                actionChip.text = card.chipText.ifBlank { if (card.isCallOrMeeting) "Return" else "LIVE" }
+                val liveChipLabel = card.chipText.ifBlank { if (card.isCallOrMeeting) "Return" else "LIVE" }
+                actionChip.text = liveChipLabel
+                actionChipWrap.contentDescription = "$liveChipLabel ${card.appLabel}"
                 val prog = card.progress
                 if (prog != null && prog.isVisible) {
                     liveProgressBar.setProgressInfo(prog)
@@ -455,7 +488,7 @@ class SmartspaceView @JvmOverloads constructor(
                     PendingIntentHelper.sendOrLaunchPackage(context, card.contentIntent, card.packageName)
                     Unit
                 }
-                actionChip.setOnClickListener { openLive() }
+                actionChipWrap.setOnClickListener { openLive() }
                 pillContainer.setOnClickListener { openLive() }
             }
 
@@ -469,8 +502,9 @@ class SmartspaceView @JvmOverloads constructor(
                 titleView.text = card.title
                 subtitleView.text = card.artist.ifBlank { "Tap to return • Hold to skip" }
                 subtitleView.visibility = VISIBLE
-                outputChip.visibility = VISIBLE
+                outputChipWrap.visibility = VISIBLE
                 outputChip.text = card.outputDeviceName
+                outputChipWrap.contentDescription = "${context.getString(R.string.cd_audio_output)}: ${card.outputDeviceName}"
                 val chipIcon = ContextCompat.getDrawable(
                     context,
                     OrbitUi.audioKindIconRes(card.outputKind, card.outputDeviceName)
@@ -478,16 +512,17 @@ class SmartspaceView @JvmOverloads constructor(
                 chipIcon?.setBounds(0, 0, dp(14), dp(14))
                 chipIcon?.setTint(palette.primary)
                 outputChip.setCompoundDrawablesRelative(chipIcon, null, null, null)
-                outputChip.setOnClickListener {
+                outputChipWrap.setOnClickListener {
                     onOpenAudioOutput?.invoke() ?: AudioOutputController.openSystemOutputSwitcher(context)
                 }
-                actionChip.visibility = VISIBLE
+                actionChipWrap.visibility = VISIBLE
                 actionChip.text = if (card.isPlaying) "Pause" else "Play"
-                actionChip.setOnClickListener {
+                actionChipWrap.contentDescription = if (card.isPlaying) "Pause ${card.title}" else "Play ${card.title}"
+                actionChipWrap.setOnClickListener {
                     OrbitUi.haptic(it, HapticPreset.TAP)
-                    it.scaleX = 0.92f
-                    it.scaleY = 0.92f
-                    SpringPhysics.releaseBounce(it)
+                    actionChip.scaleX = 0.92f
+                    actionChip.scaleY = 0.92f
+                    SpringPhysics.releaseBounce(actionChip)
                     onMediaToggle?.invoke()
                 }
                 pillContainer.contentDescription = "Return to ${card.title}. Long press for next track."
@@ -530,10 +565,10 @@ class SmartspaceView @JvmOverloads constructor(
                 }
 
                 if (canExpand) {
-                    outputChip.visibility = VISIBLE
+                    outputChipWrap.visibility = VISIBLE
                     outputChip.text = "+${card.extraCount} ▾"
-                    outputChip.contentDescription = "Expand ${card.extraCount + 1} notifications from ${card.appLabel}"
-                    outputChip.setOnClickListener {
+                    outputChipWrap.contentDescription = "Expand ${card.extraCount + 1} notifications from ${card.appLabel}"
+                    outputChipWrap.setOnClickListener {
                         if (!pillContainer.wasRecentHorizontalMotion()) {
                             expandAction()
                         }
@@ -588,9 +623,10 @@ class SmartspaceView @JvmOverloads constructor(
                 subtitleView.text = listOfNotNull(timePart, card.location?.takeIf { it.isNotBlank() }).joinToString(" • ")
                 subtitleView.visibility = VISIBLE
                 if (card.meetingLink != null) {
-                    actionChip.visibility = VISIBLE
+                    actionChipWrap.visibility = VISIBLE
                     actionChip.text = card.meetingLink.provider
-                    actionChip.setOnClickListener { openUrl(card.meetingLink.url) }
+                    actionChipWrap.contentDescription = "Join ${card.meetingLink.provider}"
+                    actionChipWrap.setOnClickListener { openUrl(card.meetingLink.url) }
                 }
                 pillContainer.setOnClickListener { openCalendarEvent(card.eventId) }
             }
@@ -609,13 +645,14 @@ class SmartspaceView @JvmOverloads constructor(
                 titleView.text = card.deviceName
                 subtitleView.text = "Connected • ${card.batteryPercent}% battery • Tap to switch audio"
                 subtitleView.visibility = VISIBLE
-                actionChip.visibility = VISIBLE
+                actionChipWrap.visibility = VISIBLE
                 actionChip.text = "${card.batteryPercent}%"
+                actionChipWrap.contentDescription = "${context.getString(R.string.cd_audio_output)}: ${card.deviceName}"
                 val openOutput = {
                     onOpenAudioOutput?.invoke() ?: AudioOutputController.openSystemOutputSwitcher(context)
                     Unit
                 }
-                actionChip.setOnClickListener { openOutput() }
+                actionChipWrap.setOnClickListener { openOutput() }
                 pillContainer.setOnClickListener { openOutput() }
             }
 

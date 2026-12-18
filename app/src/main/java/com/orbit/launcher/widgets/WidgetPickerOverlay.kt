@@ -2,6 +2,7 @@ package com.orbit.launcher.widgets
 
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -134,7 +135,6 @@ class WidgetPickerOverlay @JvmOverloads constructor(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var loadJob: Job? = null
-    private val previewCache = LruCache<String, Bitmap>(32)
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var previewCacheNightMode: Boolean = palette.isNightMode
@@ -532,7 +532,7 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         closeBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            contentDescription = "Close Widget Studio"
+            contentDescription = context.getString(R.string.cd_close_widget_picker)
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1285,11 +1285,24 @@ class WidgetPickerOverlay @JvmOverloads constructor(
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
-    private companion object {
-        const val TYPE_FEATURED = 0
-        const val TYPE_APP_HEADER = 1
-        const val TYPE_WIDGET_PREVIEW = 2
-        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-        const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+    companion object {
+        private const val TYPE_FEATURED = 0
+        private const val TYPE_APP_HEADER = 1
+        private const val TYPE_WIDGET_PREVIEW = 2
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+        private val maxPreviewCacheBytes = minOf(
+            12 * 1024 * 1024,
+            (Runtime.getRuntime().maxMemory() / 16L).toInt().coerceAtLeast(4 * 1024 * 1024)
+        )
+        private val previewCache = object : LruCache<String, Bitmap>(maxPreviewCacheBytes) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+        }
+
+        fun trimMemory(level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+                previewCache.evictAll()
+            }
+        }
     }
 }

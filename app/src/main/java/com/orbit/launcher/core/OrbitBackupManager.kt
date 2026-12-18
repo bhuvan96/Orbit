@@ -3,6 +3,7 @@ package com.orbit.launcher.core
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.UUID
 
 @Serializable
 data class OrbitBackupPayload(
@@ -14,19 +15,52 @@ data class OrbitBackupPayload(
 )
 
 /**
- * Portable JSON backup/restore helper that strips device-bound AppWidget IDs so
- * restoring across installs or phones never crashes on invalid widget bindings.
+ * Portable JSON backup/restore helper that strips device-bound AppWidget IDs and sanitizes
+ * preferences and quick notes so restoring across installs or phones never crashes or leaves
+ * dangling attachments or orphaned widget bindings.
  */
 object OrbitBackupManager {
 
     const val MAX_BACKUP_BYTES = 2 * 1024 * 1024 // 2 MB safety ceiling
     private const val CURRENT_VERSION = 1
     private const val MAX_PAGES = 20
+    private const val MAX_NOTES = 200
+    private const val MAX_NOTE_TEXT_CHARS = 4_000
+    private const val MAX_PREF_COLLECTION_ITEMS = 500
+    private const val MAX_ALIAS_CHARS = 120
 
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
         prettyPrint = true
+    }
+
+    /**
+     * Collects every positive AppWidget ID bound anywhere in [layout] (home pages, stacks,
+     * pop-up widgets, and feed widget) so callers can release them cleanly before replacing
+     * the layout on restore.
+     */
+    fun collectBoundAppWidgetIds(layout: OrbitLayout): Set<Int> {
+        val ids = LinkedHashSet<Int>()
+        if (layout.feedWidgetId > 0) ids += layout.feedWidgetId
+        layout.widgetStack.widgetIds.filterTo(ids) { it > 0 }
+        layout.popupWidgets.values.forEach { binding ->
+            if (binding.appWidgetId > 0) ids += binding.appWidgetId
+        }
+        for (page in layout.effectivePages()) {
+            page.widgetStack.widgetIds.filterTo(ids) { it > 0 }
+            for (widget in page.widgets) {
+                widget.widgetIds.filterTo(ids) { it > 0 }
+            }
+        }
+        return ids
+    }
+
+    fun isSafeAttachmentFileName(fileName: String): Boolean {
+        if (fileName.isBlank() || fileName.length > 180) return false
+        if (fileName.contains('/') || fileName.contains('\\') || fileName.contains("..")) return false
+        if (fileName.any { it.code < 32 }) return false
+        return true
     }
 
     fun encodeBackup(
@@ -46,16 +80,42 @@ object OrbitBackupManager {
         )
     }
 
-    fun decodeBackup(rawJson: String): OrbitBackupPayload? {
+    fun decodeBackup(
+        rawJson: String,
+        existingAttachmentNames: Set<String>? = null
+    ): OrbitBackupPayload? {
         if (rawJson.isBlank() || rawJson.length > MAX_BACKUP_BYTES) return null
         val decoded = runCatching { json.decodeFromString<OrbitBackupPayload>(rawJson) }.getOrNull()
             ?: return null
         if (decoded.version !in 1..CURRENT_VERSION) return null
 
+        val safeAliases = LinkedHashMap<String, String>()
+        for ((k, v) in decoded.prefs.appAliases) {
+            if (safeAliases.size >= MAX_PREF_COLLECTION_ITEMS) break
+            val cleanKey = k.trim()
+            val cleanVal = v.trim().take(MAX_ALIAS_CHARS)
+            if (cleanKey.isNotEmpty() && cleanVal.isNotEmpty()) {
+                safeAliases[cleanKey] = cleanVal
+            }
+        }
         val safePrefs = decoded.prefs.copy(
             gridColumns = decoded.prefs.gridColumns.coerceIn(3, 6),
-            gridRows = decoded.prefs.gridRows.coerceIn(2, 5)
+            gridRows = decoded.prefs.gridRows.coerceIn(2, 5),
+            hiddenApps = decoded.prefs.hiddenApps
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(MAX_PREF_COLLECTION_ITEMS)
+                .toSet(),
+            mindfulPackages = decoded.prefs.mindfulPackages
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(MAX_PREF_COLLECTION_ITEMS)
+                .toSet(),
+            appAliases = safeAliases
         )
+
         val sanitizedPages = decoded.layout.effectivePages().take(MAX_PAGES).map { page ->
             page.copy(
                 widgets = emptyList(),
@@ -72,6 +132,35 @@ object OrbitBackupManager {
                 popupWidgets = emptyMap(),
                 feedWidgetId = 0
             )
-        return decoded.copy(prefs = safePrefs, layout = safeLayout)
+
+        val seenNoteIds = HashSet<String>(decoded.notes.size.coerceAtMost(MAX_NOTES))
+        val safeNotes = ArrayList<QuickNote>(decoded.notes.size.coerceAtMost(MAX_NOTES))
+        for (note in decoded.notes) {
+            if (safeNotes.size >= MAX_NOTES) break
+            val cleanText = note.text.trim().take(MAX_NOTE_TEXT_CHARS)
+            val cleanAttachments = note.attachmentPaths
+                .asSequence()
+                .map { it.trim() }
+                .filter { isSafeAttachmentFileName(it) }
+                .filter { existingAttachmentNames == null || it in existingAttachmentNames }
+                .distinct()
+                .take(NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE)
+                .toList()
+            if (cleanText.isEmpty() && cleanAttachments.isEmpty()) continue
+            val noteId = note.id.trim().takeIf { it.isNotEmpty() && seenNoteIds.add(it) }
+                ?: UUID.randomUUID().toString().also { seenNoteIds.add(it) }
+            safeNotes += note.copy(
+                id = noteId,
+                text = cleanText,
+                done = if (note.isTask) note.done else false,
+                attachmentPaths = cleanAttachments
+            )
+        }
+
+        return decoded.copy(
+            prefs = safePrefs,
+            layout = safeLayout,
+            notes = safeNotes
+        )
     }
 }
