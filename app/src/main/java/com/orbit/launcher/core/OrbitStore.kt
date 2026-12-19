@@ -550,18 +550,33 @@ class OrbitStore internal constructor(
         mutateAndPersist {
             protectedPageOwners.clear()
             val sanitizedLayout = payload.layout.pruneEmptyPages()
-            _prefs.value = payload.prefs
-            OrbitUi.hapticsEnabled = payload.prefs.hapticsEnabled
-            OrbitUi.blurEnabled = payload.prefs.blurEnabled
+            val mergedPrefs = if (payload.prefs.hiddenApps.isEmpty() && _prefs.value.hiddenApps.isNotEmpty()) {
+                payload.prefs.copy(hiddenApps = _prefs.value.hiddenApps)
+            } else {
+                payload.prefs
+            }
+            val existingPrivateNotes = _notes.value.filter { it.isPrivate }
+            val mergedNotes = if (payload.notes.none { it.isPrivate } && existingPrivateNotes.isNotEmpty()) {
+                payload.notes + existingPrivateNotes
+            } else {
+                payload.notes
+            }
+            _prefs.value = mergedPrefs
+            OrbitUi.hapticsEnabled = mergedPrefs.hapticsEnabled
+            OrbitUi.blurEnabled = mergedPrefs.blurEnabled
             _layout.value = sanitizedLayout
-            _notes.value = payload.notes
+            _notes.value = mergedNotes
             _snippets.value = payload.snippets
+            _weatherCache.value = null
+            _fxCache.value = null
             {
                 mapOf(
-                    KEY_PREFS to json.encodeToString(payload.prefs),
+                    KEY_PREFS to json.encodeToString(mergedPrefs),
                     KEY_LAYOUT to json.encodeToString(sanitizedLayout),
-                    KEY_NOTES to json.encodeToString(payload.notes),
-                    KEY_SNIPPETS to json.encodeToString(payload.snippets)
+                    KEY_NOTES to json.encodeToString(mergedNotes),
+                    KEY_SNIPPETS to json.encodeToString(payload.snippets),
+                    KEY_WEATHER_CACHE to "",
+                    KEY_FX_CACHE to ""
                 )
             }
         }

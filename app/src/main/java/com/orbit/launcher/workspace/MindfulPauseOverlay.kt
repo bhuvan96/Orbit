@@ -273,6 +273,8 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         overlayHintBtn.visibility = if (Settings.canDrawOverlays(context)) GONE else VISIBLE
         iconPipeline.bind(iconView, entry, dp(58))
 
+        breathFill.layoutParams = breathFill.layoutParams.apply { width = 0 }
+        breathFill.requestLayout()
         visibility = VISIBLE
         alpha = 0f
         card.scaleX = 0.88f

@@ -3,6 +3,7 @@ package com.orbit.launcher.workspace
 import android.app.Activity
 import android.app.Dialog
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
@@ -10,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.CancellationSignal
+import android.os.PersistableBundle
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -90,6 +92,7 @@ class PrivateVaultController(
             activity.mainExecutor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                    if (authCancelSignal !== signal) return
                     authCancelSignal = null
                     if (!activity.isFinishing && !activity.isDestroyed) {
                         showUnlockedVault()
@@ -97,6 +100,7 @@ class PrivateVaultController(
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    if (authCancelSignal !== signal) return
                     authCancelSignal = null
                     if (errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
                         errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
@@ -336,9 +340,13 @@ class PrivateVaultController(
                             background = OrbitUi.rippleCard(palette.surface, dp(16).toFloat(), palette)
                             setOnClickListener {
                                 OrbitUi.haptic(it, HapticPreset.TAP)
-                                activity.getSystemService(ClipboardManager::class.java)
-                                    ?.setPrimaryClip(ClipData.newPlainText("Private note", note.text))
-                                Toast.makeText(activity, "Copied private note", Toast.LENGTH_SHORT).show()
+                                val clip = ClipData.newPlainText("Private note", note.text).apply {
+                                    description.extras = PersistableBundle().apply {
+                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                    }
+                                }
+                                activity.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+                                Toast.makeText(activity, "Copied privately", Toast.LENGTH_SHORT).show()
                             }
                         }
                         val textView = TextView(activity).apply {

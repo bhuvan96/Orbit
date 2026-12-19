@@ -99,7 +99,23 @@ class AuditImprovementsTest {
             )
         )
 
-        val encoded = OrbitBackupManager.encodeBackup(prefs, layout, notes, nowMs = 1_000L)
+        // Default plaintext backup must strip hiddenApps
+        val defaultEncoded = OrbitBackupManager.encodeBackup(prefs, layout, notes, nowMs = 1_000L)
+        val defaultRestored = OrbitBackupManager.decodeBackup(
+            rawJson = defaultEncoded,
+            existingAttachmentNames = setOf("good.jpg")
+        )
+        assertNotNull(defaultRestored)
+        assertTrue(defaultRestored!!.prefs.hiddenApps.isEmpty())
+
+        // Explicit opt-in includePrivateVault preserves sanitized hiddenApps
+        val encoded = OrbitBackupManager.encodeBackup(
+            prefs,
+            layout,
+            notes,
+            nowMs = 1_000L,
+            includePrivateVault = true
+        )
         val restored = OrbitBackupManager.decodeBackup(
             rawJson = encoded,
             existingAttachmentNames = setOf("good.jpg")

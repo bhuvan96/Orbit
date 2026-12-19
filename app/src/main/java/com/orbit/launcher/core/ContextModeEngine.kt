@@ -25,6 +25,8 @@ data class ActiveContextModes(
  */
 object ContextModeEngine {
 
+    private const val ALL_DAY_THRESHOLD_MS = 20L * 60L * 60L * 1000L
+
     fun isHourInWindow(hour24: Int, startHour: Int, endHour: Int): Boolean {
         val h = hour24.coerceIn(0, 23)
         val start = startHour.coerceIn(0, 23)
@@ -47,7 +49,8 @@ object ContextModeEngine {
     ): ActiveContextModes {
         val audioActive = prefs.contextAudioModeEnabled && audioConnected
         val meetingActive = prefs.contextMeetingModeEnabled && calendarEvents.any { ev ->
-            nowMs in ev.startMs..ev.endMs
+            val durationMs = ev.endMs - ev.startMs
+            durationMs in 1L until ALL_DAY_THRESHOLD_MS && nowMs in ev.startMs..ev.endMs
         }
         val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
         val hour = cal.get(Calendar.HOUR_OF_DAY)

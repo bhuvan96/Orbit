@@ -1385,7 +1385,6 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.onDeleteNote = { id -> graph.store.deleteNote(id) }
         feedPane.onRemoveDigestPackage = { pkg ->
             graph.store.updatePrefs { p -> p.copy(digestOnlyPackages = p.digestOnlyPackages - pkg) }
-            Toast.makeText(this, "Restored to Smartspace", Toast.LENGTH_SHORT).show()
         }
         feedPane.onPickFeedWidget = { widgetCoordinator.beginPickWidget(WidgetTarget.FEED) }
         feedPane.onRemoveFeedWidget = {
@@ -2018,7 +2017,7 @@ class LauncherActivity : AppCompatActivity() {
         drawerSheet.submitData(
             snapshot = payload.catalog,
             layout = payload.layout,
-            prefs = payload.prefs,
+            prefs = effectivePrefs(payload.prefs),
             launchCounts = payload.counts,
             badgeCounts = filteredBadges,
             recentLaunches = payload.recentLaunches,
@@ -2232,12 +2231,29 @@ class LauncherActivity : AppCompatActivity() {
                 launch {
                     graph.smartspace.contextModes.collect {
                         homeResumeFilter.invalidate()
-                        applyPaletteToAll()
+                        applyPaletteToAll(rerenderHomePages = false)
                         latestRenderPayload?.let { payload ->
+                            val eff = effectivePrefs(payload.prefs)
                             val filteredBadges = filteredBadgesFor(payload)
                             renderDock(payload, filteredBadges)
+                            payload.layout.effectivePages().forEachIndexed { idx, page ->
+                                obtainHomePageView(page, idx).renderPage(
+                                    page = page,
+                                    layout = payload.layout,
+                                    catalog = graph.catalog,
+                                    iconPipeline = graph.iconPipeline,
+                                    prefs = eff,
+                                    badges = filteredBadges
+                                )
+                            }
+                            if (drawerSheet.isOpen) {
+                                drawerDataDirty = true
+                                flushDrawerDataIfNeeded(force = true)
+                            } else {
+                                drawerDataDirty = true
+                            }
                             if (isFeedVisibleNow()) {
-                                feedPane.updateFocusMode(effectivePrefs(payload.prefs).focusMode)
+                                feedPane.updateFocusMode(eff.focusMode)
                             } else {
                                 feedDataDirty = true
                             }
@@ -2348,7 +2364,7 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyPaletteToAll() {
+    private fun applyPaletteToAll(rerenderHomePages: Boolean = true) {
         val palette = OrbitTheme.resolve(this)
         val prefs = effectivePrefs(graph.store.prefs.value)
         val iconStyleChanged = graph.iconPipeline.updateStyle(IconRenderStyle.from(prefs, palette))
@@ -2371,7 +2387,7 @@ class LauncherActivity : AppCompatActivity() {
         if (::dragController.isInitialized) {
             dragController.applyPalette(palette)
         }
-        if (iconStyleChanged) {
+        if (iconStyleChanged && rerenderHomePages) {
             homeResumeFilter.invalidate()
             latestRenderPayload?.let { payload ->
                 val eff = effectivePrefs(payload.prefs)
@@ -2454,14 +2470,21 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun filteredBadgesFor(payload: RenderPayload): Map<String, Int> {
+        if (payload.badges.isEmpty()) return payload.badges
+        val digestPkgs = payload.prefs.digestOnlyPackages
+        val baseBadges = if (digestPkgs.isEmpty()) {
+            payload.badges
+        } else {
+            payload.badges.filterKeys { it !in digestPkgs }
+        }
         val effFocus = effectivePrefs(payload.prefs).focusMode
-        if (effFocus == FocusMode.ALL || payload.badges.isEmpty()) return payload.badges
+        if (effFocus == FocusMode.ALL || baseBadges.isEmpty()) return baseBadges
         val workPackages = payload.catalog.apps
             .asSequence()
             .filter { it.profile == ProfileKind.WORK }
             .mapTo(HashSet()) { it.key.packageName }
         return FocusModeFilter.filterBadges(
-            badges = payload.badges,
+            badges = baseBadges,
             focusMode = effFocus,
             workPackages = workPackages,
             mindfulPackages = payload.prefs.mindfulPackages

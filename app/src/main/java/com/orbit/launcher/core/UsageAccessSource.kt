@@ -54,6 +54,49 @@ object UsageAccessSource {
         }
     }
 
+    internal class DailyUsageAccumulator {
+        private val activeActivities = HashSet<String>(4)
+        private var sessionStartMs: Long? = null
+        private var totalMs: Long = 0L
+        private var opens: Int = 0
+
+        fun onEvent(eventType: Int, className: String?, timeStamp: Long) {
+            val activityKey = className.orEmpty()
+            when (eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (activeActivities.isEmpty()) {
+                        sessionStartMs = timeStamp
+                        opens++
+                    }
+                    activeActivities.add(activityKey)
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    if (activeActivities.remove(activityKey) && activeActivities.isEmpty()) {
+                        val started = sessionStartMs
+                        if (started != null && timeStamp >= started) {
+                            totalMs += (timeStamp - started)
+                        }
+                        sessionStartMs = null
+                    }
+                }
+            }
+        }
+
+        fun finish(packageName: String, nowMs: Long): AppDailyUsage {
+            val started = sessionStartMs
+            var finalMs = totalMs
+            if (started != null && activeActivities.isNotEmpty() && nowMs > started) {
+                finalMs += (nowMs - started)
+            }
+            return AppDailyUsage(
+                packageName = packageName,
+                totalForegroundMs = finalMs.coerceAtLeast(0L),
+                openCount = opens.coerceAtLeast(0)
+            )
+        }
+    }
+
     /**
      * Queries today's local-midnight-to-now foreground time and launch count for [packageName].
      * Returns null when permission is missing or UsageStatsManager is unavailable.
@@ -67,34 +110,16 @@ object UsageAccessSource {
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return null
         val startOfDay = startOfLocalDayMs(nowMs)
         return runCatching {
-            var totalMs = 0L
-            var opens = 0
-            var activeStartMs: Long? = null
+            val accumulator = DailyUsageAccumulator()
             val events = usm.queryEvents(startOfDay, nowMs)
             val event = UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 if (event.packageName != packageName) continue
-                when (event.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        if (activeStartMs == null) {
-                            activeStartMs = event.timeStamp
-                            opens++
-                        }
-                    }
-                    UsageEvents.Event.ACTIVITY_PAUSED,
-                    UsageEvents.Event.ACTIVITY_STOPPED -> {
-                        val started = activeStartMs
-                        if (started != null && event.timeStamp >= started) {
-                            totalMs += (event.timeStamp - started)
-                        }
-                        activeStartMs = null
-                    }
-                }
+                accumulator.onEvent(event.eventType, event.className, event.timeStamp)
             }
-            if (activeStartMs != null && nowMs > activeStartMs) {
-                totalMs += (nowMs - activeStartMs)
-            }
+            val computed = accumulator.finish(packageName, nowMs)
+            var totalMs = computed.totalForegroundMs
 
             // Fallback to aggregated interval stats if event stream was trimmed by OEM.
             if (totalMs == 0L) {
@@ -108,7 +133,7 @@ object UsageAccessSource {
             AppDailyUsage(
                 packageName = packageName,
                 totalForegroundMs = totalMs.coerceAtLeast(0L),
-                openCount = opens.coerceAtLeast(0)
+                openCount = computed.openCount
             )
         }.getOrNull()
     }

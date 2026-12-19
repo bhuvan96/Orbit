@@ -23,6 +23,7 @@ object AppBangRegistry {
     private data class BangSpec(
         val id: String,
         val triggers: Set<String>,
+        val bangOnlyTriggers: Set<String> = emptySet(),
         val appTitle: String,
         val preferredPackage: String?,
         val buildUri: (rawQuery: String, encoded: String) -> String
@@ -38,14 +39,16 @@ object AppBangRegistry {
         ),
         BangSpec(
             id = "maps",
-            triggers = setOf("maps", "map"),
+            triggers = setOf("maps"),
+            bangOnlyTriggers = setOf("map"),
             appTitle = "Google Maps",
             preferredPackage = "com.google.android.apps.maps",
             buildUri = { _, enc -> "geo:0,0?q=$enc" }
         ),
         BangSpec(
             id = "gpt",
-            triggers = setOf("gpt", "chatgpt", "ai"),
+            triggers = setOf("gpt", "chatgpt"),
+            bangOnlyTriggers = setOf("ai"),
             appTitle = "ChatGPT",
             preferredPackage = "com.openai.chatgpt",
             buildUri = { _, enc -> "https://chatgpt.com/?q=$enc" }
@@ -83,7 +86,7 @@ object AppBangRegistry {
             triggers = setOf("sp", "spotify"),
             appTitle = "Spotify",
             preferredPackage = "com.spotify.music",
-            buildUri = { _, enc -> "https://open.spotify.com/search/$enc" }
+            buildUri = { _, enc -> "https://open.spotify.com/search/${enc.replace("+", "%20")}" }
         ),
         BangSpec(
             id = "reddit",
@@ -98,10 +101,14 @@ object AppBangRegistry {
         val trimmed = rawQuery.trim()
         val firstSpace = trimmed.indexOf(' ')
         if (firstSpace <= 0) return null
-        val prefix = trimmed.substring(0, firstSpace).removePrefix("!").lowercase(Locale.US)
+        val rawPrefix = trimmed.substring(0, firstSpace)
+        val hasBangPrefix = rawPrefix.startsWith("!")
+        val prefix = rawPrefix.removePrefix("!").lowercase(Locale.US)
         val body = trimmed.substring(firstSpace + 1).trim()
         if (body.isEmpty()) return null
-        val spec = specs.firstOrNull { prefix in it.triggers } ?: return null
+        val spec = specs.firstOrNull {
+            prefix in it.triggers || (hasBangPrefix && prefix in it.bangOnlyTriggers)
+        } ?: return null
         val encoded = URLEncoder.encode(body, StandardCharsets.UTF_8.name())
         return AppBangMatch(
             bangId = spec.id,

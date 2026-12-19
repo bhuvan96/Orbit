@@ -947,15 +947,15 @@ class SettingsActivity : AppCompatActivity() {
             pos = OrbitUi.SegmentPos.BOTTOM
         ) {
             val nextStart = when (prefs.windDownStartHour) {
+                20 -> 21
                 21 -> 22
                 22 -> 23
-                23 -> 20
-                else -> 22
+                else -> 20
             }
             val nextEnd = when (prefs.windDownEndHour) {
+                5 -> 6
                 6 -> 7
-                7 -> 5
-                else -> 6
+                else -> 5
             }
             graph.store.updatePrefs { it.copy(windDownStartHour = nextStart, windDownEndHour = nextEnd) }
             rebuildUi()
@@ -1056,7 +1056,7 @@ class SettingsActivity : AppCompatActivity() {
             pos = OrbitUi.SegmentPos.TOP
         ) { on ->
             graph.store.updatePrefs { it.copy(onlineFeaturesEnabled = on) }
-            if (on && prefs.onlineWeatherEnabled) {
+            if (on && graph.store.prefs.value.onlineWeatherEnabled) {
                 lifecycleScope.launch { graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false) }
             }
             rebuildUi()
@@ -1334,7 +1334,7 @@ class SettingsActivity : AppCompatActivity() {
         ui.addActionRow(
             iconRes = R.drawable.ic_share,
             title = "Export Orbit Backup",
-            subtitle = "Save pages, slots, folders, shortcuts, aliases, snippets & notes to .orbit.json",
+            subtitle = "Save layout, snippets & public notes to .orbit.json (Private Vault stays local)",
             chipText = "Export",
             chipAccent = true,
             pos = OrbitUi.SegmentPos.TOP
@@ -1344,28 +1344,12 @@ class SettingsActivity : AppCompatActivity() {
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
             title = "Restore Orbit Backup",
-            subtitle = "Load saved layout, preferences, snippets & notes from a backup file",
+            subtitle = "Load saved layout, preferences, snippets & public notes from a backup file",
             chipText = "Import",
             chipAccent = false,
-            pos = OrbitUi.SegmentPos.MIDDLE
-        ) {
-            importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
-        }
-        ui.addActionRow(
-            iconRes = R.drawable.ic_visibility_off,
-            title = "Hidden Apps (${prefs.hiddenApps.size})",
-            subtitle = "Tap to unhide all hidden drawer apps",
-            chipText = if (prefs.hiddenApps.isEmpty()) "None" else "Restore",
-            chipAccent = prefs.hiddenApps.isNotEmpty(),
             pos = OrbitUi.SegmentPos.BOTTOM
         ) {
-            if (prefs.hiddenApps.isNotEmpty()) {
-                graph.store.updatePrefs { it.copy(hiddenApps = emptySet()) }
-                Toast.makeText(this, "Hidden apps restored", Toast.LENGTH_SHORT).show()
-                rebuildUi()
-            } else {
-                Toast.makeText(this, "No apps are currently hidden", Toast.LENGTH_SHORT).show()
-            }
+            importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
         }
     }
 

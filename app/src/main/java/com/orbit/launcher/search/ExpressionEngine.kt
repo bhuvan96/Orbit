@@ -29,15 +29,18 @@ sealed interface ExpressionMatch {
  */
 object ExpressionEngine {
 
-    private val FORMAT = DecimalFormat("#,##0.######")
-    private val MONEY_FORMAT = DecimalFormat("#,##0.00")
+    private val FORMAT_TL: ThreadLocal<DecimalFormat> = ThreadLocal.withInitial { DecimalFormat("#,##0.######") }
+    private val MONEY_FORMAT_TL: ThreadLocal<DecimalFormat> = ThreadLocal.withInitial { DecimalFormat("#,##0.00") }
+    private fun formatNumber(value: Double): String = FORMAT_TL.get()!!.format(value)
+    private fun formatMoney(value: Double): String = MONEY_FORMAT_TL.get()!!.format(value)
+
     private val DATE_PRETTY = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US)
     private val DATE_SHORT = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
     private val TIME_FMT = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
     private val TIME_WITH_DAY_FMT = DateTimeFormatter.ofPattern("h:mm a • EEE", Locale.US)
 
     private val UNIT_REGEX = Regex(
-        """^\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z°/]+(?:\s+(?:ft|m))?)\s+(?:to|in)\s+([a-zA-Z°/]+(?:\s+(?:ft|m))?)\s*$""",
+        """^\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z0-9°/]+(?:\s+(?:ft|m|mi|km|in|cm|yd|oz))?)\s+(?:to|in)\s+([a-zA-Z0-9°/]+(?:\s+(?:ft|m|mi|km|in|cm|yd|oz))?)\s*$""",
         RegexOption.IGNORE_CASE
     )
     private val RELATIVE_TIME_REGEX = Regex(
@@ -226,11 +229,12 @@ object ExpressionEngine {
         if (fromRate <= 0.0 || toRate <= 0.0) return null
 
         val converted = amount * (toRate / fromRate)
-        val formatted = "${MONEY_FORMAT.format(converted)} $to"
+        if (!converted.isFinite()) return null
+        val formatted = "${formatMoney(converted)} $to"
         val dateSuffix = fxRates.dateLabel.takeIf { it.isNotBlank() }?.let { " • FX $it" }.orEmpty()
         return ExpressionMatch.Answer(
             value = formatted,
-            detail = "${FORMAT.format(amount)} $from → $formatted$dateSuffix"
+            detail = "${formatNumber(amount)} $from → $formatted$dateSuffix"
         )
     }
 
@@ -249,23 +253,28 @@ object ExpressionEngine {
 
     private fun parseRelativeTime(q: String, now: Instant, localZone: ZoneId): ExpressionMatch.Answer? {
         RELATIVE_TIME_REGEX.matchEntire(q)?.let { m ->
-            val h = m.groupValues[1].toLongOrNull() ?: 0L
-            val min = m.groupValues[2].toLongOrNull() ?: 0L
+            val rawH = m.groupValues[1]
+            val rawMin = m.groupValues[2]
+            val h = if (rawH.isEmpty()) 0L else rawH.toLongOrNull() ?: return null
+            val min = if (rawMin.isEmpty()) 0L else rawMin.toLongOrNull() ?: return null
+            if (h !in 0L..100_000L || min !in 0L..6_000_000L) return null
             val totalMin = h * 60L + min
-            if (totalMin <= 0L) return null
+            if (totalMin !in 1L..6_000_000L) return null
             val isAgo = m.groupValues[3].equals("ago", ignoreCase = true)
-            val zoned = ZonedDateTime.ofInstant(now, localZone)
-            val target = if (isAgo) zoned.minusMinutes(totalMin) else zoned.plusMinutes(totalMin)
-            val dayDiff = ChronoUnit.DAYS.between(zoned.toLocalDate(), target.toLocalDate())
-            val dayTag = when {
-                dayDiff > 0L -> " (+${dayDiff}d)"
-                dayDiff < 0L -> " (${dayDiff}d)"
-                else -> ""
-            }
-            return ExpressionMatch.Answer(
-                value = "${target.format(TIME_FMT)}$dayTag",
-                detail = target.format(DATE_PRETTY)
-            )
+            return runCatching {
+                val zoned = ZonedDateTime.ofInstant(now, localZone)
+                val target = if (isAgo) zoned.minusMinutes(totalMin) else zoned.plusMinutes(totalMin)
+                val dayDiff = ChronoUnit.DAYS.between(zoned.toLocalDate(), target.toLocalDate())
+                val dayTag = when {
+                    dayDiff > 0L -> " (+${dayDiff}d)"
+                    dayDiff < 0L -> " (${dayDiff}d)"
+                    else -> ""
+                }
+                ExpressionMatch.Answer(
+                    value = "${target.format(TIME_FMT)}$dayTag",
+                    detail = target.format(DATE_PRETTY)
+                )
+            }.getOrNull()
         }
         NEXT_WEEKDAY_REGEX.matchEntire(q)?.let { m ->
             val isNext = m.groupValues[1].equals("next", ignoreCase = true)
@@ -358,8 +367,8 @@ object ExpressionEngine {
             val out = (pct / 100.0) * base
             if (!out.isFinite()) return null
             return ExpressionMatch.Answer(
-                value = FORMAT.format(out),
-                detail = "${FORMAT.format(pct)}% of ${FORMAT.format(base)}"
+                value = formatNumber(out),
+                detail = "${formatNumber(pct)}% of ${formatNumber(base)}"
             )
         }
         WHAT_PERCENT_REGEX.matchEntire(q)?.let { m ->
@@ -369,8 +378,8 @@ object ExpressionEngine {
             val pct = (part / whole) * 100.0
             if (!pct.isFinite()) return null
             return ExpressionMatch.Answer(
-                value = "${FORMAT.format(pct)}%",
-                detail = "${FORMAT.format(part)} / ${FORMAT.format(whole)}"
+                value = "${formatNumber(pct)}%",
+                detail = "${formatNumber(part)} / ${formatNumber(whole)}"
             )
         }
         ADD_SUB_PERCENT_REGEX.matchEntire(q)?.let { m ->
@@ -381,8 +390,8 @@ object ExpressionEngine {
             val result = if (op == "+") base + delta else base - delta
             if (!result.isFinite()) return null
             return ExpressionMatch.Answer(
-                value = FORMAT.format(result),
-                detail = "${FORMAT.format(base)} $op ${FORMAT.format(pct)}% (${FORMAT.format(delta)})"
+                value = formatNumber(result),
+                detail = "${formatNumber(base)} $op ${formatNumber(pct)}% (${formatNumber(delta)})"
             )
         }
         return null
@@ -394,8 +403,8 @@ object ExpressionEngine {
         val total = bill + tip
         if (!tip.isFinite() || !total.isFinite()) return null
         return ExpressionMatch.Answer(
-            value = "${MONEY_FORMAT.format(tip)} tip • ${MONEY_FORMAT.format(total)} total",
-            detail = "${FORMAT.format(pct)}% tip on ${MONEY_FORMAT.format(bill)}"
+            value = "${formatMoney(tip)} tip • ${formatMoney(total)} total",
+            detail = "${formatNumber(pct)}% tip on ${formatMoney(bill)}"
         )
     }
 
@@ -532,14 +541,14 @@ object ExpressionEngine {
                 "f" -> celsius * 9.0 / 5.0 + 32.0
                 else -> celsius + 273.15
             }
-            val label = "${FORMAT.format(out)} ${to.uppercase(Locale.US)}"
-            return ExpressionMatch.Answer(label, "${FORMAT.format(value)} ${from.uppercase(Locale.US)} → $label")
+            val label = "${formatNumber(out)} ${to.uppercase(Locale.US)}"
+            return ExpressionMatch.Answer(label, "${formatNumber(value)} ${from.uppercase(Locale.US)} → $label")
         }
 
         val factor = convertLinearFactor(from, to) ?: return null
         val out = value * factor
-        val label = "${FORMAT.format(out)} $to"
-        return ExpressionMatch.Answer(label, "${FORMAT.format(value)} $from → $label")
+        val label = "${formatNumber(out)} $to"
+        return ExpressionMatch.Answer(label, "${formatNumber(value)} $from → $label")
     }
 
     private fun normalizeUnit(raw: String): String = when (
@@ -734,7 +743,7 @@ object ExpressionEngine {
 
         val value = runCatching { MathParser(q).parseExpression() }.getOrNull() ?: return null
         if (!value.isFinite()) return null
-        val formatted = FORMAT.format(value)
+        val formatted = formatNumber(value)
         return ExpressionMatch.Answer(formatted, q)
     }
 

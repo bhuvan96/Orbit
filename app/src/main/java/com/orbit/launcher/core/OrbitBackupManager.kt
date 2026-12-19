@@ -69,15 +69,18 @@ object OrbitBackupManager {
         layout: OrbitLayout,
         notes: List<QuickNote>,
         snippets: List<TextSnippet> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        includePrivateVault: Boolean = false
     ): String {
+        val exportPrefs = if (includePrivateVault) prefs else prefs.copy(hiddenApps = emptySet())
+        val exportNotes = if (includePrivateVault) notes else notes.filterNot { it.isPrivate }
         return json.encodeToString(
             OrbitBackupPayload(
                 version = CURRENT_VERSION,
                 exportedAtMs = nowMs,
-                prefs = prefs,
+                prefs = exportPrefs,
                 layout = layout,
-                notes = notes,
+                notes = exportNotes,
                 snippets = snippets
             )
         )
@@ -101,6 +104,11 @@ object OrbitBackupManager {
                 safeAliases[cleanKey] = cleanVal
             }
         }
+        val rawLat = decoded.prefs.manualWeatherLat
+        val rawLon = decoded.prefs.manualWeatherLon
+        val validCoords = rawLat != null && rawLon != null &&
+            rawLat.isFinite() && rawLon.isFinite() &&
+            rawLat in -90.0..90.0 && rawLon in -180.0..180.0
         val safePrefs = decoded.prefs.copy(
             gridColumns = decoded.prefs.gridColumns.coerceIn(3, 6),
             gridRows = decoded.prefs.gridRows.coerceIn(2, 5),
@@ -125,6 +133,8 @@ object OrbitBackupManager {
             windDownStartHour = decoded.prefs.windDownStartHour.coerceIn(0, 23),
             windDownEndHour = decoded.prefs.windDownEndHour.coerceIn(0, 23),
             manualWeatherCity = decoded.prefs.manualWeatherCity.trim().take(120),
+            manualWeatherLat = if (validCoords) rawLat else null,
+            manualWeatherLon = if (validCoords) rawLon else null,
             appAliases = safeAliases
         )
 
@@ -174,14 +184,17 @@ object OrbitBackupManager {
         }
 
         val seenTriggers = HashSet<String>()
+        val seenSnippetIds = HashSet<String>()
         val safeSnippets = ArrayList<TextSnippet>()
         for (snip in decoded.snippets) {
             if (safeSnippets.size >= MAX_NOTES) break
             val trigger = snip.trigger.trim().removePrefix(";").lowercase().take(32)
             val body = snip.body.trim().take(MAX_NOTE_TEXT_CHARS)
             if (trigger.isEmpty() || body.isEmpty() || !seenTriggers.add(trigger)) continue
+            val snipId = snip.id.trim().takeIf { it.isNotEmpty() && seenSnippetIds.add(it) }
+                ?: UUID.randomUUID().toString().also { seenSnippetIds.add(it) }
             safeSnippets += snip.copy(
-                id = snip.id.trim().ifEmpty { UUID.randomUUID().toString() },
+                id = snipId,
                 trigger = trigger,
                 label = snip.label.trim().take(60).ifEmpty { trigger },
                 body = body

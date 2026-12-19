@@ -602,26 +602,35 @@ class OrbitNotificationListener : NotificationListenerService() {
                     putCharSequence(holder.resultKey, clean)
                 }
                 RemoteInput.addResultsToIntent(arrayOf(holder.remoteInput), fillIn, bundle)
-                holder.actionIntent.send(context, 0, fillIn)
+                val balOpts = com.orbit.launcher.core.PlatformCapabilities.createBalSenderOptionsBundle()
+                if (balOpts != null) {
+                    holder.actionIntent.send(context, 0, fillIn, null, null, null, balOpts)
+                } else {
+                    holder.actionIntent.send(context, 0, fillIn)
+                }
                 true
             }.getOrDefault(false)
         }
 
         /**
          * Delegates snoozing directly to Android's native [NotificationListenerService.snoozeNotification]
-         * (zero Orbit background timers or wakeups).
+         * (zero Orbit background timers or wakeups). Returns false if the listener is unavailable or
+         * the OS rejected the snooze request.
          */
-        fun snoozeNotification(key: String, durationMs: Long) {
-            if (key.isBlank() || durationMs <= 0L) return
+        fun snoozeNotification(key: String, durationMs: Long): Boolean {
+            if (key.isBlank() || durationMs <= 0L) return false
+            val listener = activeListener?.get() ?: return false
             val clampedMs = durationMs.coerceIn(60_000L, 24L * 60L * 60L * 1000L)
+            val ok = runCatching {
+                listener.snoozeNotification(key, clampedMs)
+                true
+            }.getOrDefault(false)
+            if (!ok) return false
             val now = System.currentTimeMillis()
             recentlyDismissedKeys[key] = now
             replyActionCache.remove(key)
             _snapshot.value = removeFromSnapshot(_snapshot.value, key)
-            dismissScope.launch {
-                val listener = activeListener?.get() ?: return@launch
-                runCatching { listener.snoozeNotification(key, clampedMs) }
-            }
+            return true
         }
 
         /**

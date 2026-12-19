@@ -14,6 +14,7 @@ import com.orbit.launcher.search.ExpressionEngine
 import com.orbit.launcher.search.ExpressionMatch
 import com.orbit.launcher.search.SearchResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -29,6 +30,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -64,6 +66,31 @@ object OnlineCachePolicy {
         featureToggleEnabled: Boolean
     ): Boolean {
         return prefs.onlineFeaturesEnabled && featureToggleEnabled && networkAvailable
+    }
+
+    /**
+     * Computes maximum precipitation probability across the next 6 hours starting from [currentTimeIso]
+     * (e.g. "2026-05-11T14:15"), matching against Open-Meteo local hourly timestamps ("2026-05-11T14:00").
+     */
+    fun computeNext6HourMaxPrecip(
+        currentTimeIso: String?,
+        hourlyTimes: List<String>,
+        hourlyPrecip: List<Int?>
+    ): Int {
+        if (hourlyPrecip.isEmpty()) return 0
+        val currentHourPrefix = currentTimeIso?.takeIf { it.length >= 13 }?.substring(0, 13)
+        val startIndex = if (currentHourPrefix != null && hourlyTimes.size == hourlyPrecip.size) {
+            hourlyTimes.indexOfFirst { it.startsWith(currentHourPrefix) }.takeIf { it >= 0 } ?: 0
+        } else {
+            0
+        }
+        val endIndex = minOf(hourlyPrecip.size, startIndex + 6)
+        var maxVal = 0
+        for (i in startIndex until endIndex) {
+            val v = hourlyPrecip[i] ?: continue
+            if (v > maxVal) maxVal = v
+        }
+        return maxVal.coerceIn(0, 100)
     }
 }
 
@@ -137,7 +164,15 @@ class OnlineFeaturesEngine(
                 if (best != null) {
                     val lat = OnlineCachePolicy.roundCoarseCoordinate(best.latitude)
                     val lon = OnlineCachePolicy.roundCoarseCoordinate(best.longitude)
-                    val label = prefs.manualWeatherCity.ifBlank { "Nearby" }
+                    val savedLat = prefs.manualWeatherLat
+                    val savedLon = prefs.manualWeatherLon
+                    val nearSavedCity = savedLat != null && savedLon != null &&
+                        abs(lat - savedLat) <= 0.25 && abs(lon - savedLon) <= 0.25
+                    val label = if (nearSavedCity && prefs.manualWeatherCity.isNotBlank()) {
+                        prefs.manualWeatherCity
+                    } else {
+                        "Nearby"
+                    }
                     return Triple(lat, lon, label)
                 }
             }
@@ -176,12 +211,15 @@ class OnlineFeaturesEngine(
             if (!force && !OnlineCachePolicy.isWeatherStale(store.weatherCache.value, innerNow)) {
                 return@withLock false
             }
+            if (!force && OnlineCachePolicy.isInBackoff(lastWeatherFailureMs, innerNow)) {
+                return@withLock false
+            }
             val coords = resolveCoordinates(store.prefs.value) ?: return@withLock false
             val (lat, lon, locationLabel) = coords
 
             val weatherUrl = String.format(
                 Locale.US,
-                "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=precipitation_probability&forecast_days=1",
+                "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=precipitation_probability&forecast_days=2&timezone=auto",
                 lat,
                 lon
             )
@@ -198,12 +236,20 @@ class OnlineFeaturesEngine(
                 val feelsC = current["apparent_temperature"]?.jsonPrimitive?.doubleOrNull ?: tempC
                 val code = current["weather_code"]?.jsonPrimitive?.intOrNull ?: 0
                 val isDay = (current["is_day"]?.jsonPrimitive?.intOrNull ?: 1) == 1
+                val currentTimeIso = current["time"]?.jsonPrimitive?.content
 
-                val precipArr = root["hourly"]?.jsonObject?.get("precipitation_probability")?.jsonArray
-                val maxRainPct = precipArr
-                    ?.take(6)
-                    ?.mapNotNull { it.jsonPrimitive.intOrNull }
-                    ?.maxOrNull() ?: 0
+                val hourlyObj = root["hourly"]?.jsonObject
+                val hourlyTimes = hourlyObj?.get("time")?.jsonArray
+                    ?.map { it.jsonPrimitive.content }
+                    ?: emptyList()
+                val hourlyPrecip = hourlyObj?.get("precipitation_probability")?.jsonArray
+                    ?.map { it.jsonPrimitive.intOrNull }
+                    ?: emptyList()
+                val maxRainPct = OnlineCachePolicy.computeNext6HourMaxPrecip(
+                    currentTimeIso = currentTimeIso,
+                    hourlyTimes = hourlyTimes,
+                    hourlyPrecip = hourlyPrecip
+                )
 
                 // Best-effort AQI lookup (optional, never blocks weather card)
                 val aqiUrl = String.format(
@@ -295,6 +341,7 @@ class OnlineFeaturesEngine(
             val innerCached = store.fxCache.value
             val innerNow = System.currentTimeMillis()
             if (!force && !OnlineCachePolicy.isFxStale(innerCached, innerNow)) return@withLock innerCached
+            if (!force && OnlineCachePolicy.isInBackoff(lastFxFailureMs, innerNow)) return@withLock innerCached
 
             val body = httpGet("https://api.frankfurter.app/latest?from=USD")
             if (body == null) {
@@ -424,10 +471,11 @@ class OnlinePaletteAsyncProvider(
         if (!prefs.onlineFeaturesEnabled || !prefs.onlineAnswersEnabled) return emptyList()
         val trimmed = query.trim()
 
-        // 1. Explicit `? <topic>` instant answer
+        // 1. Explicit `? <topic>` instant answer (extra cancellable debounce so live typing doesn't spam requests)
         if (trimmed.startsWith("?")) {
             val topic = trimmed.removePrefix("?").trim()
             if (topic.length < 2) return emptyList()
+            delay(WIKI_EXTRA_DEBOUNCE_MS)
             val answer = onlineEngine.fetchInstantAnswer(topic) ?: return emptyList()
             return listOf(answer)
         }
@@ -452,5 +500,9 @@ class OnlinePaletteAsyncProvider(
         }
 
         return emptyList()
+    }
+
+    companion object {
+        private const val WIKI_EXTRA_DEBOUNCE_MS = 300L
     }
 }

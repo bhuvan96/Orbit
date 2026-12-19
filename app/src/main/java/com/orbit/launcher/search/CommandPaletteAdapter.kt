@@ -138,6 +138,9 @@ internal class CommandPaletteAdapter(
             subtitle.maxLines = 1
             pillBg.setColor(palette.primaryContainer)
             pill.setTextColor(palette.onPrimaryContainer)
+            pill.setOnClickListener(null)
+            pill.isClickable = false
+            pill.isFocusable = false
             if (expandedContainer.childCount > 0) {
                 expandedContainer.removeAllViews()
             }

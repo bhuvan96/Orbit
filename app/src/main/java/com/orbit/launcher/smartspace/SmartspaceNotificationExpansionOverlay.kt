@@ -6,7 +6,10 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -68,6 +71,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
     private var lastRenderedSignature: String = ""
     private var expandedReplyKey: String? = null
     private var expandedSnoozeKey: String? = null
+    private val replyDrafts = HashMap<String, String>()
 
     var onDismissed: (() -> Unit)? = null
     var isPackageInDigest: ((String) -> Boolean)? = null
@@ -80,6 +84,12 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         elevation = dp(26).toFloat()
         clipChildren = false
         clipToPadding = false
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            if (isOpen) {
+                post { if (isOpen) positionCardRelativeToAnchor() }
+            }
+            insets
+        }
 
         scrim.apply {
             setBackgroundColor(scrimTintColor())
@@ -398,6 +408,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         lastRenderedSignature = ""
         expandedReplyKey = null
         expandedSnoozeKey = null
+        replyDrafts.clear()
         val slideOffset = if (openAboveAnchor) dp(10).toFloat() else -dp(10).toFloat()
         scrim.animate().cancel()
         scrim.animate().alpha(0f).setDuration(140L).start()
@@ -427,6 +438,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         lastRenderedSignature = ""
         expandedReplyKey = null
         expandedSnoozeKey = null
+        replyDrafts.clear()
         scrim.animate().cancel()
         card.animate().cancel()
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
@@ -773,8 +785,12 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
                     ) {
                         OrbitUi.haptic(it, HapticPreset.CONFIRM)
                         expandedSnoozeKey = null
-                        OrbitNotificationListener.snoozeNotification(item.key, durationMs)
-                        Toast.makeText(context, "Snoozed for $label", Toast.LENGTH_SHORT).show()
+                        val snoozed = OrbitNotificationListener.snoozeNotification(item.key, durationMs)
+                        Toast.makeText(
+                            context,
+                            if (snoozed) "Snoozed for $label" else "Unable to snooze notification",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 )
             }
@@ -796,6 +812,8 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
                 textSize = 13.5f
                 setTextColor(palette.onSurface)
                 setHintTextColor(palette.onSurfaceVariant)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                setHorizontallyScrolling(false)
                 maxLines = 3
                 imeOptions = EditorInfo.IME_ACTION_SEND
                 setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -805,12 +823,26 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
                     setStroke(dp(1), (0x44 shl 24) or (palette.primary and 0x00FFFFFF))
                 }
             }
+            val savedDraft = replyDrafts[item.key]
+            if (!savedDraft.isNullOrEmpty()) {
+                input.setText(savedDraft)
+                input.setSelection(savedDraft.length)
+            }
+            input.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    val cur = s?.toString().orEmpty()
+                    if (cur.isEmpty()) replyDrafts.remove(item.key) else replyDrafts[item.key] = cur
+                }
+            })
             fun submitReply() {
                 val msg = input.text?.toString()?.trim().orEmpty()
                 if (msg.isEmpty()) return
                 val sent = OrbitNotificationListener.sendInlineReply(context, item.key, msg)
                 if (sent) {
                     OrbitUi.haptic(input, HapticPreset.CONFIRM)
+                    replyDrafts.remove(item.key)
                     hideKeyboard()
                     expandedReplyKey = null
                     Toast.makeText(context, "Reply sent", Toast.LENGTH_SHORT).show()
@@ -896,11 +928,14 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
     private fun positionCardRelativeToAnchor(): Pair<Int, Int> {
         val parentW = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val parentH = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val rootInsets = ViewCompat.getRootWindowInsets(this)
+        val windowInsets = ViewCompat.getRootWindowInsets(this)
+        val rootInsets = windowInsets
             ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val imeBottom = windowInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
         val sidePad = max(dp(10), max(rootInsets?.left ?: 0, rootInsets?.right ?: 0) + dp(8))
         val topSafe = rootInsets?.top?.takeIf { it > 0 }?.let { it + dp(10) } ?: dp(44)
-        val bottomSafe = rootInsets?.bottom?.takeIf { it > 0 }?.let { it + dp(12) } ?: dp(24)
+        val systemBottomSafe = rootInsets?.bottom?.takeIf { it > 0 }?.let { it + dp(12) } ?: dp(24)
+        val bottomSafe = max(systemBottomSafe, imeBottom + dp(10))
 
         val anchorW = activeAnchorRect.width()
         val desiredW = when {
@@ -918,9 +953,10 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         val spaceAbove = (activeAnchorRect.top - gap) - topSafe
         openAboveAnchor = spaceBelow < dp(210) && spaceAbove > spaceBelow
 
+        val availableH = max(dp(140), parentH - topSafe - bottomSafe)
         val maxCardH = min(
-            (parentH * 0.54f).roundToInt(),
-            max(dp(180), if (openAboveAnchor) spaceAbove else spaceBelow)
+            min((parentH * 0.54f).roundToInt(), availableH),
+            max(dp(180), if (openAboveAnchor) spaceAbove else spaceBelow).coerceAtMost(availableH)
         )
 
         // Measure header + list to bound ScrollView height cleanly
@@ -928,7 +964,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         headerRow.measure(widthSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         listContainer.measure(widthSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         val headerH = headerRow.measuredHeight + dp(1)
-        val maxScrollH = (maxCardH - headerH).coerceAtLeast(dp(110))
+        val maxScrollH = (maxCardH - headerH).coerceAtLeast(dp(100))
         val desiredScrollH = min(listContainer.measuredHeight, maxScrollH)
 
         val svLp = scrollView.layoutParams as LinearLayout.LayoutParams
@@ -938,10 +974,11 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         }
 
         val totalCardH = headerH + desiredScrollH
+        val maxTop = max(topSafe, parentH - bottomSafe - totalCardH)
         val top = if (openAboveAnchor) {
-            (activeAnchorRect.top - gap - totalCardH).coerceAtLeast(topSafe)
+            (activeAnchorRect.top - gap - totalCardH).coerceIn(topSafe, maxTop)
         } else {
-            (activeAnchorRect.bottom + gap).coerceIn(topSafe, max(topSafe, parentH - bottomSafe - totalCardH))
+            (activeAnchorRect.bottom + gap).coerceIn(topSafe, maxTop)
         }
 
         val cardLp = card.layoutParams as LayoutParams

@@ -287,6 +287,7 @@ object SmartspacePrioritizer {
     const val MEETING_NOW_LEAD_MS = 15 * 60 * 1000L
     const val AMBIENT_SONG_TTL_MS = 10 * 60 * 1000L
     const val NEXT_ALARM_WINDOW_MS = 12L * 60L * 60L * 1000L
+    const val WEATHER_MAX_AGE_MS = 6L * 60L * 60L * 1000L
     const val LOW_BATTERY_THRESHOLD = 15
     const val MAX_NOTIFICATION_APP_CARDS = 3
 
@@ -481,19 +482,26 @@ object SmartspacePrioritizer {
             }
         }
 
-        // 3b. Pinned Quick Note / Checklist Card (non-private)
-        val pinnedNote = quickNotes.firstOrNull { it.pinned && !it.isPrivate && it.text.isNotBlank() }
+        // 3b. Pinned Quick Note / Checklist Card (non-private, including photo-only pinned notes)
+        val pinnedNote = quickNotes.firstOrNull {
+            it.pinned && !it.isPrivate && (it.text.isNotBlank() || it.attachmentPaths.isNotEmpty())
+        }
         if (pinnedNote != null) {
             cards += SmartspaceCard.PinnedNoteCard(
                 noteId = pinnedNote.id,
-                text = pinnedNote.text,
+                text = pinnedNote.text.ifBlank { "Pinned photo note" },
                 isTask = pinnedNote.isTask,
                 done = pinnedNote.done
             )
         }
 
-        // 4a. Opt-in cached Weather & AQI card (rendered strictly when Online Features & Weather are enabled)
-        if (prefs.onlineFeaturesEnabled && prefs.onlineWeatherEnabled && weatherSnapshot != null) {
+        // 4a. Opt-in cached Weather & AQI card (suppressed if stale > 6h)
+        if (
+            prefs.onlineFeaturesEnabled &&
+            prefs.onlineWeatherEnabled &&
+            weatherSnapshot != null &&
+            (nowMs - weatherSnapshot.fetchedAtMs) <= WEATHER_MAX_AGE_MS
+        ) {
             val tempVal = if (prefs.weatherUseFahrenheit) {
                 "${(weatherSnapshot.temperatureC * 9.0 / 5.0 + 32.0).roundToInt()}°F"
             } else {

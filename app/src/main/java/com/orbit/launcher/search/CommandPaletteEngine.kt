@@ -166,6 +166,7 @@ class CommandPaletteEngine(
             .filterIsInstance<SearchResult.AppResult>()
             .mapTo(HashSet()) { it.entry.key.packageName }
 
+        val hiddenPkgs = hiddenPackages()
         asyncJob = scope.launch(backgroundDispatcher) {
             if (asyncDebounceMs > 0L) {
                 delay(asyncDebounceMs)
@@ -176,7 +177,13 @@ class CommandPaletteEngine(
                     async {
                         runCatching { provider.search(trimmed, matchedAppPackages) }.getOrDefault(emptyList())
                     }
-                }.awaitAll().flatten()
+                }.awaitAll().flatten().filter { result ->
+                    if (hiddenPkgs.isEmpty()) true
+                    else when (result) {
+                        is SearchResult.ShortcutResult -> result.shortcut.`package` !in hiddenPkgs
+                        else -> true
+                    }
+                }
             }
             ensureActive()
             if (asyncItems.isEmpty()) return@launch
@@ -185,6 +192,14 @@ class CommandPaletteEngine(
                     onResults(sortAndBudget(immediate + asyncItems))
                 }
             }
+        }
+    }
+
+    private fun hiddenPackages(): Set<String> {
+        val raw = hiddenAppsProvider()
+        if (raw.isEmpty()) return emptySet()
+        return raw.mapNotNullTo(HashSet(raw.size)) { key ->
+            key.substringBefore('/').trim().takeIf { it.isNotEmpty() }
         }
     }
 
@@ -308,17 +323,25 @@ class CommandPaletteEngine(
         )
         out += appResults
 
-        // In-memory active notifications (0ms sync tier)
+        // In-memory active notifications (0ms sync tier; hidden vault apps excluded)
         if (notificationSnapshotProvider != null && query.length >= 2) {
             val snap = notificationSnapshotProvider.invoke()
             if (snap.notifications.isNotEmpty()) {
-                val matchedPkgs = appResults.mapTo(HashSet(appResults.size)) { it.entry.key.packageName }
-                out += NotificationGrouper.group(
-                    notifications = snap.notifications,
-                    query = query,
-                    packageSummaries = snap.packageSystemSummaries,
-                    matchedAppPackages = matchedPkgs
-                )
+                val hiddenPkgs = hiddenPackages()
+                val visibleNotifs = if (hiddenPkgs.isEmpty()) {
+                    snap.notifications
+                } else {
+                    snap.notifications.filter { it.packageName !in hiddenPkgs }
+                }
+                if (visibleNotifs.isNotEmpty()) {
+                    val matchedPkgs = appResults.mapTo(HashSet(appResults.size)) { it.entry.key.packageName }
+                    out += NotificationGrouper.group(
+                        notifications = visibleNotifs,
+                        query = query,
+                        packageSummaries = snap.packageSystemSummaries,
+                        matchedAppPackages = matchedPkgs
+                    )
+                }
             }
         }
 

@@ -1,5 +1,6 @@
 package com.orbit.launcher
 
+import android.app.usage.UsageEvents
 import com.orbit.launcher.core.AppDailyUsage
 import com.orbit.launcher.core.CachedFxRates
 import com.orbit.launcher.core.CachedWeatherSnapshot
@@ -60,6 +61,17 @@ class Phase9EnginesTest {
 
         assertNull(AppBangRegistry.match("yt "))
         assertNull(AppBangRegistry.match("unknown bang query"))
+
+        // Ambiguous English words require explicit `!` prefix so installed apps aren't hijacked
+        assertNull(AppBangRegistry.match("ai chat"))
+        assertNull(AppBangRegistry.match("map my run"))
+        assertEquals("gpt", AppBangRegistry.match("!ai summarize this")?.bangId)
+        assertEquals("maps", AppBangRegistry.match("!map coffee")?.bangId)
+
+        // Spotify path segment encodes spaces as %20 instead of +
+        val sp = AppBangRegistry.match("sp lo fi beats")
+        assertNotNull(sp)
+        assertEquals("https://open.spotify.com/search/lo%20fi%20beats", sp!!.targetUri)
     }
 
     @Test
@@ -96,6 +108,14 @@ class Phase9EnginesTest {
         val duration = ExpressionEngine.evaluate("2.5 hr to min") as? ExpressionMatch.Answer
         assertNotNull(duration)
         assertTrue(duration!!.value.startsWith("150"))
+
+        val ft2 = ExpressionEngine.evaluate("100 ft2 to m2") as? ExpressionMatch.Answer
+        assertNotNull(ft2)
+        assertTrue(ft2!!.value.startsWith("9.29"))
+
+        val floz = ExpressionEngine.evaluate("8 fl oz to ml") as? ExpressionMatch.Answer
+        assertNotNull(floz)
+        assertTrue(floz!!.value.startsWith("236.5"))
     }
 
     @Test
@@ -119,6 +139,10 @@ class Phase9EnginesTest {
         assertNotNull(nextFri)
         assertTrue(nextFri!!.value.contains("Fri"))
         assertTrue(nextFri.detail.contains("4 days"))
+
+        // Huge relative durations must never throw DateTimeException / ArithmeticException
+        assertNull(ExpressionEngine.evaluate("999999999999h from now", now = now, localZone = zone))
+        assertNull(ExpressionEngine.evaluate("9999999999999m ago", now = now, localZone = zone))
     }
 
     @Test
@@ -210,6 +234,27 @@ class Phase9EnginesTest {
             timeZone = tz
         )
         assertEquals(FocusMode.PERSONAL, manualPersonal.effectiveFocusMode)
+
+        // All-day calendar event (24h) must NOT trigger Meeting Mode
+        val allDayEvent = listOf(
+            CalendarEventItem(
+                eventId = 2L,
+                title = "Bank Holiday",
+                startMs = nightCal.timeInMillis - 12 * 3_600_000L,
+                endMs = nightCal.timeInMillis + 12 * 3_600_000L,
+                location = "",
+                meetingLink = null
+            )
+        )
+        val allDayEval = ContextModeEngine.evaluate(
+            prefs = enabled.copy(contextWindDownEnabled = false),
+            nowMs = nightCal.timeInMillis,
+            audioConnected = false,
+            calendarEvents = allDayEvent,
+            timeZone = tz
+        )
+        assertFalse(allDayEval.meetingWorkActive)
+        assertEquals(FocusMode.ALL, allDayEval.effectiveFocusMode)
     }
 
     @Test
@@ -325,6 +370,32 @@ class Phase9EnginesTest {
             weatherSnapshot = weather
         )
         assertTrue(offlineCards.none { it is SmartspaceCard.WeatherCard })
+
+        // Stale weather (>6h old) is suppressed, and photo-only pinned note still renders
+        val staleWeather = weather.copy(fetchedAtMs = now - (7L * 3_600_000L))
+        val photoOnlyNote = QuickNote(
+            id = "n_photo",
+            text = "",
+            isTask = false,
+            createdAtMs = now,
+            pinned = true,
+            isPrivate = false,
+            attachmentPaths = listOf("receipt.jpg")
+        )
+        val staleAndPhotoCards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = NotificationSnapshot(),
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList(),
+            quickNotes = listOf(photoOnlyNote),
+            weatherSnapshot = staleWeather
+        )
+        assertTrue(staleAndPhotoCards.none { it is SmartspaceCard.WeatherCard })
+        val photoCard = staleAndPhotoCards.filterIsInstance<SmartspaceCard.PinnedNoteCard>().firstOrNull()
+        assertNotNull(photoCard)
+        assertEquals("Pinned photo note", photoCard!!.text)
     }
 
     // ---- 5. Tonight Snooze Math ----
@@ -383,6 +454,17 @@ class Phase9EnginesTest {
         assertFalse(OnlineCachePolicy.canPerformNetworkCall(OrbitPrefs(), networkAvailable = true, featureToggleEnabled = true))
         assertTrue(OnlineCachePolicy.canPerformNetworkCall(OrbitPrefs(onlineFeaturesEnabled = true), networkAvailable = true, featureToggleEnabled = true))
         assertFalse(OnlineCachePolicy.canPerformNetworkCall(OrbitPrefs(onlineFeaturesEnabled = true), networkAvailable = false, featureToggleEnabled = true))
+
+        // Next-6h precipitation reads from current local hour, NOT 00:00..05:00
+        val times = (0..23).map { h -> String.format("2026-05-11T%02d:00", h) }
+        val precip = (0..23).map { h ->
+            when (h) {
+                2 -> 95 // early morning rain already passed
+                16 -> 72 // rain 2 hours from 14:15
+                else -> 10
+            }
+        }
+        assertEquals(72, OnlineCachePolicy.computeNext6HourMaxPrecip("2026-05-11T14:15", times, precip))
     }
 
     // ---- 7. Backup Round-Trip & Usage Formatting ----
@@ -392,6 +474,9 @@ class Phase9EnginesTest {
         val now = 1_700_000_000_000L
         val prefs = OrbitPrefs(
             digestOnlyPackages = setOf("com.promo.app", "  "),
+            hiddenApps = setOf("com.secret/Main@0"),
+            manualWeatherLat = 120.0, // invalid out-of-range coordinate
+            manualWeatherLon = -220.0,
             contextWindDownEnabled = true,
             windDownStartHour = 23,
             windDownEndHour = 7
@@ -402,13 +487,33 @@ class Phase9EnginesTest {
             QuickNote(id = "n2", text = "Second pin", isTask = false, createdAtMs = now, pinned = true, isPrivate = false)
         )
         val snippets = listOf(
-            TextSnippet("s1", ";Zoom", "My Zoom", "https://zoom.us/j/1")
+            TextSnippet("s1", ";Zoom", "My Zoom", "https://zoom.us/j/1"),
+            TextSnippet("s1", ";Addr", "Duplicate ID", "123 Main St")
         )
-        val encoded = OrbitBackupManager.encodeBackup(prefs, OrbitLayout(), notes, snippets)
+
+        // Default plaintext backup MUST exclude private vault notes and hiddenApps
+        val defaultEncoded = OrbitBackupManager.encodeBackup(prefs, OrbitLayout(), notes, snippets)
+        val defaultDecoded = OrbitBackupManager.decodeBackup(defaultEncoded)
+        assertNotNull(defaultDecoded)
+        assertTrue(defaultDecoded!!.prefs.hiddenApps.isEmpty())
+        assertTrue(defaultDecoded.notes.none { it.isPrivate })
+        assertNull(defaultDecoded.prefs.manualWeatherLat)
+        assertNull(defaultDecoded.prefs.manualWeatherLon)
+        assertEquals(2, defaultDecoded.snippets.size)
+        assertTrue(defaultDecoded.snippets[0].id != defaultDecoded.snippets[1].id)
+
+        // Explicit opt-in includePrivateVault still enforces private note can never be pinned
+        val encoded = OrbitBackupManager.encodeBackup(
+            prefs,
+            OrbitLayout(),
+            notes,
+            snippets,
+            includePrivateVault = true
+        )
         val decoded = OrbitBackupManager.decodeBackup(encoded)
         assertNotNull(decoded)
         assertEquals(setOf("com.promo.app"), decoded!!.prefs.digestOnlyPackages)
-        assertEquals(1, decoded.snippets.size)
+        assertEquals(setOf("com.secret/Main@0"), decoded.prefs.hiddenApps)
         assertEquals("zoom", decoded.snippets.first().trigger)
 
         // Private note must never be pinned, and at most one non-private note stays pinned
@@ -419,7 +524,7 @@ class Phase9EnginesTest {
     }
 
     @Test
-    fun usageAccessFormatterProducesReadableSummary() {
+    fun usageAccessFormatterAndMultiActivityAccumulatorWorkAccurately() {
         assertEquals(
             "Used 42m today • 9 opens",
             UsageAccessSource.formatDailyUsage(AppDailyUsage("com.app", 42 * 60_000L, 9))
@@ -432,5 +537,16 @@ class Phase9EnginesTest {
             "Used 0m today",
             UsageAccessSource.formatDailyUsage(AppDailyUsage("com.app", 0L, 0))
         )
+
+        // Multi-activity navigation: ActA resumes -> ActB resumes -> ActA pauses -> ActB pauses 5m later
+        val acc = UsageAccessSource.DailyUsageAccumulator()
+        val t0 = 1_000_000L
+        acc.onEvent(UsageEvents.Event.ACTIVITY_RESUMED, "com.app.FeedActivity", t0)
+        acc.onEvent(UsageEvents.Event.ACTIVITY_RESUMED, "com.app.DetailActivity", t0 + 10_000L)
+        acc.onEvent(UsageEvents.Event.ACTIVITY_PAUSED, "com.app.FeedActivity", t0 + 10_500L)
+        acc.onEvent(UsageEvents.Event.ACTIVITY_PAUSED, "com.app.DetailActivity", t0 + 310_000L)
+        val usage = acc.finish("com.app", nowMs = t0 + 400_000L)
+        assertEquals(310_000L, usage.totalForegroundMs)
+        assertEquals(1, usage.openCount)
     }
 }
