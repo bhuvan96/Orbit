@@ -161,6 +161,14 @@ class HomeCockpitView @JvmOverloads constructor(
     private var lastRenderedPrefs: OrbitPrefs? = null
 
     private val tilePool = HashMap<String, IconTileView>(24)
+    private val smartRotateAnimatedIds = HashSet<String>()
+
+    fun markSmartRotateAnimation(widgetItemId: String) {
+        smartRotateAnimatedIds += widgetItemId
+    }
+
+    fun isWidgetStackInteracting(widgetItemId: String): Boolean =
+        widgetViews[widgetItemId]?.isUserInteracting == true
 
     var onSwipeUp: (() -> Unit)? = null
     var onSwipeDown: (() -> Unit)? = null
@@ -1002,7 +1010,10 @@ class HomeCockpitView @JvmOverloads constructor(
         if (sig == lastGridSignature) {
             for (w in effectiveWidgets) {
                 boundWidgetsById[w.id] = w
-                widgetViews[w.id]?.syncActiveIndexFromStore(w.activeIndex)
+                widgetViews[w.id]?.syncActiveIndexFromStore(
+                    activeIndex = w.activeIndex,
+                    animate = smartRotateAnimatedIds.remove(w.id)
+                )
             }
             if (!editMode) {
                 for (i in renderedTiles.indices) {
@@ -1041,8 +1052,10 @@ class HomeCockpitView @JvmOverloads constructor(
                     widgetIds = w.widgetIds,
                     activeIndex = w.activeIndex,
                     heightDp = (snappedH / resources.displayMetrics.density).roundToInt(),
-                    dismissedEmpty = true
-                )
+                    dismissedEmpty = true,
+                    smartRotateEnabled = w.smartRotateEnabled
+                ),
+                animateChange = smartRotateAnimatedIds.remove(w.id)
             )
             val wid = w.id
             wv.onOpenStackMenu = { onOpenWidgetMenu?.invoke(boundWidgetsById[wid] ?: w) }

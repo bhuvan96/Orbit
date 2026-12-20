@@ -96,7 +96,8 @@ data class HomeWidgetItem(
     val col: Int = 0,
     val row: Int = 0,
     val colSpan: Int = 4,
-    val rowSpan: Int = 2
+    val rowSpan: Int = 2,
+    val smartRotateEnabled: Boolean = true
 ) {
     fun occupiedSlots(cols: Int, rows: Int): Set<Int> {
         if (cols <= 0 || rows <= 0 || colSpan <= 0 || rowSpan <= 0) return emptySet()
@@ -120,7 +121,8 @@ data class WidgetStackConfig(
     val activeIndex: Int = 0,
     val heightDp: Int = 188,
     val dismissedEmpty: Boolean = false,
-    val placement: WidgetPlacement = WidgetPlacement.TOP
+    val placement: WidgetPlacement = WidgetPlacement.TOP,
+    val smartRotateEnabled: Boolean = true
 )
 
 @Serializable
@@ -173,6 +175,39 @@ data class CachedFxRates(
     val dateLabel: String = "",
     val fetchedAtMs: Long = 0L
 )
+
+@Serializable
+enum class FocusTimerMode {
+    COUNTDOWN,
+    POMODORO_FOCUS,
+    POMODORO_BREAK
+}
+
+@Serializable
+data class FocusTimerSession(
+    val id: String = "orbit_focus_timer",
+    val mode: FocusTimerMode = FocusTimerMode.COUNTDOWN,
+    val label: String = "",
+    val durationMs: Long = 0L,
+    val endsAtMs: Long = 0L,
+    val pausedRemainingMs: Long = 0L,
+    val isPaused: Boolean = false,
+    val focusDurationMs: Long = 25L * 60L * 1000L,
+    val breakDurationMs: Long = 5L * 60L * 1000L,
+    val completedPomodoros: Int = 0
+) {
+    fun remainingMs(nowMs: Long): Long =
+        if (isPaused) pausedRemainingMs.coerceAtLeast(0L)
+        else (endsAtMs - nowMs).coerceAtLeast(0L)
+
+    fun isCompleted(nowMs: Long): Boolean = !isPaused && durationMs > 0L && nowMs >= endsAtMs
+
+    fun progressFraction(nowMs: Long): Float {
+        if (durationMs <= 0L) return 0f
+        val rem = remainingMs(nowMs).toFloat()
+        return (1f - (rem / durationMs.toFloat())).coerceIn(0f, 1f)
+    }
+}
 
 @Serializable
 data class HomePage(
@@ -284,6 +319,9 @@ data class HomePage(
 
     fun cycleWidgetInItem(widgetItemId: String, nextIndex: Int, cols: Int, rows: Int): HomePage =
         HomePageEngine.cycleWidgetInItem(this, widgetItemId, nextIndex, cols, rows)
+
+    fun setWidgetSmartRotate(widgetItemId: String, enabled: Boolean, cols: Int, rows: Int): HomePage =
+        HomePageEngine.setWidgetSmartRotate(this, widgetItemId, enabled, cols, rows)
 
     fun removeWidgetFromItem(
         widgetItemId: String,

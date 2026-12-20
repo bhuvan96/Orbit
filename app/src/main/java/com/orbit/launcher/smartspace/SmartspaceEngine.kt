@@ -9,6 +9,7 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.core.ActiveContextModes
 import com.orbit.launcher.core.ContextModeEngine
+import com.orbit.launcher.core.FocusTimerSession
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.keepactive.KeepActiveRegistry
@@ -44,6 +45,7 @@ object SmartspaceBoundaryScheduler {
         mindfulSession: MindfulTimerSession? = null,
         keepActiveSession: KeepActiveSession? = null,
         nextAlarm: NextAlarmInfo? = null,
+        focusTimerSession: FocusTimerSession? = null,
         timeZone: TimeZone = TimeZone.getDefault()
     ): Long {
         var earliest = nextMidnightMs(nowMs, timeZone)
@@ -64,6 +66,10 @@ object SmartspaceBoundaryScheduler {
         if (keepActiveSession != null && keepActiveSession.expiresAtMs > nowMs) {
             considerCountdown(keepActiveSession.expiresAtMs)
             val exp = keepActiveSession.expiresAtMs + 1L
+            if (exp < earliest) earliest = exp
+        }
+        if (focusTimerSession != null && !focusTimerSession.isPaused && focusTimerSession.endsAtMs > nowMs) {
+            val exp = focusTimerSession.endsAtMs + 1L
             if (exp < earliest) earliest = exp
         }
         if (prefs.smartspaceShowCalendar) {
@@ -212,16 +218,17 @@ class SmartspaceEngine(
         combine(
             batteryFlow,
             store.notes,
-            store.weatherCache,
+            combine(store.weatherCache, store.focusTimer, ::Pair),
             ::Triple
         ),
         clockTick
-    ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), (batt, notes, weather), _ ->
+    ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), (batt, notes, weatherAndTimer), _ ->
+        val (weather, focusTimer) = weatherAndTimer
         val nowMs = System.currentTimeMillis()
         if (active) {
             audioOutputSource.setMediaDiscoveryActive(media != null)
         }
-        scheduleNextBoundary(nowMs, prefs, notifs, events, mindful, keepActive, alarm)
+        scheduleNextBoundary(nowMs, prefs, notifs, events, mindful, keepActive, alarm, focusTimer)
         SmartspacePrioritizer.buildCards(
             nowMs = nowMs,
             prefs = prefs,
@@ -235,7 +242,8 @@ class SmartspaceEngine(
             nextAlarm = alarm,
             batteryStatus = batt,
             quickNotes = notes,
-            weatherSnapshot = weather
+            weatherSnapshot = weather,
+            focusTimerSession = focusTimer
         )
     }.stateIn(
         scope = scope,
@@ -280,7 +288,8 @@ class SmartspaceEngine(
         events: List<CalendarEventItem>,
         mindful: MindfulTimerSession?,
         keepActive: KeepActiveSession?,
-        alarm: NextAlarmInfo?
+        alarm: NextAlarmInfo?,
+        focusTimer: FocusTimerSession?
     ) {
         mainHandler.removeCallbacks(boundaryRunnable)
         if (!active) return
@@ -291,7 +300,8 @@ class SmartspaceEngine(
             calendarEvents = events,
             mindfulSession = mindful,
             keepActiveSession = keepActive,
-            nextAlarm = alarm
+            nextAlarm = alarm,
+            focusTimerSession = focusTimer
         )
         val delayMs = (nextAt - nowMs + 250L).coerceIn(500L, 6L * 60L * 60L * 1000L)
         mainHandler.postDelayed(boundaryRunnable, delayMs)

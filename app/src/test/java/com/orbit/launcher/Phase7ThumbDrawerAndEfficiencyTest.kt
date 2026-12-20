@@ -457,7 +457,35 @@ class Phase7ThumbDrawerAndEfficiencyTest {
     }
 
     @Test
-    fun dockResolverUsesRoutineStatsForDynamicSuggestionSlot() {
+    fun dockResolverPrioritizesMostRecentAppOverHighFrequencyRoutineStats() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val pinned = app("com.orbit.phone", "Phone")
+        val frequentApp = app("com.whatsapp", "WhatsApp")
+        val justOpenedApp = app("com.orbit.notes", "Notes")
+
+        val stats = mapOf(
+            frequentApp.key.storageKey to AppRoutineHistogram(morning = 80, weekday = 80, lastLaunchMs = 1_000L),
+            justOpenedApp.key.storageKey to AppRoutineHistogram(morning = 1, weekday = 1, lastLaunchMs = 5_000L)
+        )
+
+        val resolved = DockResolver.resolve(
+            dockItems = listOf(WorkspaceItem.App("d1", pinned.key)),
+            catalogApps = listOf(pinned, frequentApp, justOpenedApp),
+            recentLaunches = listOf(justOpenedApp.key.storageKey, frequentApp.key.storageKey),
+            launchCounts = mapOf(frequentApp.key.storageKey to 250, justOpenedApp.key.storageKey to 1),
+            routineStats = stats,
+            hiddenApps = emptySet(),
+            showRecentDockApp = true,
+            maxSlots = 5,
+            nowMs = timeAt(2026, Calendar.JUNE, 15, 8, utc),
+            timeZone = utc
+        )
+        val dynamicSlot = resolved.filterIsInstance<ResolvedDockSlot.RecentSuggestion>().single()
+        assertEquals(justOpenedApp.key, dynamicSlot.entry.key)
+    }
+
+    @Test
+    fun dockResolverFallsBackToRoutineStatsWhenNoEligibleRecentLaunch() {
         val utc = TimeZone.getTimeZone("UTC")
         val pinned = app("com.orbit.phone", "Phone")
         val morningApp = app("com.orbit.news", "News")
@@ -471,7 +499,7 @@ class Phase7ThumbDrawerAndEfficiencyTest {
         val resolved = DockResolver.resolve(
             dockItems = listOf(WorkspaceItem.App("d1", pinned.key)),
             catalogApps = listOf(pinned, morningApp, eveningApp),
-            recentLaunches = listOf(eveningApp.key.storageKey),
+            recentLaunches = listOf(pinned.key.storageKey),
             launchCounts = mapOf(eveningApp.key.storageKey to 3, morningApp.key.storageKey to 2),
             routineStats = stats,
             hiddenApps = emptySet(),
@@ -482,6 +510,34 @@ class Phase7ThumbDrawerAndEfficiencyTest {
         )
         val dynamicSlot = resolved.filterIsInstance<ResolvedDockSlot.RecentSuggestion>().single()
         assertEquals(morningApp.key, dynamicSlot.entry.key)
+    }
+
+    @Test
+    fun recentLaunchMergerOrdersByLatestTimestampAcrossLauncherAndUsageAccess() {
+        val stats = mapOf(
+            "com.whatsapp/Main@0" to AppRoutineHistogram(lastLaunchMs = 1_000L),
+            "com.orbit.notes/Main@0" to AppRoutineHistogram(lastLaunchMs = 5_000L)
+        )
+
+        // Fresh launcher launch (5_000ms) must beat stale UsageStats entry (2_000ms)
+        val launcherWins = com.orbit.launcher.workspace.RecentLaunchMerger.merge(
+            launcherRecents = listOf("com.orbit.notes/Main@0", "com.whatsapp/Main@0"),
+            routineStats = stats,
+            usageEntries = listOf("com.whatsapp/Main@0" to 2_000L)
+        )
+        assertEquals("com.orbit.notes/Main@0", launcherWins.first())
+
+        // Newer app opened outside the launcher (e.g. via Recents/Notification at 9_000ms) must win
+        val usageWins = com.orbit.launcher.workspace.RecentLaunchMerger.merge(
+            launcherRecents = listOf("com.orbit.notes/Main@0", "com.whatsapp/Main@0"),
+            routineStats = stats,
+            usageEntries = listOf(
+                "com.orbit.camera/Main@0" to 9_000L,
+                "com.whatsapp/Main@0" to 2_000L
+            )
+        )
+        assertEquals("com.orbit.camera/Main@0", usageWins.first())
+        assertEquals("com.orbit.notes/Main@0", usageWins[1])
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.orbit.launcher.smartspace
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -22,10 +24,12 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
+import com.orbit.launcher.core.FocusTimerMode
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.OrbitPalette
@@ -116,6 +120,68 @@ class SmartspaceView @JvmOverloads constructor(
     var onUnpinNote: ((String) -> Unit)? = null
     var onOpenWeather: (() -> Unit)? = null
     var onRefreshWeather: (() -> Unit)? = null
+    var onToggleFocusTimerPause: (() -> Unit)? = null
+    var onExtendFocusTimer: (() -> Unit)? = null
+    var onStopFocusTimer: (() -> Unit)? = null
+    var onNextFocusTimerPhase: (() -> Unit)? = null
+
+    private var timerTickScheduled = false
+    private var lastCompletedTimerEndMs = 0L
+    private val focusTimerTickRunnable = object : Runnable {
+        override fun run() {
+            timerTickScheduled = false
+            val card = cards.getOrNull(currentIndex) as? SmartspaceCard.FocusTimerCard ?: return
+            if (!isAttachedToWindow || windowVisibility != VISIBLE) return
+            val nowMs = System.currentTimeMillis()
+            if (!card.isPaused && nowMs >= card.endsAtMs) {
+                renderFocusTimerCard(card)
+            } else {
+                updateFocusTimerVisuals(card)
+                if (!card.isPaused) {
+                    scheduleFocusTimerTick()
+                }
+            }
+        }
+    }
+
+    private fun scheduleFocusTimerTick() {
+        if (timerTickScheduled || !isAttachedToWindow || windowVisibility != VISIBLE) return
+        timerTickScheduled = true
+        postDelayed(focusTimerTickRunnable, 1000L)
+    }
+
+    private fun cancelFocusTimerTick() {
+        if (!timerTickScheduled) return
+        timerTickScheduled = false
+        removeCallbacks(focusTimerTickRunnable)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val card = cards.getOrNull(currentIndex) as? SmartspaceCard.FocusTimerCard
+        if (card != null && !card.isPaused && System.currentTimeMillis() < card.endsAtMs) {
+            updateFocusTimerVisuals(card)
+            scheduleFocusTimerTick()
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) {
+            val card = cards.getOrNull(currentIndex) as? SmartspaceCard.FocusTimerCard
+            if (card != null && !card.isPaused && System.currentTimeMillis() < card.endsAtMs) {
+                updateFocusTimerVisuals(card)
+                scheduleFocusTimerTick()
+            }
+        } else {
+            cancelFocusTimerTick()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelFocusTimerTick()
+        super.onDetachedFromWindow()
+    }
 
     init {
         orientation = VERTICAL
@@ -509,14 +575,121 @@ class SmartspaceView @JvmOverloads constructor(
         }
     }
 
+    private fun renderFocusTimerCard(card: SmartspaceCard.FocusTimerCard) {
+        iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_timer))
+        titleView.fontFeatureSettings = "tnum"
+        subtitleView.visibility = VISIBLE
+        updateFocusTimerVisuals(card)
+
+        val nowMs = System.currentTimeMillis()
+        val done = card.isCompleted || (!card.isPaused && nowMs >= card.endsAtMs)
+        if (done) {
+            cancelFocusTimerTick()
+            if (lastCompletedTimerEndMs != card.endsAtMs) {
+                lastCompletedTimerEndMs = card.endsAtMs
+                OrbitUi.haptic(this, HapticPreset.CONFIRM)
+            }
+            outputChipWrap.visibility = VISIBLE
+            outputChip.text = when (card.mode) {
+                FocusTimerMode.POMODORO_FOCUS -> "${(card.breakDurationMs / 60_000L).coerceAtLeast(1)}m Break"
+                FocusTimerMode.POMODORO_BREAK -> "Next Focus"
+                FocusTimerMode.COUNTDOWN -> "Restart"
+            }
+            outputChipWrap.contentDescription = outputChip.text
+            outputChipWrap.setOnClickListener {
+                OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                onNextFocusTimerPhase?.invoke()
+            }
+            actionChipWrap.visibility = VISIBLE
+            actionChip.text = "Done"
+            actionChipWrap.contentDescription = "Dismiss finished timer"
+            actionChipWrap.setOnClickListener {
+                OrbitUi.haptic(it, HapticPreset.TICK)
+                onStopFocusTimer?.invoke()
+            }
+            pillContainer.setOnClickListener { onNextFocusTimerPhase?.invoke() }
+        } else {
+            outputChipWrap.visibility = VISIBLE
+            outputChip.text = if (card.isPaused) "Resume" else "Pause"
+            outputChipWrap.contentDescription = if (card.isPaused) "Resume timer" else "Pause timer"
+            outputChipWrap.setOnClickListener {
+                OrbitUi.haptic(it, HapticPreset.TICK)
+                onToggleFocusTimerPause?.invoke()
+            }
+            actionChipWrap.visibility = VISIBLE
+            actionChip.text = "+5m"
+            actionChipWrap.contentDescription = "Add 5 minutes to timer"
+            actionChipWrap.setOnClickListener {
+                OrbitUi.haptic(it, HapticPreset.TICK)
+                onExtendFocusTimer?.invoke()
+            }
+            dismissChipWrap.visibility = VISIBLE
+            dismissChipWrap.contentDescription = "Stop timer"
+            dismissChipWrap.setOnClickListener {
+                OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                onStopFocusTimer?.invoke()
+            }
+            pillContainer.setOnClickListener {
+                OrbitUi.haptic(it, HapticPreset.TICK)
+                onToggleFocusTimerPause?.invoke()
+            }
+            if (!card.isPaused) {
+                scheduleFocusTimerTick()
+            } else {
+                cancelFocusTimerTick()
+            }
+        }
+    }
+
+    private fun updateFocusTimerVisuals(card: SmartspaceCard.FocusTimerCard) {
+        val nowMs = System.currentTimeMillis()
+        val remMs = if (card.isPaused) card.pausedRemainingMs.coerceAtLeast(0L) else (card.endsAtMs - nowMs).coerceAtLeast(0L)
+        val done = card.isCompleted || (!card.isPaused && nowMs >= card.endsAtMs)
+        val modeTitle = when (card.mode) {
+            FocusTimerMode.POMODORO_FOCUS -> if (card.label.isNotBlank()) card.label else "Focus"
+            FocusTimerMode.POMODORO_BREAK -> "Break"
+            FocusTimerMode.COUNTDOWN -> if (card.label.isNotBlank()) card.label else "Timer"
+        }
+        titleView.text = if (done) {
+            "$modeTitle done"
+        } else {
+            "${FocusTimerParser.formatMmSs(remMs)} • $modeTitle"
+        }
+        subtitleView.text = when {
+            done && card.mode == FocusTimerMode.POMODORO_FOCUS ->
+                "Session complete • Tap to start break"
+            done && card.mode == FocusTimerMode.POMODORO_BREAK ->
+                "Break complete • Ready for next focus"
+            done -> "Countdown finished"
+            card.isPaused -> "Paused • Tap to resume"
+            card.mode == FocusTimerMode.POMODORO_FOCUS ->
+                if (card.completedPomodoros > 0) "Pomodoro #${card.completedPomodoros + 1}" else "Pomodoro focus"
+            card.mode == FocusTimerMode.POMODORO_BREAK -> "Pomodoro break"
+            else -> "Running • ${FocusTimerParser.formatDurationCompact(card.durationMs)} total"
+        }
+        val pct = if (card.durationMs > 0L) {
+            ((1f - (remMs.toFloat() / card.durationMs.toFloat())).coerceIn(0f, 1f) * 100f).roundToInt()
+        } else {
+            100
+        }
+        liveProgressBar.setProgressInfo(
+            LiveProgressInfo(progress = if (done) 100 else pct, maxProgress = 100, indeterminate = false)
+        )
+        liveProgressBar.visibility = VISIBLE
+    }
+
     private fun renderCurrent() {
         refreshDateHeader()
 
         val card = cards.getOrNull(currentIndex)
         if (card == null) {
+            cancelFocusTimerTick()
             pillContainer.visibility = GONE
             dotsRow.visibility = GONE
             return
+        }
+        if (card !is SmartspaceCard.FocusTimerCard) {
+            cancelFocusTimerTick()
         }
         pillContainer.visibility = VISIBLE
         renderDots()
@@ -532,6 +705,7 @@ class SmartspaceView @JvmOverloads constructor(
         dismissChipWrap.visibility = GONE
         dismissChipWrap.setOnClickListener(null)
         liveProgressBar.visibility = GONE
+        titleView.fontFeatureSettings = null
         pillContainer.contentDescription = null
         pillContainer.setOnClickListener(null)
         pillContainer.setOnLongClickListener(null)
@@ -582,6 +756,10 @@ class SmartspaceView @JvmOverloads constructor(
                 }
             }
 
+            is SmartspaceCard.FocusTimerCard -> {
+                renderFocusTimerCard(card)
+            }
+
             is SmartspaceCard.MeetingNowCard -> {
                 iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_video_call))
                 titleView.text = card.title
@@ -602,7 +780,12 @@ class SmartspaceView @JvmOverloads constructor(
                         R.drawable.ic_video_call
                     card.isCallOrMeeting || card.chipText.equals("CALL", ignoreCase = true) ->
                         R.drawable.ic_phone
-                    card.chipText.equals("TIMER", ignoreCase = true) -> R.drawable.ic_timer
+                    card.kind == LiveActivityKind.RIDE -> R.drawable.ic_ride
+                    card.kind == LiveActivityKind.DELIVERY || card.kind == LiveActivityKind.PACKAGE ->
+                        R.drawable.ic_delivery
+                    card.kind == LiveActivityKind.FLIGHT -> R.drawable.ic_flight
+                    card.kind == LiveActivityKind.TIMER || card.chipText.equals("TIMER", ignoreCase = true) ->
+                        R.drawable.ic_timer
                     else -> R.drawable.ic_sparkle
                 }
                 iconView.setImageDrawable(ContextCompat.getDrawable(context, iconRes))
@@ -613,6 +796,24 @@ class SmartspaceView @JvmOverloads constructor(
                     else -> card.appLabel
                 }
                 subtitleView.visibility = VISIBLE
+
+                val copyCode = card.copyableCode
+                if (copyCode != null) {
+                    outputChipWrap.visibility = VISIBLE
+                    outputChip.text = copyCode.chipLabel
+                    outputChipWrap.contentDescription = "Copy ${copyCode.chipLabel}"
+                    val copyIcon = ContextCompat.getDrawable(context, R.drawable.ic_copy)?.mutate()
+                    copyIcon?.setBounds(0, 0, dp(13), dp(13))
+                    copyIcon?.setTint(palette.primary)
+                    outputChip.setCompoundDrawablesRelative(copyIcon, null, null, null)
+                    outputChipWrap.setOnClickListener {
+                        OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("Orbit Code", copyCode.code))
+                        Toast.makeText(context, "Copied ${copyCode.code}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
                 actionChipWrap.visibility = VISIBLE
                 actionChip.maxLines = 1
                 actionChip.ellipsize = TextUtils.TruncateAt.END

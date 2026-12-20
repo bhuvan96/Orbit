@@ -758,6 +758,24 @@ internal object HomePageEngine {
         )
     }
 
+    fun setWidgetSmartRotate(
+        page: HomePage,
+        widgetItemId: String,
+        enabled: Boolean,
+        cols: Int,
+        rows: Int
+    ): HomePage {
+        val current = effectiveWidgets(page, cols, rows).map { w ->
+            if (w.id == widgetItemId) {
+                w.copy(smartRotateEnabled = enabled)
+            } else w
+        }
+        return page.copy(
+            widgets = current,
+            widgetStack = page.widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+        )
+    }
+
     fun removeWidgetFromItem(
         page: HomePage,
         widgetItemId: String,

@@ -18,6 +18,7 @@ import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.smartspace.AudioOutputSource
 import com.orbit.launcher.smartspace.BluetoothBatterySource
 import com.orbit.launcher.smartspace.CalendarSource
+import com.orbit.launcher.smartspace.FocusTimerController
 import com.orbit.launcher.smartspace.LocalSystemSignalsSource
 import com.orbit.launcher.smartspace.MediaSource
 import com.orbit.launcher.smartspace.OrbitNotificationListener
@@ -56,6 +57,7 @@ class AppGraph(app: Application) {
         audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
     }
     val quickCapture = QuickCaptureStore(store)
+    val focusTimer = FocusTimerController(store)
     val smartspace = SmartspaceEngine(
         store = store,
         calendarSource = calendarSource,

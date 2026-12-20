@@ -2,6 +2,8 @@ package com.orbit.launcher.smartspace
 
 import android.app.PendingIntent
 import com.orbit.launcher.core.CachedWeatherSnapshot
+import com.orbit.launcher.core.FocusTimerMode
+import com.orbit.launcher.core.FocusTimerSession
 import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.QuickNote
@@ -51,6 +53,21 @@ sealed interface SmartspaceCard {
         override val id: String = "meeting_$eventId"
     }
 
+    data class FocusTimerCard(
+        val mode: FocusTimerMode,
+        val label: String,
+        val durationMs: Long,
+        val endsAtMs: Long,
+        val pausedRemainingMs: Long,
+        val isPaused: Boolean,
+        val isCompleted: Boolean,
+        val breakDurationMs: Long,
+        val completedPomodoros: Int
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 0
+        override val id: String = "focus_timer_card"
+    }
+
     data class LiveActivityCard(
         val key: String,
         val packageName: String,
@@ -60,7 +77,9 @@ sealed interface SmartspaceCard {
         val chipText: String = "LIVE",
         val contentIntent: PendingIntent? = null,
         val progress: LiveProgressInfo? = null,
-        val isCallOrMeeting: Boolean = false
+        val isCallOrMeeting: Boolean = false,
+        val kind: LiveActivityKind = LiveActivityKind.GENERIC,
+        val copyableCode: CopyableLiveCode? = null
     ) : SmartspaceCard {
         override val priorityRank: Int = 1
         override val id: String = "live_$key"
@@ -350,7 +369,8 @@ object SmartspacePrioritizer {
         nextAlarm: NextAlarmInfo? = null,
         batteryStatus: BatteryStatusInfo? = null,
         quickNotes: List<QuickNote> = emptyList(),
-        weatherSnapshot: CachedWeatherSnapshot? = null
+        weatherSnapshot: CachedWeatherSnapshot? = null,
+        focusTimerSession: FocusTimerSession? = null
     ): List<SmartspaceCard> {
         val cards = ArrayList<SmartspaceCard>(10)
 
@@ -378,9 +398,24 @@ object SmartspacePrioritizer {
             )
         }
 
-        // 1a. Live Activities, Sports Scores, Clock Timers & Ongoing Calls
+        // 0c. Built-in Smartspace Pomodoro & Countdown Timer
+        if (focusTimerSession != null && focusTimerSession.durationMs > 0L) {
+            cards += SmartspaceCard.FocusTimerCard(
+                mode = focusTimerSession.mode,
+                label = focusTimerSession.label,
+                durationMs = focusTimerSession.durationMs,
+                endsAtMs = focusTimerSession.endsAtMs,
+                pausedRemainingMs = focusTimerSession.pausedRemainingMs,
+                isPaused = focusTimerSession.isPaused,
+                isCompleted = focusTimerSession.isCompleted(nowMs),
+                breakDurationMs = focusTimerSession.breakDurationMs,
+                completedPomodoros = focusTimerSession.completedPomodoros
+            )
+        }
+
+        // 1a. Live Activities: Rides, Deliveries, Flights, Packages, Sports Scores, Timers & Calls
         if (prefs.smartspaceShowNotifications && notifSnapshot.liveActivities.isNotEmpty()) {
-            for (live in notifSnapshot.liveActivities.take(2)) {
+            for (live in notifSnapshot.liveActivities.take(3)) {
                 cards += SmartspaceCard.LiveActivityCard(
                     key = live.key,
                     packageName = live.packageName,
@@ -390,7 +425,9 @@ object SmartspacePrioritizer {
                     chipText = live.chipText,
                     contentIntent = live.contentIntent,
                     progress = live.progress,
-                    isCallOrMeeting = live.isCallOrMeeting
+                    isCallOrMeeting = live.isCallOrMeeting,
+                    kind = live.kind,
+                    copyableCode = live.copyableCode
                 )
             }
         }

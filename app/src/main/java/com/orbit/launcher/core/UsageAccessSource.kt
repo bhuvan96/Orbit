@@ -15,24 +15,30 @@ data class AppDailyUsage(
     val openCount: Int
 )
 
+data class RecentForegroundPackage(
+    val packageName: String,
+    val lastForegroundMs: Long
+)
+
 /**
  * Strictly on-demand, zero-polling Usage Access reader (`PACKAGE_USAGE_STATS`).
  *
  * Power posture:
  * - Never runs in the background, never schedules alarms or workers.
  * - [getTodayUsageForPackage] is queried ONLY at the exact moment the user taps a Mindful Pause app.
- * - [getRecentForegroundPackages] is queried ONLY on Home resume with a 15-second in-memory throttle.
+ * - [getRecentForegroundEntries] is queried ONLY on Home resume with a 500ms burst throttle.
  */
 object UsageAccessSource {
 
-    private const val RECENT_CACHE_TTL_MS = 15_000L
+    private const val RECENT_CACHE_TTL_MS = 500L
+    private const val RECENT_EVENTS_LOOKBACK_MS = 6L * 60L * 60L * 1000L
     private const val RECENT_LOOKBACK_MS = 24L * 60L * 60L * 1000L
 
     @Volatile
     private var cachedRecentAtMs: Long = 0L
 
     @Volatile
-    private var cachedRecentPackages: List<String> = emptyList()
+    private var cachedRecentEntries: List<RecentForegroundPackage> = emptyList()
 
     fun hasPermission(context: Context): Boolean {
         return runCatching {
@@ -139,8 +145,67 @@ object UsageAccessSource {
     }
 
     /**
+     * Returns recently foregrounded packages with timestamps across the device (most recent first),
+     * excluding [ownPackage]. Prefers exact [UsageEvents.Event.ACTIVITY_RESUMED] timestamps for
+     * instant accuracy after switching apps, with [UsageStatsManager.queryUsageStats] fallback.
+     */
+    fun getRecentForegroundEntries(
+        context: Context,
+        ownPackage: String = context.packageName,
+        nowMs: Long = System.currentTimeMillis(),
+        limit: Int = 24,
+        force: Boolean = false
+    ): List<RecentForegroundPackage> {
+        if (!hasPermission(context)) return emptyList()
+        if (!force && cachedRecentEntries.isNotEmpty() && (nowMs - cachedRecentAtMs) < RECENT_CACHE_TTL_MS) {
+            return cachedRecentEntries.take(limit)
+        }
+        val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyList()
+        val result = runCatching {
+            val latestByPkg = HashMap<String, Long>(24)
+            val events = usm.queryEvents((nowMs - RECENT_EVENTS_LOOKBACK_MS).coerceAtLeast(0L), nowMs)
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    val pkg = event.packageName
+                    if (!pkg.isNullOrBlank() && pkg != ownPackage && event.timeStamp > 0L) {
+                        val prev = latestByPkg[pkg] ?: 0L
+                        if (event.timeStamp > prev) {
+                            latestByPkg[pkg] = event.timeStamp
+                        }
+                    }
+                }
+            }
+            val stats = usm.queryUsageStats(
+                UsageStatsManager.INTERVAL_DAILY,
+                (nowMs - RECENT_LOOKBACK_MS).coerceAtLeast(0L),
+                nowMs
+            ).orEmpty()
+            for (stat in stats) {
+                val pkg = stat.packageName
+                if (pkg.isNullOrBlank() || pkg == ownPackage) continue
+                if (stat.lastTimeUsed <= 0L || stat.totalTimeInForeground <= 0L) continue
+                val prev = latestByPkg[pkg] ?: 0L
+                if (stat.lastTimeUsed > prev) {
+                    latestByPkg[pkg] = stat.lastTimeUsed
+                }
+            }
+            latestByPkg.entries
+                .asSequence()
+                .sortedByDescending { it.value }
+                .take(limit.coerceAtLeast(24))
+                .map { RecentForegroundPackage(packageName = it.key, lastForegroundMs = it.value) }
+                .toList()
+        }.getOrDefault(emptyList())
+        cachedRecentAtMs = nowMs
+        cachedRecentEntries = result
+        return result.take(limit)
+    }
+
+    /**
      * Returns recently foregrounded packages across the entire device (most recent first),
-     * excluding [ownPackage]. Throttled in-memory for 15s to guarantee negligible CPU cost.
+     * excluding [ownPackage].
      */
     fun getRecentForegroundPackages(
         context: Context,
@@ -148,31 +213,13 @@ object UsageAccessSource {
         nowMs: Long = System.currentTimeMillis(),
         limit: Int = 8,
         force: Boolean = false
-    ): List<String> {
-        if (!hasPermission(context)) return emptyList()
-        if (!force && cachedRecentPackages.isNotEmpty() && (nowMs - cachedRecentAtMs) < RECENT_CACHE_TTL_MS) {
-            return cachedRecentPackages.take(limit)
-        }
-        val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyList()
-        val result = runCatching {
-            val stats = usm.queryUsageStats(
-                UsageStatsManager.INTERVAL_DAILY,
-                nowMs - RECENT_LOOKBACK_MS,
-                nowMs
-            ).orEmpty()
-            stats
-                .asSequence()
-                .filter { it.packageName != ownPackage && it.lastTimeUsed > 0L && it.totalTimeInForeground > 0L }
-                .sortedByDescending { it.lastTimeUsed }
-                .map { it.packageName }
-                .distinct()
-                .take(limit.coerceAtLeast(8))
-                .toList()
-        }.getOrDefault(emptyList())
-        cachedRecentAtMs = nowMs
-        cachedRecentPackages = result
-        return result.take(limit)
-    }
+    ): List<String> = getRecentForegroundEntries(
+        context = context,
+        ownPackage = ownPackage,
+        nowMs = nowMs,
+        limit = limit,
+        force = force
+    ).map { it.packageName }
 
     fun formatDailyUsage(usage: AppDailyUsage): String {
         val totalMinutes = (usage.totalForegroundMs / 60_000L).toInt()

@@ -13,7 +13,9 @@ import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.AppLauncher
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.PendingIntentHelper
+import com.orbit.launcher.smartspace.FocusTimerParser
 import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.smartspace.TimerSlashCommand
 
 /**
  * Pure selection and action execution coordinator for Command Palette results and clipboard clips.
@@ -35,6 +37,7 @@ internal class CommandPaletteExecutor(
     private val onOpenPrivateVaultProvider: () -> (() -> Unit)? = { null },
     private val onManageSnippetsProvider: () -> (() -> Unit)? = { null },
     private val onLaunchAppProvider: () -> ((AppEntry, View) -> Unit)?,
+    private val onExecuteTimerCommandProvider: () -> ((TimerSlashCommand) -> String)? = { null },
     private val closeOnOpenDrawer: Boolean = true
 ) {
 
@@ -104,8 +107,15 @@ internal class CommandPaletteExecutor(
                 onClose()
             }
             is SearchResult.SystemCommand -> {
+                val timerCmd = FocusTimerParser.decodeCommandPayload(item.commandId)
                 val jumpIdx = SlashCommandRegistry.parseJumpPageIndex(item.commandId)
                 when {
+                    timerCmd != null -> {
+                        val msg = onExecuteTimerCommandProvider()?.invoke(timerCmd)
+                        if (!msg.isNullOrBlank()) {
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
                     jumpIdx != null -> onJumpToPageProvider()?.invoke(jumpIdx)
                     item.commandId == SlashCommandRegistry.CMD_FOCUS_CYCLE -> onCycleFocusModeProvider()?.invoke()
                     item.commandId == SlashCommandRegistry.CMD_TOGGLE_EDIT -> onToggleEditModeProvider()?.invoke()

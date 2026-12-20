@@ -33,6 +33,8 @@ import androidx.core.view.ViewCompat
 import com.orbit.launcher.R
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
+import com.orbit.launcher.core.FocusTimerMode
+import com.orbit.launcher.core.FocusTimerSession
 import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
@@ -47,6 +49,7 @@ import com.orbit.launcher.smartspace.AudioOutputSnapshot
 import com.orbit.launcher.smartspace.AudioRouteKind
 import com.orbit.launcher.smartspace.BluetoothDeviceBattery
 import com.orbit.launcher.smartspace.CalendarEventItem
+import com.orbit.launcher.smartspace.FocusTimerParser
 import com.orbit.launcher.smartspace.MediaInfo
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.core.PendingIntentHelper
@@ -93,6 +96,12 @@ class FeedPaneView @JvmOverloads constructor(
     private val focusChipRow = LinearLayout(context)
     private val focusDescView = TextView(context)
 
+    private val timerCard = LinearLayout(context)
+    private val timerHeaderTitle = TextView(context)
+    private val timerStatusBadge = TextView(context)
+    private val timerChipRow = LinearLayout(context)
+    private val timerSubtitleView = TextView(context)
+
     private val agendaCard = LinearLayout(context)
     private val agendaHeaderTitle = TextView(context)
     private val agendaList = LinearLayout(context)
@@ -131,6 +140,8 @@ class FeedPaneView @JvmOverloads constructor(
     private var btDevices: List<BluetoothDeviceBattery> = emptyList()
     private var latestAudioSnapshot: AudioOutputSnapshot = AudioOutputSnapshot()
     private var currentFocusMode: FocusMode = FocusMode.ALL
+    private var currentFocusTimer: FocusTimerSession? = null
+    private var timerTickScheduled = false
     private var currentNotes: List<QuickNote> = emptyList()
     private var notesSelectionMode = false
     private val selectedNoteIds = LinkedHashSet<String>()
@@ -168,6 +179,25 @@ class FeedPaneView @JvmOverloads constructor(
     var onRefreshAudioOutput: (() -> Unit)? = null
     var onOpenSettings: (() -> Unit)? = null
     var onSelectFocusMode: ((FocusMode) -> Unit)? = null
+    var onStartQuickTimer: ((durationMs: Long, isPomodoro: Boolean) -> Unit)? = null
+    var onToggleTimerPause: (() -> Unit)? = null
+    var onExtendTimer: (() -> Unit)? = null
+    var onStopTimer: (() -> Unit)? = null
+    var onNextTimerPhase: (() -> Unit)? = null
+
+    private val feedTimerTickRunnable = object : Runnable {
+        override fun run() {
+            timerTickScheduled = false
+            val session = currentFocusTimer ?: return
+            if (!feedVisible || !isAttachedToWindow) return
+            updateTimerHeaderAndSubtitle(session)
+            if (!session.isPaused && !session.isCompleted(System.currentTimeMillis())) {
+                scheduleFeedTimerTick()
+            } else if (session.isCompleted(System.currentTimeMillis())) {
+                renderTimerCard()
+            }
+        }
+    }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -188,6 +218,7 @@ class FeedPaneView @JvmOverloads constructor(
         buildMediaCard()
         buildAudioOutputCard()
         buildFocusCard()
+        buildTimerCard()
         buildAgendaCard()
         buildDigestCard()
         buildNotesCard()
@@ -223,12 +254,31 @@ class FeedPaneView @JvmOverloads constructor(
         readBattery(sticky)
         renderDeviceStrip()
         onRefreshAudioOutput?.invoke()
+        renderTimerCard()
     }
 
     fun onFeedHidden() {
         if (!feedVisible) return
         feedVisible = false
+        cancelFeedTimerTick()
         runCatching { context.unregisterReceiver(batteryReceiver) }
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelFeedTimerTick()
+        super.onDetachedFromWindow()
+    }
+
+    private fun scheduleFeedTimerTick() {
+        if (timerTickScheduled || !feedVisible || !isAttachedToWindow) return
+        timerTickScheduled = true
+        postDelayed(feedTimerTickRunnable, 1000L)
+    }
+
+    private fun cancelFeedTimerTick() {
+        if (!timerTickScheduled) return
+        timerTickScheduled = false
+        removeCallbacks(feedTimerTickRunnable)
     }
 
     fun applyPalette(palette: OrbitPalette) {
@@ -248,7 +298,7 @@ class FeedPaneView @JvmOverloads constructor(
 
         val cardBg = (0xDA shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
         val stroke = (0x2A shl 24) or (palette.outlineVariant and 0x00FFFFFF)
-        listOf(focusCard, agendaCard, digestCard, notesCard, widgetCard).forEach { card ->
+        listOf(focusCard, timerCard, agendaCard, digestCard, notesCard, widgetCard).forEach { card ->
             card.background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
                 setColor(cardBg)
@@ -264,6 +314,8 @@ class FeedPaneView @JvmOverloads constructor(
         )
         focusTitle.setTextColor(palette.primary)
         focusDescView.setTextColor(palette.onSurfaceVariant)
+        timerHeaderTitle.setTextColor(palette.primary)
+        timerSubtitleView.setTextColor(palette.onSurfaceVariant)
         audioOutputCard.background = OrbitUi.rippleCard(
             cardBg,
             dp(24).toFloat(),
@@ -321,6 +373,12 @@ class FeedPaneView @JvmOverloads constructor(
         renderDeviceStrip()
         renderAudioOutput()
         renderFocusChips()
+        renderTimerCard()
+    }
+
+    fun updateFocusTimer(session: FocusTimerSession?) {
+        currentFocusTimer = session
+        renderTimerCard()
     }
 
     fun updateFocusMode(mode: FocusMode) {
@@ -1137,6 +1195,154 @@ class FeedPaneView @JvmOverloads constructor(
         focusCard.addView(focusDescView)
         contentCol.addView(focusCard, cardLp())
         renderFocusChips()
+    }
+
+    private fun buildTimerCard() {
+        timerCard.apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(14))
+        }
+        val hdr = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        timerHeaderTitle.apply {
+            text = "Focus Timer"
+            textSize = 13f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        timerStatusBadge.apply {
+            textSize = 12.5f
+            fontFeatureSettings = "tnum"
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            visibility = GONE
+        }
+        hdr.addView(timerHeaderTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        hdr.addView(timerStatusBadge, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        timerCard.addView(hdr, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        timerChipRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        timerCard.addView(timerChipRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        timerSubtitleView.apply {
+            textSize = 12f
+            setPadding(0, dp(8), 0, 0)
+        }
+        timerCard.addView(timerSubtitleView)
+        contentCol.addView(timerCard, cardLp())
+        renderTimerCard()
+    }
+
+    private fun updateTimerHeaderAndSubtitle(session: FocusTimerSession?) {
+        if (session == null || session.durationMs <= 0L) {
+            timerStatusBadge.visibility = GONE
+            timerSubtitleView.text = "Shows live in Smartspace • or type /timer or /pomo"
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val done = session.isCompleted(nowMs)
+        val remMs = session.remainingMs(nowMs)
+        val modeLabel = when (session.mode) {
+            FocusTimerMode.POMODORO_FOCUS -> if (session.label.isNotBlank()) session.label else "Pomodoro Focus"
+            FocusTimerMode.POMODORO_BREAK -> "Pomodoro Break"
+            FocusTimerMode.COUNTDOWN -> if (session.label.isNotBlank()) session.label else "Countdown"
+        }
+        timerStatusBadge.visibility = VISIBLE
+        timerStatusBadge.text = if (done) "Done" else FocusTimerParser.formatMmSs(remMs)
+        timerStatusBadge.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(if (done || !session.isPaused) palette.primaryContainer else palette.surfaceContainerHighest)
+        }
+        timerStatusBadge.setTextColor(
+            if (done || !session.isPaused) palette.onPrimaryContainer else palette.onSurfaceVariant
+        )
+        timerSubtitleView.text = when {
+            done && session.mode == FocusTimerMode.POMODORO_FOCUS ->
+                "$modeLabel finished • Ready for a ${(session.breakDurationMs / 60_000L).coerceAtLeast(1)}m break"
+            done && session.mode == FocusTimerMode.POMODORO_BREAK ->
+                "Break finished • Ready for next focus session"
+            done -> "$modeLabel finished"
+            session.isPaused -> "$modeLabel paused"
+            else -> "$modeLabel running in Smartspace"
+        }
+    }
+
+    private fun renderTimerCard() {
+        val session = currentFocusTimer
+        updateTimerHeaderAndSubtitle(session)
+        timerChipRow.removeAllViews()
+
+        fun addActionPill(label: String, accent: Boolean, isLast: Boolean, onClick: () -> Unit) {
+            val wrap = FrameLayout(context).apply {
+                isClickable = true
+                isFocusable = true
+                contentDescription = label
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                    onClick()
+                }
+            }
+            val chip = TextView(context).apply {
+                text = label
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                isDuplicateParentStateEnabled = true
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = OrbitUi.rippleCard(
+                    fillColor = if (accent) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(16).toFloat(),
+                    palette = palette
+                )
+                setTextColor(if (accent) palette.onPrimaryContainer else palette.onSurface)
+            }
+            wrap.addView(chip, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            timerChipRow.addView(
+                wrap,
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                    if (!isLast) marginEnd = dp(6)
+                }
+            )
+        }
+
+        if (session == null || session.durationMs <= 0L) {
+            cancelFeedTimerTick()
+            addActionPill("5m", accent = false, isLast = false) { onStartQuickTimer?.invoke(5L * 60_000L, false) }
+            addActionPill("10m", accent = false, isLast = false) { onStartQuickTimer?.invoke(10L * 60_000L, false) }
+            addActionPill("15m", accent = false, isLast = false) { onStartQuickTimer?.invoke(15L * 60_000L, false) }
+            addActionPill("25m Pomo", accent = true, isLast = true) { onStartQuickTimer?.invoke(25L * 60_000L, true) }
+            return
+        }
+
+        val done = session.isCompleted(System.currentTimeMillis())
+        if (done) {
+            cancelFeedTimerTick()
+            val nextLabel = when (session.mode) {
+                FocusTimerMode.POMODORO_FOCUS -> "${(session.breakDurationMs / 60_000L).coerceAtLeast(1)}m Break"
+                FocusTimerMode.POMODORO_BREAK -> "Next Focus"
+                FocusTimerMode.COUNTDOWN -> "Restart"
+            }
+            addActionPill(nextLabel, accent = true, isLast = false) { onNextTimerPhase?.invoke() }
+            addActionPill("Done", accent = false, isLast = true) { onStopTimer?.invoke() }
+        } else {
+            addActionPill(if (session.isPaused) "Resume" else "Pause", accent = true, isLast = false) {
+                onToggleTimerPause?.invoke()
+            }
+            addActionPill("+5m", accent = false, isLast = false) { onExtendTimer?.invoke() }
+            addActionPill("Stop", accent = false, isLast = true) { onStopTimer?.invoke() }
+            if (!session.isPaused && feedVisible) {
+                scheduleFeedTimerTick()
+            } else {
+                cancelFeedTimerTick()
+            }
+        }
     }
 
     private fun buildAgendaCard() {

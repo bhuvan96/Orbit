@@ -124,27 +124,25 @@ object DockResolver {
             }
         }
 
-        val smartCandidate = if (routineStats.isNotEmpty()) {
-            val ctx = SmartAppPredictor.resolveContext(
-                nowMs = nowMs,
-                audioConnected = bluetoothAudioConnected,
-                timeZone = timeZone
-            )
-            SmartAppPredictor.predict(
-                candidates = eligibleByKey.values.toList(),
-                launchCounts = launchCounts,
-                recentLaunches = recentLaunches,
-                routineStats = routineStats,
-                context = ctx,
-                limit = 1,
-                audioAppPackages = audioAppPackages
-            ).apps.firstOrNull()
-        } else {
-            null
-        }
-
-        val recentEntry = smartCandidate
-            ?: recentLaunches.firstNotNullOfOrNull { eligibleByKey[it] }
+        val recentEntry = recentLaunches.firstNotNullOfOrNull { eligibleByKey[it] }
+            ?: if (routineStats.isNotEmpty()) {
+                val ctx = SmartAppPredictor.resolveContext(
+                    nowMs = nowMs,
+                    audioConnected = bluetoothAudioConnected,
+                    timeZone = timeZone
+                )
+                SmartAppPredictor.predict(
+                    candidates = eligibleByKey.values.toList(),
+                    launchCounts = launchCounts,
+                    recentLaunches = recentLaunches,
+                    routineStats = routineStats,
+                    context = ctx,
+                    limit = 1,
+                    audioAppPackages = audioAppPackages
+                ).apps.firstOrNull()
+            } else {
+                null
+            }
             ?: eligibleByKey.values
                 .asSequence()
                 .filter { (launchCounts[it.key.storageKey] ?: 0) > 0 }
@@ -160,6 +158,55 @@ object DockResolver {
             else -> emptyList()
         }
         return pinned.map { ResolvedDockSlot.Pinned(it) } + tail
+    }
+}
+
+/**
+ * Pure JVM-testable merger that combines launcher-recorded recent launches with optional
+ * Usage Access foreground timestamps so neither stale UsageStats nor missed non-launcher
+ * app switches can override the true most recently used app.
+ */
+object RecentLaunchMerger {
+    fun merge(
+        launcherRecents: List<String>,
+        routineStats: Map<String, AppRoutineHistogram>,
+        usageEntries: List<Pair<String, Long>>,
+        limit: Int = 20
+    ): List<String> {
+        if (usageEntries.isEmpty()) return launcherRecents.take(limit)
+        if (launcherRecents.isEmpty()) return usageEntries.map { it.first }.distinct().take(limit)
+
+        data class RankedRecent(
+            val key: String,
+            val timestampMs: Long,
+            val launcherRank: Int,
+            val usageRank: Int
+        )
+
+        val merged = LinkedHashMap<String, RankedRecent>(launcherRecents.size + usageEntries.size)
+        launcherRecents.forEachIndexed { idx, key ->
+            val ts = routineStats[key]?.lastLaunchMs ?: 0L
+            merged.putIfAbsent(key, RankedRecent(key, ts, launcherRank = idx, usageRank = Int.MAX_VALUE))
+        }
+        usageEntries.forEachIndexed { idx, (key, usageTs) ->
+            val existing = merged[key]
+            if (existing == null) {
+                merged[key] = RankedRecent(key, usageTs, launcherRank = Int.MAX_VALUE, usageRank = idx)
+            } else {
+                merged[key] = existing.copy(
+                    timestampMs = maxOf(existing.timestampMs, usageTs),
+                    usageRank = minOf(existing.usageRank, idx)
+                )
+            }
+        }
+        return merged.values
+            .sortedWith(
+                compareByDescending<RankedRecent> { it.timestampMs }
+                    .thenBy { it.launcherRank }
+                    .thenBy { it.usageRank }
+            )
+            .map { it.key }
+            .take(limit)
     }
 }
 

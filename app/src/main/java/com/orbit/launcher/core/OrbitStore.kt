@@ -98,10 +98,11 @@ class OrbitStore internal constructor(
         const val KEY_SNIPPETS = "orbit_text_snippets_v1"
         const val KEY_WEATHER_CACHE = "orbit_weather_cache_v1"
         const val KEY_FX_CACHE = "orbit_fx_cache_v1"
+        const val KEY_FOCUS_TIMER = "orbit_focus_timer_v1"
 
         val ALL_KEY_NAMES = listOf(
             KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS,
-            KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE
+            KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE, KEY_FOCUS_TIMER
         )
     }
 
@@ -142,6 +143,9 @@ class OrbitStore internal constructor(
 
     private val _fxCache = MutableStateFlow<CachedFxRates?>(null)
     val fxCache: StateFlow<CachedFxRates?> = _fxCache.asStateFlow()
+
+    private val _focusTimer = MutableStateFlow<FocusTimerSession?>(null)
+    val focusTimer: StateFlow<FocusTimerSession?> = _focusTimer.asStateFlow()
 
     @Volatile
     private var isHydrated: Boolean = false
@@ -210,6 +214,10 @@ class OrbitStore internal constructor(
                     runCatching { json.decodeFromString<CachedFxRates>(it) }.getOrNull()
                 }
 
+                val decodedFocusTimer = snapshot[KEY_FOCUS_TIMER]?.takeIf { it.isNotBlank() }?.let {
+                    runCatching { json.decodeFromString<FocusTimerSession>(it) }.getOrNull()
+                }
+
                 synchronized(stateLock) {
                     _prefs.value = decodedPrefs
                     OrbitUi.hapticsEnabled = decodedPrefs.hapticsEnabled
@@ -222,6 +230,7 @@ class OrbitStore internal constructor(
                     _snippets.value = decodedSnippets
                     _weatherCache.value = decodedWeather
                     _fxCache.value = decodedFx
+                    _focusTimer.value = decodedFocusTimer
                     isHydrated = true
                 }
             } finally {
@@ -543,6 +552,17 @@ class OrbitStore internal constructor(
                 notes = _notes.value,
                 snippets = _snippets.value
             )
+        }
+    }
+
+    fun setFocusTimer(session: FocusTimerSession?) {
+        mutateAndPersist {
+            _focusTimer.value = session
+            {
+                mapOf(
+                    KEY_FOCUS_TIMER to if (session != null) json.encodeToString(session) else ""
+                )
+            }
         }
     }
 

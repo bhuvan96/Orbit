@@ -11,6 +11,7 @@ import com.orbit.launcher.apps.AppLauncher
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.smartspace.TimerSlashCommand
 
 /**
  * Shared command & navigation actions wired once by LauncherActivity and reused identically by
@@ -28,7 +29,8 @@ data class SearchCommandActions(
     val onOpenPrivateVault: () -> Unit,
     val onManageSnippets: () -> Unit,
     val onPinShortcut: (ShortcutInfo) -> Unit,
-    val onLaunchApp: (AppEntry, View) -> Unit
+    val onLaunchApp: (AppEntry, View) -> Unit,
+    val onExecuteTimerCommand: ((TimerSlashCommand) -> String)? = null
 )
 
 /**
@@ -77,6 +79,7 @@ class SharedSearchSession(
         onOpenPrivateVaultProvider = { actions?.onOpenPrivateVault },
         onManageSnippetsProvider = { actions?.onManageSnippets },
         onLaunchAppProvider = { actions?.onLaunchApp },
+        onExecuteTimerCommandProvider = { actions?.onExecuteTimerCommand },
         closeOnOpenDrawer = drawerOverrideAction == null
     )
 

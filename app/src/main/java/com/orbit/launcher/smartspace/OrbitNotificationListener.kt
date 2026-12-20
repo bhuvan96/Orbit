@@ -94,7 +94,9 @@ data class LiveActivityItem(
     val postTimeMs: Long,
     val contentIntent: PendingIntent?,
     val progress: LiveProgressInfo? = null,
-    val isCallOrMeeting: Boolean = false
+    val isCallOrMeeting: Boolean = false,
+    val kind: LiveActivityKind = LiveActivityKind.GENERIC,
+    val copyableCode: CopyableLiveCode? = null
 )
 
 data class OtpAlert(
@@ -304,23 +306,34 @@ class OrbitNotificationListener : NotificationListenerService() {
                         shortCriticalText = shortCritical
                     ))
                 ) {
-                    val chip = shortCritical ?: when {
-                        isCallOrMeeting -> "Return"
-                        n.category == Notification.CATEGORY_STOPWATCH -> "TIMER"
-                        n.category == Notification.CATEGORY_ALARM || sbn.packageName in clockPackages -> "TIMER"
-                        else -> "LIVE"
-                    }
+                    val isTimer = n.category == Notification.CATEGORY_STOPWATCH ||
+                        n.category == Notification.CATEGORY_ALARM ||
+                        sbn.packageName in clockPackages
+                    val isSports = sbn.packageName in sportsPackages
+                    val classified = LiveActivityClassifier.classify(
+                        packageName = sbn.packageName,
+                        channelId = channelId,
+                        title = title,
+                        text = text,
+                        isCallOrMeeting = isCallOrMeeting,
+                        isTimer = isTimer,
+                        isSports = isSports,
+                        shortCriticalText = shortCritical,
+                        nativeProgress = LiveUpdatesParser.extract(n)
+                    )
                     liveItems += LiveActivityItem(
                         key = sbn.key,
                         packageName = sbn.packageName,
                         appLabel = resolveAppLabel(sbn.packageName, sbn.user),
                         title = title.ifBlank { text },
                         text = if (title.isNotBlank()) text else "",
-                        chipText = chip,
+                        chipText = classified.chipText,
                         postTimeMs = sbn.postTime,
                         contentIntent = n.contentIntent,
-                        progress = LiveUpdatesParser.extract(n),
-                        isCallOrMeeting = isCallOrMeeting
+                        progress = classified.inferredProgress,
+                        isCallOrMeeting = isCallOrMeeting,
+                        kind = classified.kind,
+                        copyableCode = classified.copyableCode
                     )
                 }
                 continue
@@ -328,6 +341,54 @@ class OrbitNotificationListener : NotificationListenerService() {
 
             counts[sbn.packageName] = (counts[sbn.packageName] ?: 0) + 1
             if (title.isEmpty() && text.isEmpty() && osSummary.isNullOrEmpty()) continue
+
+            // Elevate fresh non-ongoing ride, delivery, flight, and package status alerts into Live Activities
+            val nonOngoingDomain = if (!template.contains("MediaStyle", ignoreCase = true) &&
+                (title.isNotEmpty() || text.isNotEmpty())
+            ) {
+                LiveActivityClassifier.detectDomainKind(
+                    packageName = sbn.packageName,
+                    channelId = channelId,
+                    title = title,
+                    text = text
+                )
+            } else {
+                null
+            }
+            if (nonOngoingDomain != null) {
+                val maxAgeMs = when (nonOngoingDomain) {
+                    LiveActivityKind.RIDE, LiveActivityKind.DELIVERY -> 3L * 60L * 60L * 1000L
+                    else -> 6L * 60L * 60L * 1000L
+                }
+                if (now - sbn.postTime <= maxAgeMs) {
+                    val classified = LiveActivityClassifier.classify(
+                        packageName = sbn.packageName,
+                        channelId = channelId,
+                        title = title,
+                        text = text,
+                        isCallOrMeeting = false,
+                        isTimer = false,
+                        isSports = false,
+                        shortCriticalText = shortCritical,
+                        nativeProgress = LiveUpdatesParser.extract(n)
+                    )
+                    liveItems += LiveActivityItem(
+                        key = sbn.key,
+                        packageName = sbn.packageName,
+                        appLabel = resolveAppLabel(sbn.packageName, sbn.user),
+                        title = title.ifBlank { text },
+                        text = if (title.isNotBlank()) text else "",
+                        chipText = classified.chipText,
+                        postTimeMs = sbn.postTime,
+                        contentIntent = n.contentIntent,
+                        progress = classified.inferredProgress,
+                        isCallOrMeeting = false,
+                        kind = classified.kind,
+                        copyableCode = classified.copyableCode
+                    )
+                    continue
+                }
+            }
 
             val importance = if (hasRanking) reusableRanking.importance else NotificationManager.IMPORTANCE_DEFAULT
             val isMessagingStyle = template.contains("MessagingStyle", ignoreCase = true) ||
@@ -865,6 +926,10 @@ class OrbitNotificationListener : NotificationListenerService() {
                 return true
             }
             if (packageName in sportsPackages) {
+                return true
+            }
+
+            if (LiveActivityClassifier.detectDomainKind(packageName, channelId, title, text) != null) {
                 return true
             }
 

@@ -77,7 +77,9 @@ internal class LauncherWidgetCoordinator(
         onPicked: (AppWidgetProviderInfo) -> Unit
     ) -> Unit,
     private val onBeginWidgetDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Boolean)? = null,
-    private val onWidgetDeletedPermanently: (() -> Unit)? = null
+    private val onWidgetDeletedPermanently: (() -> Unit)? = null,
+    private val onManualCycleStack: ((widgetItemId: String, nextIndex: Int) -> Unit)? = null,
+    private val onSmartRotateToggled: ((widgetItemId: String, enabled: Boolean) -> Unit)? = null
 ) {
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingWidgetProvider: AppWidgetProviderInfo? = null
@@ -505,6 +507,34 @@ internal class LauncherWidgetCoordinator(
                 }
             }
             if (widgetItem.widgetIds.size > 1) {
+                val smartOn = widgetItem.smartRotateEnabled
+                extraRows += Triple(
+                    R.drawable.ic_sparkle,
+                    if (smartOn) "Smart Rotate: On" else "Smart Rotate: Off",
+                    if (smartOn) {
+                        "Auto-surfaces Calendar, Media & Weather by context"
+                    } else {
+                        "Manual swipe only • Tap to enable auto-rotation"
+                    }
+                ) to {
+                    sheet.dismiss()
+                    val nextEnabled = !smartOn
+                    val prefs = graph.store.prefs.value
+                    graph.store.updateLayout { cur ->
+                        val isPrimary = pageIndex == cur.primaryPageIndex()
+                        cur.withUpdatedPage(pageIndex) { p ->
+                            val rows = p.gridRows(isPrimary, prefs.gridRows)
+                            p.setWidgetSmartRotate(widgetItem.id, nextEnabled, prefs.gridColumns.coerceIn(3, 6), rows)
+                        }
+                    }
+                    onSmartRotateToggled?.invoke(widgetItem.id, nextEnabled)
+                    Toast.makeText(
+                        activity,
+                        if (nextEnabled) "Smart Rotate enabled for stack" else "Smart Rotate paused for stack",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
                 val curIdx = widgetItem.activeIndex.coerceIn(0, widgetItem.widgetIds.lastIndex)
                 extraRows += Triple(
                     R.drawable.ic_next,
@@ -514,6 +544,7 @@ internal class LauncherWidgetCoordinator(
                     sheet.dismiss()
                     val prefs = graph.store.prefs.value
                     val next = (curIdx + 1) % widgetItem.widgetIds.size
+                    onManualCycleStack?.invoke(widgetItem.id, next)
                     graph.store.updateLayout { cur ->
                         val isPrimary = pageIndex == cur.primaryPageIndex()
                         cur.withUpdatedPage(pageIndex) { p ->

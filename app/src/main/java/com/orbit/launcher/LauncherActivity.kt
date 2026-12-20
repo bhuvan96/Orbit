@@ -66,6 +66,11 @@ import com.orbit.launcher.smartspace.SmartspaceNotificationExpansionOverlay
 import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
 import com.orbit.launcher.widgets.LauncherWidgetCoordinator
 import com.orbit.launcher.widgets.PopupWidgetOverlay
+import com.orbit.launcher.widgets.SmartStackContextSignals
+import com.orbit.launcher.widgets.SmartStackOverrideTracker
+import com.orbit.launcher.widgets.SmartStackWidgetDescriptor
+import com.orbit.launcher.widgets.SmartWidgetRole
+import com.orbit.launcher.widgets.SmartWidgetStackEngine
 import com.orbit.launcher.widgets.WidgetPickerOverlay
 import com.orbit.launcher.widgets.WidgetStackView
 import com.orbit.launcher.widgets.WidgetTarget
@@ -84,6 +89,7 @@ import com.orbit.launcher.workspace.OverlayCoordinator
 import com.orbit.launcher.workspace.PageIndicatorView
 import com.orbit.launcher.workspace.PageManagerOverlay
 import com.orbit.launcher.workspace.PrivateVaultController
+import com.orbit.launcher.workspace.RecentLaunchMerger
 import com.orbit.launcher.workspace.TapToMoveOverlay
 import com.orbit.launcher.workspace.WorkspaceActionsCoordinator
 import com.orbit.launcher.workspace.WorkspaceDragController
@@ -118,6 +124,8 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var widgetPickerOverlay: WidgetPickerOverlay
     private lateinit var blurEngine: BlurEngine
     private lateinit var overlayCoordinator: OverlayCoordinator
+    private val smartStackOverrides = SmartStackOverrideTracker()
+    private val widgetRoleCache = HashMap<Int, SmartWidgetRole>()
     private lateinit var wallpaperDepthEngine: WallpaperDepthEngine
     private lateinit var dragController: WorkspaceDragController
     private lateinit var widgetCoordinator: LauncherWidgetCoordinator
@@ -131,7 +139,7 @@ class LauncherActivity : AppCompatActivity() {
     private val editModeUndoStack = EditModeUndoStack()
     private var latestSmartspaceCards: List<SmartspaceCard> = emptyList()
     private var latestRenderPayload: RenderPayload? = null
-    private var usageRecentStorageKeys: List<String> = emptyList()
+    private var usageRecentEntries: List<Pair<String, Long>> = emptyList()
 
     private lateinit var editAddPageCard: EditAddPageCardView
     private var feedPageEnabled: Boolean = true
@@ -361,6 +369,19 @@ class LauncherActivity : AppCompatActivity() {
                 // Destroyed AppWidgetIds cannot be resurrected via Undo; clear Edit Mode history.
                 editModeUndoStack.clear()
                 refreshUndoButtons()
+            },
+            onManualCycleStack = { widgetItemId, nextIndex ->
+                smartStackOverrides.recordManualSwipe(
+                    stackId = widgetItemId,
+                    pinnedIndex = nextIndex,
+                    signals = currentSmartStackSignals()
+                )
+            },
+            onSmartRotateToggled = { widgetItemId, enabled ->
+                if (enabled) {
+                    smartStackOverrides.clearOverride(widgetItemId)
+                    rootFrame.post { evaluateSmartStacks(animate = true) }
+                }
             }
         )
 
@@ -1040,22 +1061,30 @@ class LauncherActivity : AppCompatActivity() {
                 }
                 if (currentPrefs.usageAccessEnabled && UsageAccessSource.hasPermission(this@LauncherActivity)) {
                     lifecycleScope.launch {
-                        val recentKeys = withContext(Dispatchers.IO) {
-                            val pkgs = UsageAccessSource.getRecentForegroundPackages(this@LauncherActivity)
-                            val byPkg = graph.catalog.snapshot.value.apps.associateBy { it.key.packageName }
-                            pkgs.mapNotNull { pkg -> byPkg[pkg]?.key?.storageKey }
+                        val recentEntries = withContext(Dispatchers.IO) {
+                            val entries = UsageAccessSource.getRecentForegroundEntries(this@LauncherActivity, limit = 24)
+                            val byPkg = HashMap<String, AppEntry>()
+                            for (app in graph.catalog.snapshot.value.apps) {
+                                if (app.profile == ProfileKind.PERSONAL || app.key.packageName !in byPkg) {
+                                    byPkg[app.key.packageName] = app
+                                }
+                            }
+                            entries.mapNotNull { item ->
+                                byPkg[item.packageName]?.key?.storageKey?.let { key -> key to item.lastForegroundMs }
+                            }
                         }
-                        if (recentKeys != usageRecentStorageKeys) {
-                            usageRecentStorageKeys = recentKeys
+                        if (recentEntries != usageRecentEntries) {
+                            usageRecentEntries = recentEntries
                             latestRenderPayload?.let { payload ->
                                 renderDock(payload, filteredBadgesFor(payload))
                                 drawerDataDirty = true
                             }
                         }
                     }
-                } else if (usageRecentStorageKeys.isNotEmpty()) {
-                    usageRecentStorageKeys = emptyList()
+                } else if (usageRecentEntries.isNotEmpty()) {
+                    usageRecentEntries = emptyList()
                 }
+                evaluateSmartStacks(animate = true)
             }
             pendingPostFrameStartRunnable = startRunnable
             rootFrame.post(startRunnable)
@@ -1263,6 +1292,17 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.onSelectFocusMode = { mode ->
             graph.store.updatePrefs { it.copy(focusMode = mode) }
         }
+        feedPane.onStartQuickTimer = { durationMs, isPomodoro ->
+            if (isPomodoro) {
+                graph.focusTimer.startPomodoro(focusMs = durationMs)
+            } else {
+                graph.focusTimer.startCountdown(durationMs = durationMs)
+            }
+        }
+        feedPane.onToggleTimerPause = { graph.focusTimer.togglePause() }
+        feedPane.onExtendTimer = { graph.focusTimer.extendBy() }
+        feedPane.onStopTimer = { graph.focusTimer.stop() }
+        feedPane.onNextTimerPhase = { graph.focusTimer.startNextPomodoroPhase() }
         val sharedSearchActions = SearchCommandActions(
             onOpenAudioOutput = { workspaceActions.openAudioSheet() },
             onSelectFocusMode = { mode ->
@@ -1283,7 +1323,8 @@ class LauncherActivity : AppCompatActivity() {
                 SnippetManagerSheet.show(this, OrbitTheme.resolve(this), graph.store)
             },
             onPinShortcut = { shortcutInfo -> workspaceActions.pinShortcutToHome(shortcutInfo) },
-            onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) }
+            onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) },
+            onExecuteTimerCommand = { cmd -> graph.focusTimer.execute(cmd) }
         )
         paletteOverlay.setCommandActions(sharedSearchActions)
         paletteOverlay.onSaveClipToNote = { text ->
@@ -1685,6 +1726,10 @@ class LauncherActivity : AppCompatActivity() {
                 ).show()
             }
         }
+        view.smartspaceView.onToggleFocusTimerPause = { graph.focusTimer.togglePause() }
+        view.smartspaceView.onExtendFocusTimer = { graph.focusTimer.extendBy() }
+        view.smartspaceView.onStopFocusTimer = { graph.focusTimer.stop() }
+        view.smartspaceView.onNextFocusTimerPhase = { graph.focusTimer.startNextPomodoroPhase() }
         val currentPrefs = graph.store.prefs.value
         view.setSmartspacePosition(currentPrefs.smartspacePosition)
         if (isPrimary) {
@@ -1697,6 +1742,11 @@ class LauncherActivity : AppCompatActivity() {
             widgetCoordinator.showWidgetMenu(pIdx, widgetItem)
         }
         view.onCycleWidgetItem = { widgetItemId, nextIndex ->
+            smartStackOverrides.recordManualSwipe(
+                stackId = widgetItemId,
+                pinnedIndex = nextIndex,
+                signals = currentSmartStackSignals()
+            )
             val prefs = graph.store.prefs.value
             val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
                 .takeIf { it >= 0 } ?: currentHomePageIndex()
@@ -1983,7 +2033,7 @@ class LauncherActivity : AppCompatActivity() {
             prefs = effectivePrefs(payload.prefs),
             launchCounts = payload.counts,
             badgeCounts = filteredBadges,
-            recentLaunches = payload.recentLaunches,
+            recentLaunches = mergedRecentLaunches(payload),
             routineStats = payload.routineStats,
             audioConnected = btConnected,
             audioAppPackages = audioPkgs
@@ -2007,6 +2057,7 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.updateBluetooth(graph.smartspace.bluetoothSource.devices.value)
         feedPane.updateAudioOutput(graph.smartspace.audioOutputSource.snapshot.value)
         feedPane.updateNotes(graph.store.notes.value)
+        feedPane.updateFocusTimer(graph.store.focusTimer.value)
     }
 
     private fun scheduleIdleDrawerIconPrewarm(payload: RenderPayload) {
@@ -2175,6 +2226,17 @@ class LauncherActivity : AppCompatActivity() {
                         val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
                             ?: homePageViews.values.firstOrNull()
                         primaryPage?.submitSmartspace(cards)
+                        evaluateSmartStacks(animate = true)
+                    }
+                }
+
+                launch {
+                    graph.store.focusTimer.collect { session ->
+                        if (isFeedVisibleNow()) {
+                            feedPane.updateFocusTimer(session)
+                        } else {
+                            feedDataDirty = true
+                        }
                     }
                 }
 
@@ -2224,6 +2286,7 @@ class LauncherActivity : AppCompatActivity() {
                                 feedDataDirty = true
                             }
                         }
+                        evaluateSmartStacks(animate = true)
                     }
                 }
 
@@ -2389,10 +2452,117 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun mergedRecentLaunches(payload: RenderPayload): List<String> {
-        if (!payload.prefs.usageAccessEnabled || usageRecentStorageKeys.isEmpty()) {
+        if (!payload.prefs.usageAccessEnabled || usageRecentEntries.isEmpty()) {
             return payload.recentLaunches
         }
-        return (usageRecentStorageKeys + payload.recentLaunches).distinct().take(20)
+        return RecentLaunchMerger.merge(
+            launcherRecents = payload.recentLaunches,
+            routineStats = payload.routineStats,
+            usageEntries = usageRecentEntries
+        )
+    }
+
+    private fun currentSmartStackSignals(nowMs: Long = System.currentTimeMillis()): SmartStackContextSignals {
+        val effPrefs = effectivePrefs(graph.store.prefs.value)
+        val events = graph.smartspace.calendarSource.events.value
+        val imminentMeetingId = events.firstOrNull { ev ->
+            nowMs in (ev.startMs - SmartWidgetStackEngine.MEETING_PRE_LEAD_MS)..ev.endMs
+        }?.eventId
+        val media = graph.smartspace.mediaSource.media.value
+        val mediaPlayingPkg = media?.takeIf { it.isPlaying }?.packageName?.takeIf { it.isNotBlank() }
+        val btConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
+        val weather = graph.store.weatherCache.value
+        val rainAlert = weather != null &&
+            ((weather.precipitationProbPct ?: 0) >= 40 || weather.weatherCode >= 51)
+        return SmartStackContextSignals(
+            nowMs = nowMs,
+            imminentOrActiveMeetingId = imminentMeetingId,
+            mediaPlayingPackage = mediaPlayingPkg,
+            bluetoothAudioConnected = btConnected,
+            hasRainOrWeatherAlert = rainAlert,
+            focusMode = effPrefs.focusMode
+        )
+    }
+
+    private fun resolveWidgetRole(appWidgetId: Int): SmartWidgetRole {
+        widgetRoleCache[appWidgetId]?.let { return it }
+        val info = runCatching { graph.widgetManager.getAppWidgetInfo(appWidgetId) }.getOrNull()
+        val pkg = info?.provider?.packageName.orEmpty()
+        val label = runCatching { info?.loadLabel(packageManager).orEmpty() }.getOrDefault("")
+        var appName = ""
+        var appCategory = -1
+        if (pkg.isNotEmpty()) {
+            runCatching {
+                val ai = packageManager.getApplicationInfo(pkg, 0)
+                appName = packageManager.getApplicationLabel(ai).toString()
+                appCategory = ai.category
+            }
+        }
+        val role = SmartWidgetStackEngine.classifyRole(
+            packageName = pkg,
+            appName = appName,
+            widgetLabel = label,
+            appCategory = appCategory
+        )
+        widgetRoleCache[appWidgetId] = role
+        return role
+    }
+
+    private fun evaluateSmartStacks(animate: Boolean) {
+        if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (hasActiveEditMode() || (::dragController.isInitialized && dragController.isDragging)) return
+
+        val prefs = graph.store.prefs.value
+        val layout = graph.store.layout.value
+        val pages = layout.effectivePages()
+        if (pages.isEmpty()) return
+
+        val cols = prefs.gridColumns.coerceIn(3, 6)
+        val primaryIdx = layout.primaryPageIndex()
+        val nowMs = System.currentTimeMillis()
+        val signals = currentSmartStackSignals(nowMs)
+
+        val updatesByPage = HashMap<Int, MutableList<Pair<String, Int>>>()
+        pages.forEachIndexed { pageIdx, page ->
+            val rows = page.gridRows(pageIdx == primaryIdx, prefs.gridRows)
+            val pageView = homePageViews[page.id]
+            val widgets = page.effectiveWidgets(cols, rows)
+            for (w in widgets) {
+                if (!w.smartRotateEnabled || w.widgetIds.size < 2) continue
+                if (pageView?.isWidgetStackInteracting(w.id) == true) continue
+                val descriptors = w.widgetIds.map { id ->
+                    SmartStackWidgetDescriptor(id, resolveWidgetRole(id))
+                }
+                val decision = SmartWidgetStackEngine.evaluateStack(
+                    widgets = descriptors,
+                    currentIndex = w.activeIndex,
+                    smartRotateEnabled = w.smartRotateEnabled,
+                    signals = signals,
+                    manualOverride = smartStackOverrides.getOverride(w.id, nowMs)
+                ) ?: continue
+                if (animate) {
+                    pageView?.markSmartRotateAnimation(w.id)
+                }
+                updatesByPage.getOrPut(pageIdx) { ArrayList() } += (w.id to decision.targetIndex)
+            }
+        }
+
+        if (updatesByPage.isEmpty()) return
+        graph.store.updateLayout { cur ->
+            var nextLayout = cur
+            val prim = cur.primaryPageIndex()
+            for ((pageIdx, switches) in updatesByPage) {
+                nextLayout = nextLayout.withUpdatedPage(pageIdx) { page ->
+                    val rows = page.gridRows(pageIdx == prim, prefs.gridRows)
+                    var updatedPage = page
+                    for ((widgetItemId, targetIdx) in switches) {
+                        updatedPage = updatedPage.cycleWidgetInItem(widgetItemId, targetIdx, cols, rows)
+                    }
+                    updatedPage
+                }
+            }
+            nextLayout
+        }
     }
 
     private fun launchAppWithMindfulCheck(entry: AppEntry, source: View?) {

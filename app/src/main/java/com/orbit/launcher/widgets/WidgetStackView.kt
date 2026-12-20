@@ -156,6 +156,9 @@ class WidgetStackView @JvmOverloads constructor(
     var onWidgetLongPressRelease: (() -> Unit)? = null
     var onWidgetDragAway: ((rawX: Float, rawY: Float) -> Boolean)? = null
 
+    val isUserInteracting: Boolean
+        get() = trackingSwipe || activePointerId != MotionEvent.INVALID_POINTER_ID
+
     private val stackHighlightOverlay = View(context)
     private var stackDropHighlighted = false
     private val labelInterpolator = DecelerateInterpolator()
@@ -370,7 +373,7 @@ class WidgetStackView @JvmOverloads constructor(
 
     fun isSwipeInFlight(): Boolean = trackingSwipe
 
-    fun syncActiveIndexFromStore(activeIndex: Int) {
+    fun syncActiveIndexFromStore(activeIndex: Int, animate: Boolean = false) {
         if (trackingSwipe || config.widgetIds.isEmpty()) return
         val safeIndex = activeIndex.coerceIn(0, config.widgetIds.lastIndex)
         if (lastLocalCycleIndex >= 0) {
@@ -383,8 +386,14 @@ class WidgetStackView @JvmOverloads constructor(
             }
         }
         if (safeIndex == config.activeIndex && config.widgetIds[safeIndex] == activeWidgetId) return
+        val prevIndex = config.activeIndex
         config = config.copy(activeIndex = safeIndex)
-        showWidget(config.widgetIds[safeIndex], animateDirection = 0)
+        val dir = if (animate && activeHostView != null) {
+            if (safeIndex >= prevIndex) 1 else -1
+        } else {
+            0
+        }
+        showWidget(config.widgetIds[safeIndex], animateDirection = dir)
         renderDots()
     }
 
@@ -418,8 +427,9 @@ class WidgetStackView @JvmOverloads constructor(
         }
     }
 
-    fun bindConfig(newConfig: WidgetStackConfig) {
+    fun bindConfig(newConfig: WidgetStackConfig, animateChange: Boolean = false) {
         val oldActiveId = activeWidgetId
+        val oldIndex = config.widgetIds.indexOf(oldActiveId)
         val prevHeightDp = config.heightDp
         lastLocalCycleIndex = -1
         lastLocalCycleAtMs = 0L
@@ -469,7 +479,12 @@ class WidgetStackView @JvmOverloads constructor(
         val nextActiveId = newConfig.widgetIds[safeIndex]
 
         if (nextActiveId != oldActiveId || activeHostView == null) {
-            showWidget(nextActiveId, animateDirection = 0)
+            val dir = if (animateChange && oldActiveId != AppWidgetManager.INVALID_APPWIDGET_ID && activeHostView != null) {
+                if (oldIndex < 0 || safeIndex >= oldIndex) 1 else -1
+            } else {
+                0
+            }
+            showWidget(nextActiveId, animateDirection = dir)
         } else {
             if (heightChanged || prevHeightDp != newConfig.heightDp) {
                 activeHostView?.let { hv ->

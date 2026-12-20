@@ -1,5 +1,7 @@
 package com.orbit.launcher.search
 
+import com.orbit.launcher.smartspace.FocusTimerParser
+import com.orbit.launcher.smartspace.TimerSlashCommand
 import java.util.Locale
 
 data class SlashCommandSpec(
@@ -36,6 +38,8 @@ object SlashCommandRegistry {
     const val CMD_AUDIO_OUTPUT = "audio_output"
     const val CMD_OPEN_VAULT = "open_vault"
     const val CMD_MANAGE_SNIPPETS = "manage_snippets"
+    const val CMD_TIMER_DEFAULT = "timer_start:600000:"
+    const val CMD_POMO_DEFAULT = "pomo_start:1500000:300000:"
     const val CMD_JUMP_PAGE_PREFIX = "jump_page_"
 
     private val specs = listOf(
@@ -76,12 +80,28 @@ object SlashCommandRegistry {
             subtitle = "Calm evening mode with Work apps dimmed"
         ),
         SlashCommandSpec(
+            commandId = CMD_TIMER_DEFAULT,
+            primarySlash = "/timer",
+            aliases = listOf("timer", "countdown", "t"),
+            title = "/timer 10m — Smartspace Timer",
+            subtitle = "Try /timer 5m pasta, /timer +5m, or /timer stop",
+            featuredOrder = 1
+        ),
+        SlashCommandSpec(
+            commandId = CMD_POMO_DEFAULT,
+            primarySlash = "/pomo",
+            aliases = listOf("pomo", "pomodoro"),
+            title = "/pomo — Start 25m Pomodoro",
+            subtitle = "25m Focus / 5m Break • Try /pomo 50/10 or /pomo stop",
+            featuredOrder = 2
+        ),
+        SlashCommandSpec(
             commandId = CMD_FLASHLIGHT,
             primarySlash = "/torch",
             aliases = listOf("torch", "flash", "flashlight", "light"),
             title = "/torch — Toggle Flashlight",
             subtitle = "Instant camera torch on/off",
-            featuredOrder = 1
+            featuredOrder = 3
         ),
         SlashCommandSpec(
             commandId = CMD_LOCK,
@@ -89,7 +109,7 @@ object SlashCommandRegistry {
             aliases = listOf("lock", "sleep"),
             title = "/lock — Lock Screen",
             subtitle = "Biometric-safe lock via Orbit Accessibility",
-            featuredOrder = 2
+            featuredOrder = 4
         ),
         SlashCommandSpec(
             commandId = CMD_TOGGLE_EDIT,
@@ -97,7 +117,7 @@ object SlashCommandRegistry {
             aliases = listOf("edit", "customize", "arrange"),
             title = "/edit — Toggle Edit Mode",
             subtitle = "Rearrange apps, resize widgets & manage pages",
-            featuredOrder = 3
+            featuredOrder = 5
         ),
         SlashCommandSpec(
             commandId = CMD_EXPAND_SHADE,
@@ -105,7 +125,7 @@ object SlashCommandRegistry {
             aliases = listOf("shade", "notif", "notifications"),
             title = "/shade — Notification Shade",
             subtitle = "Pull down the system notification shade",
-            featuredOrder = 4
+            featuredOrder = 6
         ),
         SlashCommandSpec(
             commandId = CMD_QUICK_SETTINGS,
@@ -155,7 +175,7 @@ object SlashCommandRegistry {
             aliases = listOf("vault", "private", "hidden", "secret"),
             title = "/vault — Private Vault",
             subtitle = "Biometric vault for hidden apps & private notes",
-            featuredOrder = 4
+            featuredOrder = 7
         ),
         SlashCommandSpec(
             commandId = CMD_MANAGE_SNIPPETS,
@@ -177,7 +197,7 @@ object SlashCommandRegistry {
             aliases = listOf("settings", "prefs", "config"),
             title = "/settings — Orbit Settings",
             subtitle = "Customize grid, gestures, icons & theme",
-            featuredOrder = 5
+            featuredOrder = 8
         )
     )
 
@@ -200,6 +220,12 @@ object SlashCommandRegistry {
         }
 
         val out = ArrayList<Pair<Int, SearchResult.SystemCommand>>(limit + 4)
+
+        // Dynamic `/timer <duration> [label]` and `/pomo [focus/break] [label]` matching
+        val parsedTimer = FocusTimerParser.parseSlashCommand(trimmed)
+        if (parsedTimer != null) {
+            out += 220 to timerCommandResult(parsedTimer)
+        }
 
         // Dynamic `/page <n>` matching
         val pageMatch = pageNumberRegex.matchEntire(body)
@@ -239,6 +265,37 @@ object SlashCommandRegistry {
     fun parseJumpPageIndex(commandId: String): Int? {
         if (!commandId.startsWith(CMD_JUMP_PAGE_PREFIX)) return null
         return commandId.removePrefix(CMD_JUMP_PAGE_PREFIX).toIntOrNull()
+    }
+
+    private fun timerCommandResult(cmd: TimerSlashCommand): SearchResult.SystemCommand {
+        val payloadId = FocusTimerParser.encodeCommandPayload(cmd)
+        val (title, subtitle) = when (cmd) {
+            is TimerSlashCommand.StartCountdown -> {
+                val dur = FocusTimerParser.formatDurationCompact(cmd.durationMs)
+                val t = if (cmd.label.isNotBlank()) "Start $dur timer — ${cmd.label}" else "Start $dur timer"
+                t to "Live countdown in Smartspace"
+            }
+            is TimerSlashCommand.StartPomodoro -> {
+                val f = FocusTimerParser.formatDurationCompact(cmd.focusMs)
+                val b = FocusTimerParser.formatDurationCompact(cmd.breakMs)
+                val t = if (cmd.label.isNotBlank()) "Start Pomodoro ($f / $b) — ${cmd.label}" else "Start Pomodoro ($f / $b)"
+                t to "Live focus session in Smartspace"
+            }
+            is TimerSlashCommand.Extend -> {
+                val d = FocusTimerParser.formatDurationCompact(cmd.deltaMs)
+                "Extend timer by +$d" to "Adds time to your active Smartspace timer"
+            }
+            TimerSlashCommand.StartBreak -> "Start Pomodoro Break" to "Switch active session to break countdown"
+            TimerSlashCommand.TogglePause -> "Pause / Resume Timer" to "Toggle your active Smartspace timer"
+            TimerSlashCommand.Stop -> "Stop Active Timer" to "Clear the built-in Smartspace timer"
+        }
+        return SearchResult.SystemCommand(
+            id = "slash_timer_$payloadId",
+            title = title,
+            subtitle = subtitle,
+            commandId = payloadId,
+            isSlashCommand = true
+        )
     }
 
     private fun pageJumpResult(zeroBasedIndex: Int, pageCount: Int): SearchResult.SystemCommand {
