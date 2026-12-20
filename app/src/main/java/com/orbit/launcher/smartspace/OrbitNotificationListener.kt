@@ -81,7 +81,9 @@ data class ActiveNotificationItem(
     val isClearable: Boolean = autoCancel,
     val priority: NotificationPriority = NotificationPriority.NORMAL,
     val canReply: Boolean = false,
-    val replyHint: String? = null
+    val replyHint: String? = null,
+    val otpCode: String? = null,
+    val expandedText: String? = null
 )
 
 data class LiveActivityItem(
@@ -283,7 +285,9 @@ class OrbitNotificationListener : NotificationListenerService() {
             }
 
             val extras = n.extras
-            val (title, text) = extractTitleAndText(extras)
+            val extracted = extractNotificationContent(extras, n.actions)
+            val title = extracted.title
+            val text = extracted.text
             val channelId = (if (hasRanking) reusableRanking.channel?.id else null) ?: n.channelId.orEmpty()
             val template = extras?.getString(Notification.EXTRA_TEMPLATE).orEmpty()
             val shortCritical = extractShortCriticalText(n)
@@ -445,6 +449,16 @@ class OrbitNotificationListener : NotificationListenerService() {
                 activeReplyKeys += sbn.key
             }
 
+            val otpCandidates = if (!osSummary.isNullOrBlank()) {
+                extracted.otpCandidates + osSummary
+            } else {
+                extracted.otpCandidates
+            }
+            val otpCode = OtpAndMeetingParser.extractOtpFromCandidates(
+                candidates = otpCandidates,
+                actionTitles = extracted.actionTitles
+            )
+
             items += ActiveNotificationItem(
                 key = sbn.key,
                 packageName = sbn.packageName,
@@ -458,7 +472,9 @@ class OrbitNotificationListener : NotificationListenerService() {
                 isClearable = sbn.isClearable,
                 priority = priority,
                 canReply = replyHolder != null,
-                replyHint = replyHolder?.label
+                replyHint = replyHolder?.label,
+                otpCode = otpCode,
+                expandedText = extracted.expandedText
             )
         }
 
@@ -1045,26 +1061,49 @@ class OrbitNotificationListener : NotificationListenerService() {
             return "${sbn.user.hashCode()}|${sbn.packageName}|$g"
         }
 
-        @Suppress("DEPRECATION")
+        internal data class ExtractedNotificationContent(
+            val title: String,
+            val text: String,
+            val expandedText: String? = null,
+            val otpCandidates: List<String> = emptyList(),
+            val actionTitles: List<String> = emptyList()
+        )
+
         internal fun extractTitleAndText(extras: Bundle?): Pair<String, String> {
-            if (extras == null) return "" to ""
+            val content = extractNotificationContent(extras, null)
+            return content.title to content.text
+        }
+
+        @Suppress("DEPRECATION")
+        internal fun extractNotificationContent(
+            extras: Bundle?,
+            actions: Array<Notification.Action>? = null
+        ): ExtractedNotificationContent {
+            val actionTitles = actions
+                ?.mapNotNull { it?.title?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }
+                .orEmpty()
+            if (extras == null) {
+                return ExtractedNotificationContent("", "", null, emptyList(), actionTitles)
+            }
             val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
             val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
             val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
             val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
             val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+            val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
 
             var messagingSender = ""
             var messagingText = ""
-            if (rawText.isEmpty() && bigText.isEmpty()) {
-                val rawMessages = runCatching {
-                    extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-                }.getOrNull()
-                if (!rawMessages.isNullOrEmpty()) {
-                    for (i in rawMessages.lastIndex downTo 0) {
-                        val msgBundle = rawMessages[i] as? Bundle ?: continue
-                        val body = msgBundle.getCharSequence("text")?.toString()?.trim().orEmpty()
-                        if (body.isNotEmpty()) {
+            val recentMessages = ArrayList<String>(2)
+            val rawMessages = runCatching {
+                extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            }.getOrNull()
+            if (!rawMessages.isNullOrEmpty()) {
+                for (i in rawMessages.lastIndex downTo 0) {
+                    val msgBundle = rawMessages[i] as? Bundle ?: continue
+                    val body = msgBundle.getCharSequence("text")?.toString()?.trim().orEmpty()
+                    if (body.isNotEmpty()) {
+                        if (messagingText.isEmpty()) {
                             messagingText = body
                             val personName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                                 runCatching {
@@ -1076,27 +1115,30 @@ class OrbitNotificationListener : NotificationListenerService() {
                             messagingSender = personName.ifEmpty {
                                 msgBundle.getCharSequence("sender")?.toString()?.trim().orEmpty()
                             }
+                        }
+                        if (recentMessages.size < 2) {
+                            recentMessages += body
+                        } else {
                             break
                         }
                     }
                 }
             }
 
-            var inboxLine = ""
-            if (rawText.isEmpty() && bigText.isEmpty() && messagingText.isEmpty()) {
-                val lines = runCatching {
-                    extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-                }.getOrNull()
-                if (!lines.isNullOrEmpty()) {
-                    for (i in lines.lastIndex downTo 0) {
-                        val line = lines[i]?.toString()?.trim().orEmpty()
-                        if (line.isNotEmpty()) {
-                            inboxLine = line
-                            break
-                        }
+            val inboxLines = ArrayList<String>(4)
+            val lines = runCatching {
+                extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            }.getOrNull()
+            if (!lines.isNullOrEmpty()) {
+                for (i in lines.lastIndex downTo 0) {
+                    val line = lines[i]?.toString()?.trim().orEmpty()
+                    if (line.isNotEmpty()) {
+                        inboxLines += line
+                        if (inboxLines.size >= 4) break
                     }
                 }
             }
+            val inboxLine = inboxLines.firstOrNull().orEmpty()
 
             val title = convTitle.ifEmpty {
                 rawTitle.ifEmpty {
@@ -1121,7 +1163,30 @@ class OrbitNotificationListener : NotificationListenerService() {
                 }
             }
 
-            return title to text
+            val expandedText = when {
+                bigText.isNotEmpty() && bigText != text -> bigText
+                inboxLines.size > 1 -> inboxLines.asReversed().joinToString("\n")
+                formattedMessaging.isNotEmpty() && formattedMessaging != text -> formattedMessaging
+                else -> null
+            }
+
+            val otpCandidates = ArrayList<String>(10)
+            if (bigText.isNotEmpty()) otpCandidates += bigText
+            for (msg in recentMessages) otpCandidates += msg
+            if (rawText.isNotEmpty()) otpCandidates += rawText
+            if (convTitle.isNotEmpty()) otpCandidates += convTitle
+            if (rawTitle.isNotEmpty()) otpCandidates += rawTitle
+            for (line in inboxLines) otpCandidates += line
+            if (subText.isNotEmpty()) otpCandidates += subText
+            if (summaryText.isNotEmpty()) otpCandidates += summaryText
+
+            return ExtractedNotificationContent(
+                title = title,
+                text = text,
+                expandedText = expandedText,
+                otpCandidates = otpCandidates,
+                actionTitles = actionTitles
+            )
         }
 
         private val communicationPackagePrefixes = listOf(

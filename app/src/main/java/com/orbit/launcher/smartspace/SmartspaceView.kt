@@ -941,10 +941,24 @@ class SmartspaceView @JvmOverloads constructor(
             }
 
             is SmartspaceCard.LiveNotificationCard -> {
-                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_sparkle))
+                val otp = card.otpCode?.takeIf { it.isNotBlank() }
+                iconView.setImageDrawable(
+                    ContextCompat.getDrawable(
+                        context,
+                        if (otp != null) R.drawable.ic_lock else R.drawable.ic_sparkle
+                    )
+                )
                 titleView.text = card.title
                 val canExpand = card.extraCount > 0 && card.packageName.isNotBlank() && onExpandAppNotifications != null
-                subtitleView.text = if (card.text.isNotBlank()) "${card.appLabel} • ${card.text}" else card.appLabel
+                subtitleView.text = when {
+                    otp != null && card.extraCount > 0 ->
+                        "Code $otp • ${card.appLabel} (+${card.extraCount})"
+                    otp != null ->
+                        "Code $otp • ${card.appLabel}"
+                    card.text.isNotBlank() ->
+                        "${card.appLabel} • ${card.text}"
+                    else -> card.appLabel
+                }
                 subtitleView.visibility = VISIBLE
 
                 val expandAction = {
@@ -960,7 +974,30 @@ class SmartspaceView @JvmOverloads constructor(
                     onExpandAppNotifications?.invoke(card.packageName, rect)
                 }
 
-                if (canExpand) {
+                if (otp != null) {
+                    outputChipWrap.visibility = VISIBLE
+                    outputChip.text = "Copy code"
+                    outputChipWrap.contentDescription = "Copy sign-in code from ${card.appLabel}"
+                    val copyIcon = ContextCompat.getDrawable(context, R.drawable.ic_copy)?.mutate()
+                    copyIcon?.setBounds(0, 0, dp(13), dp(13))
+                    copyIcon?.setTint(palette.primary)
+                    outputChip.setCompoundDrawablesRelative(copyIcon, null, null, null)
+                    outputChipWrap.setOnClickListener {
+                        if (!pillContainer.wasRecentHorizontalMotion()) {
+                            OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            val clip = ClipData.newPlainText("Sign-in code", otp).apply {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    description.extras = PersistableBundle().apply {
+                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                    }
+                                }
+                            }
+                            cm?.setPrimaryClip(clip)
+                            Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else if (canExpand) {
                     outputChipWrap.visibility = VISIBLE
                     outputChip.text = "+${card.extraCount} ▾"
                     outputChipWrap.contentDescription = "Expand ${card.extraCount + 1} notifications from ${card.appLabel}"

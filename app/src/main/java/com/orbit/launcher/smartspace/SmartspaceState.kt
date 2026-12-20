@@ -117,10 +117,16 @@ sealed interface SmartspaceCard {
         val extraCount: Int = 0,
         val priority: NotificationPriority = NotificationPriority.NORMAL,
         val hasAnyClearable: Boolean = isClearable || autoCancel,
-        val canReply: Boolean = false
+        val canReply: Boolean = false,
+        val otpCode: String? = null,
+        val isFreshOtp: Boolean = false
     ) : SmartspaceCard {
-        override val priorityRank: Int = 3
-        override val id: String = if (packageName.isNotBlank()) "notif_pkg_$packageName" else "notif_$key"
+        override val priorityRank: Int = if (isFreshOtp && !otpCode.isNullOrBlank()) 1 else 3
+        override val id: String = when {
+            isFreshOtp && !otpCode.isNullOrBlank() -> "notif_otp_${packageName.ifBlank { key }}_$otpCode"
+            packageName.isNotBlank() -> "notif_pkg_$packageName"
+            else -> "notif_$key"
+        }
     }
 
     data class PinnedNoteCard(
@@ -311,6 +317,7 @@ object SmartspacePrioritizer {
 
     const val MEETING_NOW_LEAD_MS = 15 * 60 * 1000L
     const val AMBIENT_SONG_TTL_MS = 10 * 60 * 1000L
+    const val OTP_URGENT_WINDOW_MS = 10 * 60 * 1000L
     const val NEXT_ALARM_WINDOW_MS = 12L * 60L * 60L * 1000L
     const val WEATHER_MAX_AGE_MS = 6L * 60L * 60L * 1000L
     const val COMPLETED_FOCUS_TIMER_MAX_AGE_MS = 60L * 60L * 1000L
@@ -328,7 +335,8 @@ object SmartspacePrioritizer {
         val lead: ActiveNotificationItem,
         val count: Int,
         val newestMs: Long,
-        val hasAnyClearable: Boolean
+        val hasAnyClearable: Boolean,
+        val isFreshOtp: Boolean
     )
 
     fun formatMeetingRelative(nowMs: Long, startMs: Long, endMs: Long): String {
@@ -519,13 +527,17 @@ object SmartspacePrioritizer {
             val rankedApps = groupedByApp.values
                 .map { appItems ->
                     val sorted = SmartspaceNotificationCurator.sortItems(appItems)
-                    val lead = sorted.first()
+                    val freshOtpItem = sorted
+                        .filter { !it.otpCode.isNullOrBlank() && (nowMs - it.postTimeMs) <= OTP_URGENT_WINDOW_MS }
+                        .maxByOrNull { it.postTimeMs }
+                    val lead = freshOtpItem ?: sorted.first()
                     val newestMs = sorted.maxOf { it.postTimeMs }
                     val anyClearable = sorted.any { it.isClearable || it.autoCancel }
-                    RankedAppGroup(lead, sorted.size, newestMs, anyClearable)
+                    RankedAppGroup(lead, sorted.size, newestMs, anyClearable, freshOtpItem != null)
                 }
                 .sortedWith(
-                    compareBy<RankedAppGroup> { it.lead.priority.curationRank }
+                    compareByDescending<RankedAppGroup> { it.isFreshOtp }
+                        .thenBy { it.lead.priority.curationRank }
                         .thenByDescending { it.lead.postTimeMs }
                         .thenByDescending { it.newestMs }
                 )
@@ -546,7 +558,9 @@ object SmartspacePrioritizer {
                     extraCount = (group.count - 1).coerceAtLeast(0),
                     priority = lead.priority,
                     hasAnyClearable = group.hasAnyClearable,
-                    canReply = lead.canReply
+                    canReply = lead.canReply,
+                    otpCode = lead.otpCode,
+                    isFreshOtp = group.isFreshOtp
                 )
             }
         }

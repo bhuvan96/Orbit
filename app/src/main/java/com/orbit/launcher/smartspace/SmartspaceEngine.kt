@@ -84,6 +84,12 @@ object SmartspaceBoundaryScheduler {
                     if (liveExp < earliest) earliest = liveExp
                 }
             }
+            for (item in notifSnapshot.notifications) {
+                if (!item.otpCode.isNullOrBlank()) {
+                    val otpExp = item.postTimeMs + SmartspacePrioritizer.OTP_URGENT_WINDOW_MS + 1L
+                    if (otpExp > nowMs && otpExp < earliest) earliest = otpExp
+                }
+            }
         }
         if (prefs.smartspaceShowCalendar) {
             for (ev in calendarEvents) {

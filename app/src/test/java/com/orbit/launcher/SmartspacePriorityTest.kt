@@ -20,6 +20,7 @@ import com.orbit.launcher.smartspace.NotificationSnapshot
 import com.orbit.launcher.smartspace.NowPlayingSong
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.OtpAlert
+import com.orbit.launcher.smartspace.SmartspaceBoundaryScheduler
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
 import com.orbit.launcher.smartspace.SmartspaceSelection
@@ -910,6 +911,99 @@ class SmartspacePriorityTest {
                 userManuallySelected = true,
                 previousCardIds = allIds,
                 previousIndex = 3
+            )
+        )
+    }
+
+    @Test
+    fun freshOtpEmailPromotesToLeadAndRankOneThenDemotesAfterWindow() {
+        val now = 1_800_000_000_000L
+        val prefs = OrbitPrefs()
+        val olderImportantEmail = ActiveNotificationItem(
+            key = "gmail_1",
+            packageName = "com.google.android.gm",
+            appLabel = "Gmail",
+            title = "Alex",
+            text = "Weekly sync notes",
+            postTimeMs = now - 20_000L,
+            contentIntent = null,
+            priority = NotificationPriority.COMMUNICATION
+        )
+        val freshOtpEmail = ActiveNotificationItem(
+            key = "gmail_otp",
+            packageName = "com.google.android.gm",
+            appLabel = "Gmail",
+            title = "Notion",
+            text = "Sign in to Notion",
+            postTimeMs = now - 60_000L,
+            contentIntent = null,
+            priority = NotificationPriority.NORMAL,
+            otpCode = "482910",
+            expandedText = "Sign in to Notion\nYour code is 482910"
+        )
+        val snapshot = NotificationSnapshot(notifications = listOf(olderImportantEmail, freshOtpEmail))
+        val media = MediaInfo(title = "Track", artist = "Artist", isPlaying = true, packageName = "com.music")
+
+        // While fresh (1m old <= 10m), OTP email becomes Gmail's lead and ranks above MediaCard (rank 1 vs 2)
+        val freshCards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = snapshot,
+            calendarEvents = emptyList(),
+            media = media,
+            btDevices = emptyList()
+        )
+        val otpCard = freshCards.first() as SmartspaceCard.LiveNotificationCard
+        assertEquals("482910", otpCard.otpCode)
+        assertTrue(otpCard.isFreshOtp)
+        assertEquals(1, otpCard.priorityRank)
+        assertEquals(1, otpCard.extraCount)
+        assertTrue(freshCards[1] is SmartspaceCard.MediaCard)
+
+        // Boundary scheduler schedules wakeup right when the 10-minute OTP boost expires
+        val expectedExpiry = freshOtpEmail.postTimeMs + SmartspacePrioritizer.OTP_URGENT_WINDOW_MS + 1L
+        val wakeup = SmartspaceBoundaryScheduler.nextWakeupMs(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = snapshot,
+            calendarEvents = emptyList()
+        )
+        assertEquals(expectedExpiry, wakeup)
+
+        // After 10 minutes, OTP boost expires: card demotes below MediaCard (rank 3)
+        val afterExpiryCards = SmartspacePrioritizer.buildCards(
+            nowMs = expectedExpiry,
+            prefs = prefs,
+            notifSnapshot = snapshot,
+            calendarEvents = emptyList(),
+            media = media,
+            btDevices = emptyList()
+        )
+        assertTrue(afterExpiryCards.first() is SmartspaceCard.MediaCard)
+        val demotedGmail = afterExpiryCards.filterIsInstance<SmartspaceCard.LiveNotificationCard>().single()
+        assertFalse(demotedGmail.isFreshOtp)
+        assertEquals(3, demotedGmail.priorityRank)
+
+        // SmartspaceSelection surfaces newly arrived fresh OTP even if Gmail already had an older card
+        val weather = SmartspaceCard.WeatherCard("SF", "68°F", "Clear", "", now)
+        val oldGmail = SmartspaceCard.LiveNotificationCard("gmail_1", "com.google.android.gm", "Gmail", "Alex", "Notes")
+        assertEquals(
+            0,
+            SmartspaceSelection.resolveIndex(
+                previousCard = weather,
+                newCards = listOf(otpCard, weather),
+                userManuallySelected = true,
+                previousCardIds = setOf(oldGmail.id, weather.id)
+            )
+        )
+        // Once user manually swipes away from the fresh OTP card, stay on their chosen card
+        assertEquals(
+            1,
+            SmartspaceSelection.resolveIndex(
+                previousCard = weather,
+                newCards = listOf(otpCard, weather),
+                userManuallySelected = true,
+                previousCardIds = setOf(otpCard.id, weather.id)
             )
         )
     }

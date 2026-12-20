@@ -1,11 +1,16 @@
 package com.orbit.launcher.smartspace
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.PersistableBundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -576,7 +581,9 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             sb.append(g.section.ordinal).append(':')
             for (item in g.items) {
                 sb.append(item.key).append('#').append(item.title).append('#')
-                    .append(item.text).append('#').append(item.postTimeMs)
+                    .append(item.text).append('#').append(item.expandedText.orEmpty())
+                    .append('#').append(item.otpCode.orEmpty())
+                    .append('#').append(item.postTimeMs)
                     .append('#').append(item.canReply).append(';')
             }
         }
@@ -715,12 +722,13 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         )
 
-        val bodyContent = item.text.ifBlank { item.systemSummary.orEmpty() }
+        val bodyContent = item.expandedText?.takeIf { it.isNotBlank() }
+            ?: item.text.ifBlank { item.systemSummary.orEmpty() }
         if (bodyContent.isNotBlank()) {
             val bodyView = TextView(context).apply {
                 text = bodyContent
                 textSize = 12.8f
-                maxLines = 2
+                maxLines = 4
                 ellipsize = TextUtils.TruncateAt.END
                 setTextColor(palette.onSurfaceVariant)
                 setLineSpacing(dp(1).toFloat(), 1.05f)
@@ -776,11 +784,34 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         )
 
-        // Action strip: inline Quick-Reply (if RemoteInput present) + 1-tap Snooze
+        // Action strip: 1-tap Copy OTP (if present) + inline Quick-Reply (if RemoteInput present) + 1-tap Snooze
         val actionStrip = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, dp(8), dp(2))
+        }
+
+        val otp = item.otpCode?.takeIf { it.isNotBlank() }
+        if (otp != null) {
+            actionStrip.addView(
+                buildRowActionChip(
+                    label = "Copy $otp",
+                    highlighted = true,
+                    cd = "Copy sign-in code"
+                ) {
+                    OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    val clip = ClipData.newPlainText("Sign-in code", otp).apply {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            description.extras = PersistableBundle().apply {
+                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                            }
+                        }
+                    }
+                    cm?.setPrimaryClip(clip)
+                    Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+                }
+            )
         }
 
         if (item.canReply) {
