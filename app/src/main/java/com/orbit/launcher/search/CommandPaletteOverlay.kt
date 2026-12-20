@@ -62,80 +62,25 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     private val inputField = InlineGhostEditText(context)
     private val clearBtn = ImageView(context)
 
-    private var engine: CommandPaletteEngine? = null
-    private var appLauncher: AppLauncher? = null
     private var iconPipeline: IconPipeline? = null
-    private var quickCaptureStore: QuickCaptureStore? = null
-    private var appCatalog: AppCatalog? = null
     private var clipboardVault: ClipboardVault? = null
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var prefs: OrbitPrefs = OrbitPrefs()
 
-    private var currentResults: List<SearchResult> = emptyList()
-    private val expandedNotifGroups = HashSet<String>()
-    private var lastRenderedQuery: String = ""
-    private var lastInlineCompletion: String? = null
     private var closing = false
     private val stripTilePool = ArrayList<IconTileView>(4)
     var onBlurProgress: ((Float) -> Unit)? = null
     var onClosed: (() -> Unit)? = null
-    var onOpenAudioOutput: (() -> Unit)? = null
-    var onSelectFocusMode: ((FocusMode) -> Unit)? = null
-    var onCycleFocusMode: (() -> Unit)? = null
-    var onToggleEditMode: (() -> Unit)? = null
-    var onJumpToPage: ((Int) -> Unit)? = null
-    var onOpenFeed: (() -> Unit)? = null
-    var onOpenDrawer: (() -> Unit)? = null
-    var onOpenPrivateVault: (() -> Unit)? = null
-    var onManageSnippets: (() -> Unit)? = null
-    var onPinShortcut: ((android.content.pm.ShortcutInfo) -> Unit)? = null
     var onSaveClipToNote: ((String) -> Unit)? = null
-    var onLaunchApp: ((AppEntry, View) -> Unit)? = null
 
     val isOpen: Boolean get() = visibility == VISIBLE && !closing
 
-    private val executor = CommandPaletteExecutor(
+    private val searchSession = SharedSearchSession(
         context = context,
-        appLauncherProvider = { appLauncher },
-        quickCaptureStoreProvider = { quickCaptureStore },
-        appCatalogProvider = { appCatalog },
-        onClose = { close() },
-        onToggleNotificationGroup = { groupId ->
-            toggleNotificationGroup(groupId, adapter.indexOf(groupId))
-        },
-        onOpenAudioOutputProvider = { onOpenAudioOutput },
-        onSelectFocusModeProvider = { onSelectFocusMode },
-        onCycleFocusModeProvider = { onCycleFocusMode },
-        onToggleEditModeProvider = { onToggleEditMode },
-        onJumpToPageProvider = { onJumpToPage },
-        onOpenFeedProvider = { onOpenFeed },
-        onOpenDrawerProvider = { onOpenDrawer },
-        onOpenPrivateVaultProvider = { onOpenPrivateVault },
-        onManageSnippetsProvider = { onManageSnippets },
-        onLaunchAppProvider = { onLaunchApp }
-    )
-
-    private val adapter: CommandPaletteAdapter = CommandPaletteAdapter(
         paletteProvider = { palette },
-        iconPipelineProvider = { iconPipeline },
-        findAppByPackage = { pkg, userSerial -> executor.findAppByPackage(pkg, userSerial) },
-        isGroupExpanded = { it in expandedNotifGroups },
-        onResultClick = { item, anchor -> executor.executeResult(item, anchor) },
-        onToggleNotificationGroup = { groupId, position -> toggleNotificationGroup(groupId, position) },
-        onExpandedNotificationClick = { entry, groupDismissKeys ->
-            executor.executeExpandedNotification(entry, groupDismissKeys)
-        },
-        onPinShortcutResult = { result ->
-            onPinShortcut?.invoke(result.shortcut)
-            close()
-        },
-        onFillSuggestion = { suggestion ->
-            val current = inputField.text?.toString().orEmpty()
-            val filled = InlineCompletionResolver.formatFilledSuggestion(current, suggestion)
-            inputField.setText(filled)
-            inputField.setSelection(filled.length)
-            inputField.requestFocus()
-        }
+        inputProvider = { inputField },
+        resultsListProvider = { resultsList },
+        onCloseSurface = { close() }
     )
 
     init {
@@ -158,7 +103,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 reverseLayout = true
                 stackFromEnd = false
             }
-            adapter = this@CommandPaletteOverlay.adapter
+            adapter = searchSession.adapter
             itemAnimator = null
             overScrollMode = OVER_SCROLL_NEVER
             isVerticalFadingEdgeEnabled = true
@@ -293,9 +238,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 if (actionId == EditorInfo.IME_ACTION_GO ||
                     (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
                 ) {
-                    CommandPaletteExecutor.selectPrimaryGoResult(currentResults)?.let {
-                        executor.executeResult(it, inputBar)
-                    }
+                    searchSession.executePrimaryGo(inputBar)
                     true
                 } else false
             }
@@ -304,7 +247,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                     val q = s?.toString().orEmpty()
                     clearBtn.visibility = if (q.isEmpty()) GONE else VISIBLE
-                    engine?.search(q) { results ->
+                    searchSession.search(q) { results ->
                         renderResults(q, results)
                     }
                 }
@@ -346,18 +289,25 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         appCatalog: AppCatalog? = null,
         clipboardVault: ClipboardVault? = null
     ) {
-        this.engine = engine
-        this.appLauncher = appLauncher
         this.iconPipeline = iconPipeline
-        this.quickCaptureStore = quickCaptureStore
-        this.appCatalog = appCatalog
         this.clipboardVault = clipboardVault
+        searchSession.attach(
+            engine = engine,
+            appLauncher = appLauncher,
+            iconPipeline = iconPipeline,
+            quickCaptureStore = quickCaptureStore,
+            appCatalog = appCatalog
+        )
+    }
+
+    fun setCommandActions(actions: SearchCommandActions) {
+        searchSession.setActions(actions)
     }
 
     fun applyTheme(palette: OrbitPalette, prefs: OrbitPrefs) {
         this.palette = palette
         this.prefs = prefs
-        scrim.setBackgroundColor(if (palette.isNightMode) 0x92080A0F.toInt() else 0x80EDF0F7.toInt())
+        scrim.setBackgroundColor(OrbitUi.overlayScrimColor(palette, OrbitUi.OverlayScrimStyle.MODAL_CARD, prefs.blurEnabled))
         inputBar.background = OrbitUi.frostedPanelDrawable(
             palette = palette,
             radiusPx = dp(28).toFloat(),
@@ -389,10 +339,8 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         inputField.setHintTextColor(palette.onSurfaceVariant)
         inputField.setGhostColor((0x84 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
         if (isOpen) {
-            if (adapter.itemCount > 0) {
-                adapter.notifyDataSetChanged()
-            }
-            renderResults(inputField.text?.toString().orEmpty(), currentResults)
+            searchSession.notifyThemeChanged()
+            renderResults(inputField.text?.toString().orEmpty(), searchSession.results)
         }
     }
 
@@ -414,10 +362,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         val wasClosing = closing
         closing = false
         scrim.isClickable = true
-        expandedNotifGroups.clear()
-        lastRenderedQuery = ""
-        lastInlineCompletion = null
-        inputField.setGhostSuffix(null)
+        searchSession.cancelAndReset()
         if (visibility != VISIBLE || wasClosing) {
             if (visibility != VISIBLE) {
                 visibility = VISIBLE
@@ -446,7 +391,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         inputField.setText(initialQuery)
         inputField.setSelection(initialQuery.length)
         inputField.requestFocus()
-        engine?.search(initialQuery) { results ->
+        searchSession.search(initialQuery) { results ->
             renderResults(initialQuery, results)
         }
         post {
@@ -457,39 +402,26 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     }
 
     private fun renderResults(query: String, results: List<SearchResult>) {
-        if (query != lastRenderedQuery) {
-            expandedNotifGroups.clear()
-            lastRenderedQuery = query
-        }
-        currentResults = results
         val pipeline = iconPipeline
         if (query.isBlank()) {
-            lastInlineCompletion = null
-            inputField.setGhostSuffix(null)
+            searchSession.clearInlineCompletion()
             val recentApps = results.filterIsInstance<SearchResult.AppResult>().take(4)
-            adapter.submit(emptyList())
+            searchSession.adapter.submit(emptyList())
             resultsList.visibility = INVISIBLE
             bindAppsStripCard(title = "Recent Apps", apps = recentApps, pipeline = pipeline)
             renderClipsStrip(visible = true)
         } else {
-            val rawInput = inputField.text?.toString().orEmpty()
-            val suffix = InlineCompletionResolver.resolveSuffix(
-                rawInput = rawInput,
-                results = results,
-                previousFullCompletion = lastInlineCompletion
-            )
-            lastInlineCompletion = if (suffix != null) rawInput + suffix else null
-            inputField.setGhostSuffix(suffix)
+            searchSession.applyInlineCompletion(results)
             renderClipsStrip(visible = false)
             val appHits = results.filterIsInstance<SearchResult.AppResult>().take(4)
             val otherHits = results.filterNot { it is SearchResult.AppResult }
             bindAppsStripCard(title = "Apps", apps = appHits, pipeline = pipeline)
             if (otherHits.isEmpty()) {
-                adapter.submit(emptyList())
+                searchSession.adapter.submit(emptyList())
                 resultsList.visibility = INVISIBLE
             } else {
                 resultsList.visibility = VISIBLE
-                adapter.submit(otherHits)
+                searchSession.adapter.submit(otherHits)
                 resultsList.scrollToPosition(0)
             }
         }
@@ -526,7 +458,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                     onSurfaceLabel = true
                 )
             }
-            tile.onClick = { executor.executeResult(item, tile) }
+            tile.onClick = { searchSession.executeResult(item, tile) }
             recentRow.addView(tile, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
     }
@@ -560,7 +492,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 setTextColor(
                     if (clip.kind == ClipKind.TEXT) palette.onSurface else palette.onPrimaryContainer
                 )
-                setOnClickListener { executor.handleClipTap(clip) }
+                setOnClickListener { searchSession.handleClipTap(clip) }
                 setOnLongClickListener {
                     onSaveClipToNote?.invoke(clip.text)
                     Toast.makeText(context, "Saved clip to Quick Notes", Toast.LENGTH_SHORT).show()
@@ -577,11 +509,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         if (visibility != VISIBLE || closing) return
         closing = true
         scrim.isClickable = false
-        engine?.cancel()
-        expandedNotifGroups.clear()
-        lastRenderedQuery = ""
-        lastInlineCompletion = null
-        inputField.setGhostSuffix(null)
+        searchSession.cancelAndReset()
         inputField.clearFocus()
         context.getSystemService(InputMethodManager::class.java)
             ?.hideSoftInputFromWindow(inputField.windowToken, 0)
@@ -676,24 +604,6 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             stiffness = SpringForce.STIFFNESS_MEDIUM,
             onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
         )
-    }
-
-    private fun toggleNotificationGroup(groupId: String, position: Int) {
-        val expanded = if (groupId in expandedNotifGroups) {
-            expandedNotifGroups.remove(groupId)
-            false
-        } else {
-            expandedNotifGroups.add(groupId)
-            true
-        }
-        if (position != RecyclerView.NO_POSITION) {
-            adapter.notifyItemChanged(position)
-            if (expanded) {
-                resultsList.post { resultsList.scrollToPosition(position) }
-            }
-        } else {
-            adapter.notifyDataSetChanged()
-        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()

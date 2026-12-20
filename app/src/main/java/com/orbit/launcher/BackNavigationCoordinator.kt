@@ -15,12 +15,14 @@ import com.orbit.launcher.workspace.AppDrawerSheet
 import com.orbit.launcher.workspace.FolderOverlay
 import com.orbit.launcher.workspace.HomeCockpitView
 import com.orbit.launcher.workspace.MindfulPauseOverlay
+import com.orbit.launcher.workspace.PageManagerOverlay
 import kotlin.math.roundToInt
 
 internal enum class PredictiveBackTarget {
     NONE,
     SMARTSPACE_NOTIF,
     WIDGET_PICKER,
+    PAGE_MANAGER,
     MINDFUL,
     PALETTE,
     POPUP_WIDGET,
@@ -40,6 +42,7 @@ internal data class BackNavigationState(
     val currentPagerItem: Int,
     val primaryPageIndex: Int = 0,
     val widgetPickerOpen: Boolean = false,
+    val pageManagerOpen: Boolean = false,
     val drawerSearchActive: Boolean = false,
     val editModeActive: Boolean = false,
     val smartspaceNotifOpen: Boolean = false
@@ -52,6 +55,7 @@ internal object BackTargetResolver {
     fun resolve(state: BackNavigationState): PredictiveBackTarget = when {
         state.smartspaceNotifOpen -> PredictiveBackTarget.SMARTSPACE_NOTIF
         state.widgetPickerOpen -> PredictiveBackTarget.WIDGET_PICKER
+        state.pageManagerOpen -> PredictiveBackTarget.PAGE_MANAGER
         state.mindfulOpen -> PredictiveBackTarget.MINDFUL
         state.paletteOpen -> PredictiveBackTarget.PALETTE
         state.popupWidgetOpen -> PredictiveBackTarget.POPUP_WIDGET
@@ -78,6 +82,7 @@ internal class BackNavigationCoordinator(
     private val folderOverlay: FolderOverlay,
     private val drawerSheet: AppDrawerSheet,
     private val widgetPickerOverlay: WidgetPickerOverlay? = null,
+    private val pageManagerOverlay: PageManagerOverlay? = null,
     private val smartspaceNotifOverlay: SmartspaceNotificationExpansionOverlay? = null,
     private val feedPageEnabledProvider: () -> Boolean,
     private val primaryPageIndexProvider: () -> Int = { 0 },
@@ -98,6 +103,7 @@ internal class BackNavigationCoordinator(
             when (activeTarget) {
                 PredictiveBackTarget.SMARTSPACE_NOTIF -> smartspaceNotifOverlay?.onPredictiveBackStart()
                 PredictiveBackTarget.WIDGET_PICKER -> widgetPickerOverlay?.onPredictiveBackStart()
+                PredictiveBackTarget.PAGE_MANAGER -> pageManagerOverlay?.onPredictiveBackStart()
                 PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackStart()
                 PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackStart()
                 PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackStart()
@@ -118,6 +124,7 @@ internal class BackNavigationCoordinator(
             when (activeTarget) {
                 PredictiveBackTarget.SMARTSPACE_NOTIF -> smartspaceNotifOverlay?.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.WIDGET_PICKER -> widgetPickerOverlay?.onPredictiveBackProgress(p, fromLeft)
+                PredictiveBackTarget.PAGE_MANAGER -> pageManagerOverlay?.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackProgress(p, fromLeft)
@@ -138,6 +145,7 @@ internal class BackNavigationCoordinator(
             when (activeTarget) {
                 PredictiveBackTarget.SMARTSPACE_NOTIF -> smartspaceNotifOverlay?.onPredictiveBackCancel()
                 PredictiveBackTarget.WIDGET_PICKER -> widgetPickerOverlay?.onPredictiveBackCancel()
+                PredictiveBackTarget.PAGE_MANAGER -> pageManagerOverlay?.onPredictiveBackCancel()
                 PredictiveBackTarget.MINDFUL -> mindfulPauseOverlay.onPredictiveBackCancel()
                 PredictiveBackTarget.PALETTE -> paletteOverlay.onPredictiveBackCancel()
                 PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackCancel()
@@ -194,6 +202,7 @@ internal class BackNavigationCoordinator(
             currentPagerItem = pager.currentItem,
             primaryPageIndex = primaryPageIndexProvider(),
             widgetPickerOpen = widgetPickerOverlay?.isOpen == true,
+            pageManagerOpen = pageManagerOverlay?.isOpen == true,
             drawerSearchActive = drawerSheet.isOpen && drawerSheet.hasActiveSearch(),
             editModeActive = homePagesProvider().any { it.isEditMode() || it.isInWidgetPlacementMode() },
             smartspaceNotifOpen = smartspaceNotifOverlay?.isOpen == true

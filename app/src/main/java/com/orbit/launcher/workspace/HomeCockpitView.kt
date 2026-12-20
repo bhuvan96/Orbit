@@ -1395,14 +1395,15 @@ class HomeCockpitView @JvmOverloads constructor(
                                 }
 
                                 // Stacked/scrollable widgets claim vertical swipes eagerly even on slightly angled thumb arcs
-                                interceptDownInWidget && abs(dy) > touchSlop * 0.50f && abs(dy) >= abs(dx) * 0.85f -> {
+                                interceptDownInWidget && abs(dy) > touchSlop * 0.45f && abs(dy) >= abs(dx) * 0.80f -> {
                                     touchMode = TouchMode.WIDGET_VERTICAL
                                     cancelGestureDetector(ev)
                                     parent?.requestDisallowInterceptTouchEvent(true)
                                 }
 
                                 // Inside a stacked widget, require unmistakable horizontal intent before handing off to ViewPager2
-                                interceptDownInWidget && abs(dx) > touchSlop * 1.15f && abs(dx) >= abs(dy) * 1.5f -> {
+                                interceptDownInWidget && widgetViews.values.none { it.isSwipeInFlight() } &&
+                                    abs(dx) > touchSlop * 1.15f && abs(dx) >= abs(dy) * 1.5f -> {
                                     touchMode = TouchMode.HORIZONTAL_PAGER
                                     cancelGestureDetector(ev)
                                     widgetViews.values.forEach { it.cancelAllPendingTouch() }

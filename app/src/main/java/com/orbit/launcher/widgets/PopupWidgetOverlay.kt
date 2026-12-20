@@ -134,14 +134,15 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         this.appWidgetManager = manager
     }
 
-    fun applyPalette(palette: OrbitPalette) {
+    fun applyPalette(palette: OrbitPalette, blurActive: Boolean = OrbitUi.blurEnabled) {
         this.palette = palette
-        scrim.setBackgroundColor(if (palette.isNightMode) 0x80080A0F.toInt() else 0x60EDF0F7.toInt())
+        scrim.setBackgroundColor(OrbitUi.overlayScrimColor(palette, OrbitUi.OverlayScrimStyle.MODAL_CARD, blurActive))
         card.background = OrbitUi.frostedPanelDrawable(
             palette = palette,
             radiusPx = dp(28).toFloat(),
             strokePx = dp(1),
-            elevated = false
+            elevated = false,
+            blurActive = blurActive
         )
         titleView.setTextColor(palette.onSurface)
         changeBtn.background = GradientDrawable().apply {
@@ -259,6 +260,26 @@ class PopupWidgetOverlay @JvmOverloads constructor(
                 }
             }
         )
+    }
+
+    fun finishCloseImmediate() {
+        if (!closing) return
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_Y)
+        PlatformCapabilities.clearRefreshRateHint(this)
+        closing = false
+        visibility = GONE
+        hostStage.removeAllViews()
+        alpha = 1f
+        card.scaleX = 1f
+        card.scaleY = 1f
+        card.translationX = 0f
+        card.translationY = 0f
+        onBlurProgress?.invoke(0f)
+        onClosed?.invoke()
     }
 
     fun onPredictiveBackStart() {

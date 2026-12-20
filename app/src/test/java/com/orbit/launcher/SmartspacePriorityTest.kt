@@ -672,6 +672,7 @@ class SmartspacePriorityTest {
 
         // WidgetStack vertical swipe math (including slightly angled one-handed thumb swipe up)
         assertTrue(WidgetStackSwipeMath.shouldInterceptVertical(dx = 16f, dy = -18f, touchSlopPx = 24f))
+        assertTrue(WidgetStackSwipeMath.shouldInterceptVertical(dx = 20f, dy = -17f, touchSlopPx = 24f))
         assertFalse(WidgetStackSwipeMath.shouldInterceptVertical(dx = 30f, dy = -12f, touchSlopPx = 24f))
         assertTrue(
             WidgetStackSwipeMath.shouldCommitSwipe(
@@ -698,6 +699,37 @@ class SmartspacePriorityTest {
                 velocityY = 500f,
                 stageHeightPx = 540f,
                 minDistanceCapPx = 66f,
+                minFlickDistancePx = 24f
+            )
+        )
+        // Fast 1-frame flick ending directly in ACTION_UP still commits, while taps/horizontal swipes do not
+        assertTrue(
+            WidgetStackSwipeMath.shouldCommitQuickFlickOnUp(
+                dx = 14f,
+                dy = -36f,
+                velocityY = -420f,
+                stageHeightPx = 540f,
+                minDistanceCapPx = 54f,
+                minFlickDistancePx = 24f
+            )
+        )
+        assertFalse(
+            WidgetStackSwipeMath.shouldCommitQuickFlickOnUp(
+                dx = 4f,
+                dy = -6f,
+                velocityY = -100f,
+                stageHeightPx = 540f,
+                minDistanceCapPx = 54f,
+                minFlickDistancePx = 24f
+            )
+        )
+        assertFalse(
+            WidgetStackSwipeMath.shouldCommitQuickFlickOnUp(
+                dx = 60f,
+                dy = -30f,
+                velocityY = -400f,
+                stageHeightPx = 540f,
+                minDistanceCapPx = 54f,
                 minFlickDistancePx = 24f
             )
         )

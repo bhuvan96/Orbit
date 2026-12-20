@@ -216,14 +216,15 @@ class FolderOverlay @JvmOverloads constructor(
         applyPalette(palette)
     }
 
-    fun applyPalette(palette: OrbitPalette) {
+    fun applyPalette(palette: OrbitPalette, blurActive: Boolean = OrbitUi.blurEnabled) {
         this.palette = palette
-        scrim.setBackgroundColor(if (palette.isNightMode) 0x80080A0F.toInt() else 0x60EDF0F7.toInt())
+        scrim.setBackgroundColor(OrbitUi.overlayScrimColor(palette, OrbitUi.OverlayScrimStyle.MODAL_CARD, blurActive))
         card.background = OrbitUi.frostedPanelDrawable(
             palette = palette,
             radiusPx = dp(28).toFloat(),
             strokePx = dp(1),
-            elevated = false
+            elevated = false,
+            blurActive = blurActive
         )
         titleEdit.setTextColor(palette.onSurface)
         updateCoverButtonUi(currentFolder?.isCoverFolder == true)

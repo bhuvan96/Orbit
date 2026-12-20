@@ -43,6 +43,31 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
+ * Pure Kotlin formatter for the compact weather line above the date header.
+ * Shows temperature, condition, and optional rain chance only (omits city, "Nearby", and AQI).
+ */
+object WeatherHeaderFormatter {
+    fun format(
+        temperatureLabel: String,
+        conditionLabel: String,
+        detailLabel: String
+    ): String {
+        val parts = ArrayList<String>(3)
+        if (temperatureLabel.isNotBlank()) parts += temperatureLabel.trim()
+        if (conditionLabel.isNotBlank()) parts += conditionLabel.trim()
+        if (detailLabel.isNotBlank()) {
+            detailLabel.split("•", "·").forEach { raw ->
+                val token = raw.trim()
+                if (token.startsWith("Rain", ignoreCase = true)) {
+                    parts += token
+                }
+            }
+        }
+        return parts.joinToString(" • ")
+    }
+}
+
+/**
  * Pixel "At a Glance+" Smartspace 2.0 header & contextual card strip:
  * - Clean date header
  * - Clean collapse when zero contextual cards exist (no static "Orbit Ready" clutter)
@@ -89,6 +114,7 @@ class SmartspaceView @JvmOverloads constructor(
     var onExpandAppNotifications: ((packageName: String, anchorRectInWindow: Rect) -> Unit)? = null
     var onTogglePinnedNoteDone: ((String) -> Unit)? = null
     var onUnpinNote: ((String) -> Unit)? = null
+    var onOpenWeather: (() -> Unit)? = null
     var onRefreshWeather: (() -> Unit)? = null
 
     init {
@@ -103,8 +129,13 @@ class SmartspaceView @JvmOverloads constructor(
             isFocusable = true
             setPadding(0, dp(2), dp(8), dp(2))
             setOnClickListener {
-                OrbitUi.haptic(it, HapticPreset.TICK)
+                OrbitUi.haptic(it, HapticPreset.TAP)
+                onOpenWeather?.invoke() ?: onRefreshWeather?.invoke()
+            }
+            setOnLongClickListener {
+                OrbitUi.haptic(it, HapticPreset.CONFIRM)
                 onRefreshWeather?.invoke()
+                true
             }
         }
         weatherHeaderIcon.apply {
@@ -414,16 +445,14 @@ class SmartspaceView @JvmOverloads constructor(
             if (touchDelegate != null) touchDelegate = null
             return
         }
-        val line = buildList {
-            add(weather.temperatureLabel)
-            if (weather.conditionLabel.isNotBlank()) add(weather.conditionLabel)
-            if (weather.detailLabel.isNotBlank() && weather.detailLabel != "Tap to refresh") {
-                add(weather.detailLabel)
-            }
-        }.joinToString(" • ")
+        val line = WeatherHeaderFormatter.format(
+            temperatureLabel = weather.temperatureLabel,
+            conditionLabel = weather.conditionLabel,
+            detailLabel = weather.detailLabel
+        )
         weatherHeaderText.text = line
         weatherHeaderRow.contentDescription =
-            "${weather.temperatureLabel} ${weather.conditionLabel} in ${weather.locationLabel}. Tap to refresh weather."
+            "$line. Tap to open Weather, hold to refresh."
         weatherHeaderRow.visibility = VISIBLE
         post { updateWeatherTouchDelegate() }
     }

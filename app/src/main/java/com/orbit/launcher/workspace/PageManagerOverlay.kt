@@ -54,6 +54,7 @@ class PageManagerOverlay @JvmOverloads constructor(
     var onSetPrimaryPage: ((pageId: String) -> Unit)? = null
     var onAddPage: (() -> Unit)? = null
     var onDeletePage: ((pageIndex: Int) -> Unit)? = null
+    var onBlurProgress: ((Float) -> Unit)? = null
     var onDismissed: (() -> Unit)? = null
 
     val isOpen: Boolean get() = open
@@ -104,7 +105,7 @@ class PageManagerOverlay @JvmOverloads constructor(
             }
         }
         headerRow.addView(titleStack, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(12) })
-        headerRow.addView(doneBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(44)))
+        headerRow.addView(doneBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
 
         carouselScroll.apply {
             isHorizontalScrollBarEnabled = false
@@ -133,10 +134,9 @@ class PageManagerOverlay @JvmOverloads constructor(
         rootCol.setPadding(0, topPx + dp(12), 0, bottomPx + dp(16))
     }
 
-    fun applyPalette(newPalette: OrbitPalette) {
+    fun applyPalette(newPalette: OrbitPalette, blurActive: Boolean = OrbitUi.blurEnabled) {
         palette = newPalette
-        val scrim = (0xE6 shl 24) or (palette.surface and 0x00FFFFFF)
-        setBackgroundColor(scrim)
+        setBackgroundColor(OrbitUi.overlayScrimColor(palette, OrbitUi.OverlayScrimStyle.FULL_SHEET, blurActive))
         titleView.setTextColor(palette.onSurface)
         subtitleView.setTextColor(palette.onSurfaceVariant)
         doneBtn.background = OrbitUi.rippleCard(
@@ -154,11 +154,22 @@ class PageManagerOverlay @JvmOverloads constructor(
         currentPageIdx = activePageIndex.coerceIn(0, layout.effectivePages().lastIndex.coerceAtLeast(0))
         renderPages(layout, currentPageIdx)
 
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.TRANSLATION_X)
         visibility = VISIBLE
         alpha = 0f
         rootCol.scaleX = 0.95f
         rootCol.scaleY = 0.95f
-        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        rootCol.translationX = 0f
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            1f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v -> if (open) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) }
+        )
         SpringPhysics.animate(rootCol, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(rootCol, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         bringToFront()
@@ -174,9 +185,79 @@ class PageManagerOverlay @JvmOverloads constructor(
     fun dismiss() {
         if (!open && visibility != VISIBLE) return
         open = false
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+        SpringPhysics.animate(rootCol, DynamicAnimation.SCALE_X, 0.95f, stiffness = SpringForce.STIFFNESS_HIGH)
+        SpringPhysics.animate(rootCol, DynamicAnimation.SCALE_Y, 0.95f, stiffness = SpringForce.STIFFNESS_HIGH)
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            0f,
+            stiffness = SpringForce.STIFFNESS_HIGH,
+            onUpdate = { v -> if (!open) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) },
+            onEnd = { canceled ->
+                if (!canceled && !open) {
+                    visibility = GONE
+                    alpha = 1f
+                    rootCol.scaleX = 1f
+                    rootCol.scaleY = 1f
+                    rootCol.translationX = 0f
+                    onBlurProgress?.invoke(0f)
+                    onDismissed?.invoke()
+                }
+            }
+        )
+    }
+
+    fun dismissImmediate() {
+        val wasVisible = open || visibility == VISIBLE
+        open = false
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.TRANSLATION_X)
         visibility = GONE
-        alpha = 0f
-        onDismissed?.invoke()
+        alpha = 1f
+        rootCol.scaleX = 1f
+        rootCol.scaleY = 1f
+        rootCol.translationX = 0f
+        if (wasVisible) {
+            onBlurProgress?.invoke(0f)
+            onDismissed?.invoke()
+        }
+    }
+
+    fun onPredictiveBackStart() {
+        if (!open) return
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.TRANSLATION_X)
+    }
+
+    fun onPredictiveBackProgress(progress: Float, fromLeftEdge: Boolean) {
+        if (!open) return
+        val p = progress.coerceIn(0f, 1f)
+        val scale = 1f - 0.08f * p
+        rootCol.scaleX = scale
+        rootCol.scaleY = scale
+        rootCol.translationX = (if (fromLeftEdge) 1f else -1f) * dp(24) * p
+        val nextAlpha = (1f - 0.35f * p).coerceIn(0.45f, 1f)
+        alpha = nextAlpha
+        onBlurProgress?.invoke(nextAlpha)
+    }
+
+    fun onPredictiveBackCancel() {
+        if (!open) return
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            1f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v -> if (open) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) }
+        )
+        SpringPhysics.animate(rootCol, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(rootCol, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(rootCol, DynamicAnimation.TRANSLATION_X, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
     }
 
     private fun renderPages(layout: OrbitLayout, activeIdx: Int) {

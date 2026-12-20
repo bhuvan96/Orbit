@@ -290,16 +290,7 @@ class OnlineFeaturesEngine(
                 if (best != null) {
                     val lat = OnlineCachePolicy.roundCoarseCoordinate(best.latitude)
                     val lon = OnlineCachePolicy.roundCoarseCoordinate(best.longitude)
-                    val savedLat = prefs.manualWeatherLat
-                    val savedLon = prefs.manualWeatherLon
-                    val nearSavedCity = savedLat != null && savedLon != null &&
-                        abs(lat - savedLat) <= 0.25 && abs(lon - savedLon) <= 0.25
-                    val label = if (nearSavedCity && prefs.manualWeatherCity.isNotBlank()) {
-                        prefs.manualWeatherCity
-                    } else {
-                        "Nearby"
-                    }
-                    return Triple(lat, lon, label)
+                    return Triple(lat, lon, "")
                 }
             }
         }
@@ -309,7 +300,7 @@ class OnlineFeaturesEngine(
             return Triple(
                 OnlineCachePolicy.roundCoarseCoordinate(manualLat),
                 OnlineCachePolicy.roundCoarseCoordinate(manualLon),
-                prefs.manualWeatherCity.ifBlank { "Saved City" }
+                prefs.manualWeatherCity.trim()
             )
         }
         return null
@@ -377,27 +368,13 @@ class OnlineFeaturesEngine(
                     hourlyPrecip = hourlyPrecip
                 )
 
-                // Best-effort AQI lookup (optional, never blocks weather card)
-                val aqiUrl = String.format(
-                    Locale.US,
-                    "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.2f&longitude=%.2f&current=us_aqi",
-                    lat,
-                    lon
-                )
-                val usAqi = httpGet(aqiUrl)?.let { aqiBody ->
-                    runCatching {
-                        json.parseToJsonElement(aqiBody).jsonObject["current"]
-                            ?.jsonObject?.get("us_aqi")?.jsonPrimitive?.intOrNull
-                    }.getOrNull()
-                }
-
                 CachedWeatherSnapshot(
                     locationLabel = locationLabel,
                     temperatureC = tempC,
                     apparentTempC = feelsC,
                     weatherCode = code,
                     precipitationProbPct = maxRainPct.coerceIn(0, 100),
-                    usAqi = usAqi,
+                    usAqi = null,
                     isDay = isDay,
                     lat = lat,
                     lon = lon,
@@ -528,9 +505,9 @@ class OnlineFeaturesEngine(
             if (cached != null && (now - cached.first) < SUGGEST_CACHE_TTL_MS) {
                 return@withContext cached.second.take(limit)
             }
-        }
-        if (OnlineCachePolicy.isSuggestInBackoff(consecutiveSuggestFailures, lastSuggestFailureMs, now)) {
-            return@withContext emptyList()
+            if (OnlineCachePolicy.isSuggestInBackoff(consecutiveSuggestFailures, lastSuggestFailureMs, now)) {
+                return@withContext emptyList()
+            }
         }
 
         val lang = Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "en"

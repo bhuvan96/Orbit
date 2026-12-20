@@ -665,12 +665,13 @@ class WidgetPickerOverlay @JvmOverloads constructor(
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    fun applyPalette(newPalette: OrbitPalette) {
+    fun applyPalette(newPalette: OrbitPalette, blurActive: Boolean = OrbitUi.blurEnabled) {
         if (previewCacheNightMode != newPalette.isNightMode) {
             previewCacheNightMode = newPalette.isNightMode
             previewCache.evictAll()
         }
         palette = newPalette
+        scrimView.setBackgroundColor(OrbitUi.overlayScrimColor(palette, OrbitUi.OverlayScrimStyle.MODAL_CARD, blurActive))
         val surfaceBg = GradientDrawable().apply {
             cornerRadius = dp(28).toFloat()
             setColor(palette.surface)

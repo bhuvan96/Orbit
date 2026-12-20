@@ -495,7 +495,7 @@ object SmartspacePrioritizer {
             )
         }
 
-        // 4a. Opt-in cached Weather & AQI card (suppressed if stale > 6h)
+        // 4a. Opt-in cached Weather header (suppressed if stale > 6h)
         if (
             prefs.onlineFeaturesEnabled &&
             prefs.onlineWeatherEnabled &&
@@ -508,11 +508,10 @@ object SmartspacePrioritizer {
                 "${weatherSnapshot.temperatureC.roundToInt()}°C"
             }
             val cond = weatherCodeLabel(weatherSnapshot.weatherCode)
-            val details = buildList {
-                if (weatherSnapshot.locationLabel.isNotBlank()) add(weatherSnapshot.locationLabel)
-                weatherSnapshot.precipitationProbPct?.takeIf { it > 0 }?.let { add("Rain $it%") }
-                weatherSnapshot.usAqi?.takeIf { it > 0 }?.let { add("AQI $it") }
-            }.joinToString(" • ").ifBlank { "Tap to refresh" }
+            val details = weatherSnapshot.precipitationProbPct
+                ?.takeIf { it > 0 }
+                ?.let { "Rain $it%" }
+                .orEmpty()
             cards += SmartspaceCard.WeatherCard(
                 locationLabel = weatherSnapshot.locationLabel,
                 temperatureLabel = tempVal,

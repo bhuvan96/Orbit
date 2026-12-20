@@ -57,6 +57,7 @@ import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.search.ClipboardVault
 import com.orbit.launcher.search.CommandPaletteOverlay
 import com.orbit.launcher.search.GoogleSearchHelper
+import com.orbit.launcher.search.SearchCommandActions
 import com.orbit.launcher.search.SnippetManagerSheet
 import com.orbit.launcher.search.SystemCommands
 import com.orbit.launcher.smartspace.OrbitNotificationListener
@@ -79,6 +80,7 @@ import com.orbit.launcher.workspace.FeedPaneView
 import com.orbit.launcher.workspace.FolderOverlay
 import com.orbit.launcher.workspace.HomeCockpitView
 import com.orbit.launcher.workspace.MindfulPauseOverlay
+import com.orbit.launcher.workspace.OverlayCoordinator
 import com.orbit.launcher.workspace.PageIndicatorView
 import com.orbit.launcher.workspace.PageManagerOverlay
 import com.orbit.launcher.workspace.PrivateVaultController
@@ -115,6 +117,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var pageManagerOverlay: PageManagerOverlay
     private lateinit var widgetPickerOverlay: WidgetPickerOverlay
     private lateinit var blurEngine: BlurEngine
+    private lateinit var overlayCoordinator: OverlayCoordinator
     private lateinit var wallpaperDepthEngine: WallpaperDepthEngine
     private lateinit var dragController: WorkspaceDragController
     private lateinit var widgetCoordinator: LauncherWidgetCoordinator
@@ -154,6 +157,7 @@ class LauncherActivity : AppCompatActivity() {
     private var pageManagerDirty: Boolean = true
     private var feedDataDirty: Boolean = true
     private var lastScreenshotPrefEnabled: Boolean? = null
+    private var lastBlurPrefEnabled: Boolean? = null
     private var activeDragAllowsDock: Boolean = false
     private var pendingTapToMove: PendingTapToMove? = null
     private val transientDragPageIds = HashSet<String>()
@@ -297,9 +301,7 @@ class LauncherActivity : AppCompatActivity() {
         popupWidgetOverlay = PopupWidgetOverlay(this)
         mindfulPauseOverlay = MindfulPauseOverlay(this)
         anchoredQuickPopup = AnchoredQuickPopup(this)
-        smartspaceNotifOverlay = SmartspaceNotificationExpansionOverlay(this).apply {
-            onDismissed = { updateHomeGestureExclusion() }
-        }
+        smartspaceNotifOverlay = SmartspaceNotificationExpansionOverlay(this)
         tapToMoveOverlay = TapToMoveOverlay(this)
         pageManagerOverlay = PageManagerOverlay(this)
         widgetPickerOverlay = WidgetPickerOverlay(this)
@@ -434,9 +436,30 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         blurEngine = BlurEngine(this, pager, bottomChrome)
+        blurEngine.attach()
         wallpaperDepthEngine = WallpaperDepthEngine(this, rootFrame)
         blurEngine.setProgressListener { progress ->
             wallpaperDepthEngine.setOverlayProgress(progress)
+        }
+        overlayCoordinator = OverlayCoordinator(
+            drawerSheet = drawerSheet,
+            paletteOverlay = paletteOverlay,
+            folderOverlay = folderOverlay,
+            popupWidgetOverlay = popupWidgetOverlay,
+            mindfulPauseOverlay = mindfulPauseOverlay,
+            pageManagerOverlay = pageManagerOverlay,
+            widgetPickerOverlay = widgetPickerOverlay,
+            smartspaceNotifOverlay = smartspaceNotifOverlay,
+            anchoredQuickPopup = anchoredQuickPopup,
+            tapToMoveOverlay = tapToMoveOverlay,
+            blurEngine = blurEngine,
+            workspaceViews = listOf(pager, bottomChrome),
+            onGestureExclusionChanged = { updateHomeGestureExclusion() }
+        )
+        blurEngine.setAvailabilityListener {
+            if (!isFinishing && !isDestroyed) {
+                applyPaletteToAll(rerenderHomePages = false)
+            }
         }
 
         wireCockpit()
@@ -875,10 +898,7 @@ class LauncherActivity : AppCompatActivity() {
             lastBottomInset = bars.bottom
             bottomChrome.setPadding(dp(16), 0, dp(16), bars.bottom + dp(12))
             feedPane.applySystemInsets(bars.top, bars.bottom)
-            drawerSheet.applySystemInsets(bars.top, bars.bottom)
-            tapToMoveOverlay.applyInsets(bars.top, bars.bottom)
-            pageManagerOverlay.applyInsets(bars.top, bars.bottom)
-            widgetPickerOverlay.applyInsets(bars.top, bars.bottom)
+            overlayCoordinator.applyInsets(bars.top, bars.bottom)
             if (::dragController.isInitialized) dragController.applyTopInset(bars.top)
             applyHomeInsetsToAll()
             insets
@@ -926,6 +946,9 @@ class LauncherActivity : AppCompatActivity() {
         val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
             ?: homePageViews.values.firstOrNull()
         primaryPage?.smartspaceView?.refreshDateHeader()
+        if (::overlayCoordinator.isInitialized) {
+            overlayCoordinator.onResumeSync()
+        }
         // Defer gesture-exclusion updates past the swipe-up-to-Home / PiP settle window
         // so SystemUI's PiP leash animation isn't perturbed on the first resume frame.
         scheduleDeferredHomeGestureExclusion()
@@ -1076,16 +1099,12 @@ class LauncherActivity : AppCompatActivity() {
     override fun onStop() {
         cancelPendingPostFrameActivation()
         if (::dragController.isInitialized) dragController.cancelDrag()
-        if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.dismissImmediate()
-        if (::smartspaceNotifOverlay.isInitialized) smartspaceNotifOverlay.dismissImmediate()
         if (::privateVaultController.isInitialized) privateVaultController.lock()
-        if (::widgetPickerOverlay.isInitialized) widgetPickerOverlay.dismissImmediate()
-        if (::paletteOverlay.isInitialized) paletteOverlay.finishCloseImmediate()
-        if (::folderOverlay.isInitialized) folderOverlay.finishCloseImmediate()
-        if (::mindfulPauseOverlay.isInitialized) mindfulPauseOverlay.finishCloseImmediate()
-        if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {
-            tapToMoveOverlay.dismiss()
-            pendingTapToMove = null
+        if (::overlayCoordinator.isInitialized) {
+            overlayCoordinator.onStopCleanup {
+                pendingTapToMove = null
+                releaseTransientTapToMovePages()
+            }
         }
         if (hasActiveEditMode() || homePageViews.values.any { it.isInWidgetPlacementMode() }) {
             exitAllEditModes()
@@ -1115,6 +1134,7 @@ class LauncherActivity : AppCompatActivity() {
         cancelPendingPostFrameActivation()
         unregisterWallpaperColors?.invoke()
         unregisterWallpaperColors = null
+        if (::blurEngine.isInitialized) blurEngine.destroy()
         if (::dragController.isInitialized) dragController.destroy()
         super.onDestroy()
     }
@@ -1180,43 +1200,7 @@ class LauncherActivity : AppCompatActivity() {
             clipboardVault
         )
 
-        val setOverlaysOpenState: (Boolean) -> Unit = { open ->
-            val imp = if (open) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            pager.importantForAccessibility = imp
-            bottomChrome.importantForAccessibility = imp
-        }
-
-        val updateBlur: () -> Unit = {
-            val anyOpen = hasAnyOverlayOpen()
-            setOverlaysOpenState(anyOpen)
-            blurEngine.setProgress(if (anyOpen) 1f else 0f)
-            updateHomeGestureExclusion()
-        }
-
-        fun makeOverlayBlurProgress(otherOpenProvider: () -> Boolean): (Float) -> Unit = { p ->
-            val otherOpen = otherOpenProvider()
-            setOverlaysOpenState(p > 0f || otherOpen)
-            val resolved = HomeDragMath.resolveOverlayBlurProgress(
-                requestedProgress = p,
-                otherNonClosingOverlayOpen = otherOpen
-            )
-            blurEngine.setProgress(resolved)
-            updateHomeGestureExclusion()
-        }
-
-        drawerSheet.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludeDrawer = true) }
-        drawerSheet.onClosed = updateBlur
-        paletteOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludePalette = true) }
-        paletteOverlay.onClosed = updateBlur
-        folderOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludeFolder = true) }
-        folderOverlay.onClosed = updateBlur
-        popupWidgetOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludePopupWidget = true) }
-        popupWidgetOverlay.onClosed = updateBlur
-        mindfulPauseOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludeMindful = true) }
-        mindfulPauseOverlay.onClosed = updateBlur
-        pageManagerOverlay.onDismissed = updateBlur
-        widgetPickerOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludeWidgetPicker = true) }
-        widgetPickerOverlay.onClosed = updateBlur
+        overlayCoordinator.wireLifecycleCallbacks()
         pageManagerOverlay.onSelectPage = { idx ->
             val homeStart = if (feedPageEnabled) 1 else 0
             val safe = idx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
@@ -1278,29 +1262,33 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.onSelectFocusMode = { mode ->
             graph.store.updatePrefs { it.copy(focusMode = mode) }
         }
-        paletteOverlay.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
-        paletteOverlay.onSelectFocusMode = { mode ->
-            graph.store.updatePrefs { it.copy(focusMode = mode) }
-            Toast.makeText(this, "Focus: ${FocusModeFilter.label(mode)}", Toast.LENGTH_SHORT).show()
-        }
-        paletteOverlay.onCycleFocusMode = { cycleFocusMode() }
-        paletteOverlay.onToggleEditMode = { toggleCurrentHomeEditMode() }
-        paletteOverlay.onJumpToPage = { pageIdx ->
-            val homeStart = if (feedPageEnabled) 1 else 0
-            val safe = pageIdx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
-            pager.setCurrentItem(homeStart + safe, true)
-        }
-        paletteOverlay.onOpenFeed = { openFeedPage() }
-        paletteOverlay.onOpenDrawer = { openDrawerSheet() }
-        paletteOverlay.onPinShortcut = { shortcutInfo -> workspaceActions.pinShortcutToHome(shortcutInfo) }
+        val sharedSearchActions = SearchCommandActions(
+            onOpenAudioOutput = { workspaceActions.openAudioSheet() },
+            onSelectFocusMode = { mode ->
+                graph.store.updatePrefs { it.copy(focusMode = mode) }
+                Toast.makeText(this, "Focus: ${FocusModeFilter.label(mode)}", Toast.LENGTH_SHORT).show()
+            },
+            onCycleFocusMode = { cycleFocusMode() },
+            onToggleEditMode = { toggleCurrentHomeEditMode() },
+            onJumpToPage = { pageIdx ->
+                val homeStart = if (feedPageEnabled) 1 else 0
+                val safe = pageIdx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
+                pager.setCurrentItem(homeStart + safe, true)
+            },
+            onOpenFeed = { openFeedPage() },
+            onOpenDrawer = { openDrawerSheet() },
+            onOpenPrivateVault = { privateVaultController.requestUnlock() },
+            onManageSnippets = {
+                SnippetManagerSheet.show(this, OrbitTheme.resolve(this), graph.store)
+            },
+            onPinShortcut = { shortcutInfo -> workspaceActions.pinShortcutToHome(shortcutInfo) },
+            onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) }
+        )
+        paletteOverlay.setCommandActions(sharedSearchActions)
         paletteOverlay.onSaveClipToNote = { text ->
             graph.store.addQuickNote(text, isTask = false)
         }
-        paletteOverlay.onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) }
-        paletteOverlay.onOpenPrivateVault = { privateVaultController.requestUnlock() }
-        paletteOverlay.onManageSnippets = {
-            SnippetManagerSheet.show(this, OrbitTheme.resolve(this), graph.store)
-        }
+        drawerSheet.setCommandActions(sharedSearchActions)
         smartspaceNotifOverlay.isPackageInDigest = { pkg ->
             pkg in graph.store.prefs.value.digestOnlyPackages
         }
@@ -1316,21 +1304,6 @@ class LauncherActivity : AppCompatActivity() {
                 Toast.LENGTH_SHORT
             ).show()
         }
-
-        drawerSheet.onOpenAudioOutput = { workspaceActions.openAudioSheet() }
-        drawerSheet.onSelectFocusMode = { mode ->
-            graph.store.updatePrefs { it.copy(focusMode = mode) }
-            Toast.makeText(this, "Focus: ${FocusModeFilter.label(mode)}", Toast.LENGTH_SHORT).show()
-        }
-        drawerSheet.onCycleFocusMode = { cycleFocusMode() }
-        drawerSheet.onToggleEditMode = { toggleCurrentHomeEditMode() }
-        drawerSheet.onJumpToPage = { pageIdx ->
-            val homeStart = if (feedPageEnabled) 1 else 0
-            val safe = pageIdx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
-            pager.setCurrentItem(homeStart + safe, true)
-        }
-        drawerSheet.onOpenFeed = { openFeedPage() }
-        drawerSheet.onPinShortcut = { shortcutInfo -> workspaceActions.pinShortcutToHome(shortcutInfo) }
 
         feedPane.onAddQuickNote = { text, isTask, attachmentPaths ->
             graph.store.addQuickNote(text, isTask, attachmentPaths)
@@ -1698,6 +1671,9 @@ class LauncherActivity : AppCompatActivity() {
         }
         view.smartspaceView.onTogglePinnedNoteDone = { id -> graph.store.toggleNoteDone(id) }
         view.smartspaceView.onUnpinNote = { id -> graph.store.toggleNotePinned(id) }
+        view.smartspaceView.onOpenWeather = {
+            openPixelWeather()
+        }
         view.smartspaceView.onRefreshWeather = {
             lifecycleScope.launch {
                 val ok = graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
@@ -2123,15 +2099,18 @@ class LauncherActivity : AppCompatActivity() {
                         val iconStyleChanged = graph.iconPipeline.updateStyle(
                             IconRenderStyle.from(effPrefs, currentPalette)
                         )
+                        val blurPrefChanged = lastBlurPrefEnabled != payload.prefs.blurEnabled
+                        lastBlurPrefEnabled = payload.prefs.blurEnabled
                         blurEngine.setEnabled(payload.prefs.blurEnabled)
                         if (::wallpaperDepthEngine.isInitialized) {
                             wallpaperDepthEngine.setParallaxEnabled(payload.prefs.wallpaperParallaxEnabled)
                             wallpaperDepthEngine.setZoomEnabled(payload.prefs.blurEnabled)
                         }
-                        if (iconStyleChanged) {
-                            drawerSheet.applyTheme(currentPalette, effPrefs)
-                            paletteOverlay.applyTheme(currentPalette, effPrefs)
-                            dockView.applyPalette(currentPalette)
+                        if (iconStyleChanged || blurPrefChanged) {
+                            overlayCoordinator.applyThemeAndPalette(currentPalette, effPrefs)
+                            if (iconStyleChanged) {
+                                dockView.applyPalette(currentPalette)
+                            }
                         }
                         val pages = payload.layout.effectivePages()
                         currentHomePageCount = pages.size
@@ -2360,16 +2339,9 @@ class LauncherActivity : AppCompatActivity() {
         if (::editBottomBar.isInitialized) editBottomBar.applyPalette(palette)
         pageIndicatorView.applyPalette(palette)
         feedPane.applyPalette(palette)
-        drawerSheet.applyTheme(palette, prefs)
-        paletteOverlay.applyTheme(palette, prefs)
-        folderOverlay.applyPalette(palette)
-        popupWidgetOverlay.applyPalette(palette)
-        mindfulPauseOverlay.applyPalette(palette)
-        if (::anchoredQuickPopup.isInitialized) anchoredQuickPopup.applyPalette(palette)
-        if (::smartspaceNotifOverlay.isInitialized) smartspaceNotifOverlay.applyPalette(palette)
-        if (::tapToMoveOverlay.isInitialized) tapToMoveOverlay.applyPalette(palette)
-        if (::pageManagerOverlay.isInitialized) pageManagerOverlay.applyPalette(palette)
-        if (::widgetPickerOverlay.isInitialized) widgetPickerOverlay.applyPalette(palette)
+        if (::overlayCoordinator.isInitialized) {
+            overlayCoordinator.applyThemeAndPalette(palette, prefs)
+        }
         if (::dragController.isInitialized) {
             dragController.applyPalette(palette)
         }
@@ -2517,23 +2489,8 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun hasActiveEditMode(): Boolean = homePageViews.values.any { it.isEditMode() }
 
-    private fun hasAnyOverlayOpen(
-        excludeDrawer: Boolean = false,
-        excludePopupWidget: Boolean = false,
-        excludePalette: Boolean = false,
-        excludeFolder: Boolean = false,
-        excludeMindful: Boolean = false,
-        excludeWidgetPicker: Boolean = false
-    ): Boolean =
-        (!excludeDrawer && drawerSheet.isOpen) ||
-            (!excludePalette && paletteOverlay.isOpen) ||
-            (!excludeFolder && folderOverlay.isOpen) ||
-            (!excludePopupWidget && popupWidgetOverlay.isOpen) ||
-            (!excludeMindful && mindfulPauseOverlay.isOpen) ||
-            (::smartspaceNotifOverlay.isInitialized && smartspaceNotifOverlay.isOpen) ||
-            (::pageManagerOverlay.isInitialized && pageManagerOverlay.isOpen) ||
-            (!excludeWidgetPicker && ::widgetPickerOverlay.isInitialized && widgetPickerOverlay.isOpen) ||
-            (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive)
+    private fun hasAnyOverlayOpen(): Boolean =
+        ::overlayCoordinator.isInitialized && overlayCoordinator.hasAnyOpen()
 
     private fun updateHomeGestureExclusion() {
         val w = rootFrame.width
@@ -3047,50 +3004,17 @@ class LauncherActivity : AppCompatActivity() {
         updateHomeGestureExclusion()
     }
 
-    private fun closeOverlaysAboveDrawer(): Boolean {
-        var closed = false
-        if (::anchoredQuickPopup.isInitialized && anchoredQuickPopup.isOpen) {
-            anchoredQuickPopup.dismissImmediate()
-            closed = true
-        }
-        if (::smartspaceNotifOverlay.isInitialized && smartspaceNotifOverlay.isOpen) {
-            smartspaceNotifOverlay.dismiss()
-            closed = true
-        }
-        if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {
-            tapToMoveOverlay.dismiss()
-            pendingTapToMove = null
-            releaseTransientTapToMovePages()
-            updateBottomChromeForEditMode()
-            closed = true
-        }
-        if (::pageManagerOverlay.isInitialized && pageManagerOverlay.isOpen) {
-            pageManagerOverlay.dismiss()
-            closed = true
-        }
-        if (::widgetPickerOverlay.isInitialized && widgetPickerOverlay.isOpen) {
-            widgetPickerOverlay.dismiss()
-            closed = true
-        }
-        if (mindfulPauseOverlay.isOpen) { mindfulPauseOverlay.close(); closed = true }
-        if (paletteOverlay.isOpen) { paletteOverlay.close(); closed = true }
-        if (popupWidgetOverlay.isOpen) { popupWidgetOverlay.close(); closed = true }
-        if (folderOverlay.isOpen) { folderOverlay.close(); closed = true }
-        if (closed) updateHomeGestureExclusion()
-        return closed
+    private fun clearTapToMoveState() {
+        pendingTapToMove = null
+        releaseTransientTapToMovePages()
+        updateBottomChromeForEditMode()
     }
 
-    private fun closeAllOverlays(): Boolean {
-        var closed = closeOverlaysAboveDrawer()
-        if (drawerSheet.isOpen) {
-            drawerSheet.close()
-            closed = true
-        }
-        if (closed) {
-            updateHomeGestureExclusion()
-        }
-        return closed
-    }
+    private fun closeOverlaysAboveDrawer(): Boolean =
+        overlayCoordinator.closeOverlaysAboveDrawer { clearTapToMoveState() }
+
+    private fun closeAllOverlays(): Boolean =
+        overlayCoordinator.closeAllOverlays { clearTapToMoveState() }
 
     private fun setupBackNavigation() {
         val coordinator = BackNavigationCoordinator(
@@ -3101,6 +3025,7 @@ class LauncherActivity : AppCompatActivity() {
             folderOverlay = folderOverlay,
             drawerSheet = drawerSheet,
             widgetPickerOverlay = widgetPickerOverlay,
+            pageManagerOverlay = pageManagerOverlay,
             smartspaceNotifOverlay = smartspaceNotifOverlay,
             feedPageEnabledProvider = { feedPageEnabled },
             primaryPageIndexProvider = { graph.store.layout.value.primaryPageIndex() },
@@ -3111,6 +3036,29 @@ class LauncherActivity : AppCompatActivity() {
         )
         onBackPressedDispatcher.addCallback(this, coordinator.createCallback())
         updateHomeGestureExclusion()
+    }
+
+    private fun openPixelWeather() {
+        val candidates = listOfNotNull(
+            packageManager.getLaunchIntentForPackage(PIXEL_WEATHER_PACKAGE),
+            Intent(Intent.ACTION_VIEW, Uri.parse("dynact://velour/weather/ProxyActivity")).apply {
+                setPackage("com.google.android.googlequicksearchbox")
+            },
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_WEATHER),
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=weather"))
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val canResolve = intent.`package` == PIXEL_WEATHER_PACKAGE ||
+                intent.resolveActivity(packageManager) != null
+            if (canResolve && runCatching { startActivity(intent) }.isSuccess) {
+                lifecycleScope.launch {
+                    graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false)
+                }
+                return
+            }
+        }
+        Toast.makeText(this, "Weather app unavailable", Toast.LENGTH_SHORT).show()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
@@ -3128,5 +3076,6 @@ class LauncherActivity : AppCompatActivity() {
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val HOME_SETTLE_DELAY_MS = 240L
+        const val PIXEL_WEATHER_PACKAGE = "com.google.android.apps.weather"
     }
 }

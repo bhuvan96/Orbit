@@ -47,13 +47,12 @@ import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SmartAppPredictor
 import com.orbit.launcher.core.SpringPhysics
-import com.orbit.launcher.search.CommandPaletteAdapter
 import com.orbit.launcher.search.CommandPaletteEngine
-import com.orbit.launcher.search.CommandPaletteExecutor
-import com.orbit.launcher.search.InlineCompletionResolver
 import com.orbit.launcher.search.InlineGhostEditText
 import com.orbit.launcher.search.QuickCaptureStore
+import com.orbit.launcher.search.SearchCommandActions
 import com.orbit.launcher.search.SearchResult
+import com.orbit.launcher.search.SharedSearchSession
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -106,7 +105,6 @@ class AppDrawerSheet @JvmOverloads constructor(
     private val adapter = DrawerAdapter()
     private val frequentTilePool = ArrayList<IconTileView>(5)
     private val searchAppTilePool = ArrayList<IconTileView>(4)
-    private val expandedNotifGroups = HashSet<String>()
 
     private var selectedProfile = ProfileKind.PERSONAL
     private var snapshot = CatalogSnapshot()
@@ -120,16 +118,9 @@ class AppDrawerSheet @JvmOverloads constructor(
     private var prefs = OrbitPrefs()
     private var palette = OrbitTheme.resolve(context)
     private var iconPipeline: IconPipeline? = null
-    private var commandEngine: CommandPaletteEngine? = null
-    private var appLauncher: AppLauncher? = null
-    private var quickCaptureStore: QuickCaptureStore? = null
-    private var appCatalog: AppCatalog? = null
 
     private var visibleEntries: List<AppEntry> = emptyList()
     private var frequentEntries: List<AppEntry> = emptyList()
-    private var currentSearchResults: List<SearchResult> = emptyList()
-    private var lastSearchQuery: String = ""
-    private var lastInlineCompletion: String? = null
     private var lastAppliedThemeKey: Int = 0
     private var lastProfileChipKey: Int = 0
 
@@ -158,57 +149,17 @@ class AppDrawerSheet @JvmOverloads constructor(
     var onOpenSettings: (() -> Unit)? = null
     var onTogglePrivateSpace: ((Boolean) -> Unit)? = null
     var onClosed: (() -> Unit)? = null
-    var onOpenAudioOutput: (() -> Unit)? = null
-    var onSelectFocusMode: ((FocusMode) -> Unit)? = null
-    var onCycleFocusMode: (() -> Unit)? = null
-    var onToggleEditMode: (() -> Unit)? = null
-    var onJumpToPage: ((Int) -> Unit)? = null
-    var onOpenFeed: (() -> Unit)? = null
-    var onPinShortcut: ((ShortcutInfo) -> Unit)? = null
 
     private var closing = false
     val isOpen: Boolean get() = visibility == VISIBLE && !closing
 
-    private val searchExecutor = CommandPaletteExecutor(
+    private val searchSession = SharedSearchSession(
         context = context,
-        appLauncherProvider = { appLauncher },
-        quickCaptureStoreProvider = { quickCaptureStore },
-        appCatalogProvider = { appCatalog },
-        onClose = { close() },
-        onToggleNotificationGroup = { groupId ->
-            toggleNotificationGroup(groupId, searchAdapter.indexOf(groupId))
-        },
-        onOpenAudioOutputProvider = { onOpenAudioOutput },
-        onSelectFocusModeProvider = { onSelectFocusMode },
-        onCycleFocusModeProvider = { onCycleFocusMode },
-        onToggleEditModeProvider = { onToggleEditMode },
-        onJumpToPageProvider = { onJumpToPage },
-        onOpenFeedProvider = { onOpenFeed },
-        onOpenDrawerProvider = { { clearInlineSearch(hideKeyboard = true) } },
-        onLaunchAppProvider = { onAppClick }
-    )
-
-    private val searchAdapter: CommandPaletteAdapter = CommandPaletteAdapter(
         paletteProvider = { palette },
-        iconPipelineProvider = { iconPipeline },
-        findAppByPackage = { pkg, userSerial -> searchExecutor.findAppByPackage(pkg, userSerial) },
-        isGroupExpanded = { it in expandedNotifGroups },
-        onResultClick = { item, anchor -> searchExecutor.executeResult(item, anchor) },
-        onToggleNotificationGroup = { groupId, position -> toggleNotificationGroup(groupId, position) },
-        onExpandedNotificationClick = { entry, groupDismissKeys ->
-            searchExecutor.executeExpandedNotification(entry, groupDismissKeys)
-        },
-        onPinShortcutResult = { result ->
-            onPinShortcut?.invoke(result.shortcut)
-            close()
-        },
-        onFillSuggestion = { suggestion ->
-            val current = searchInput.text?.toString().orEmpty()
-            val filled = InlineCompletionResolver.formatFilledSuggestion(current, suggestion)
-            searchInput.setText(filled)
-            searchInput.setSelection(filled.length)
-            searchInput.requestFocus()
-        }
+        inputProvider = { searchInput },
+        resultsListProvider = { searchResultsRecycler },
+        onCloseSurface = { close() },
+        drawerOverrideAction = { clearInlineSearch(hideKeyboard = true) }
     )
 
     init {
@@ -320,7 +271,7 @@ class AppDrawerSheet @JvmOverloads constructor(
                 reverseLayout = true
                 stackFromEnd = false
             }
-            adapter = searchAdapter
+            adapter = searchSession.adapter
             itemAnimator = null
             overScrollMode = OVER_SCROLL_NEVER
             isVerticalFadingEdgeEnabled = true
@@ -466,9 +417,7 @@ class AppDrawerSheet @JvmOverloads constructor(
                     actionId == EditorInfo.IME_ACTION_GO ||
                     (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
                 if (isSubmit) {
-                    CommandPaletteExecutor.selectPrimaryGoResult(currentSearchResults)?.let { hit ->
-                        searchExecutor.executeResult(hit, searchRow)
-                    }
+                    searchSession.executePrimaryGo(searchRow)
                     true
                 } else {
                     false
@@ -515,9 +464,9 @@ class AppDrawerSheet @JvmOverloads constructor(
         }
         searchRow.addView(searchIcon)
         searchRow.addView(searchInput, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        searchRow.addView(slashBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(2) })
-        searchRow.addView(clearSearchBtn, LinearLayout.LayoutParams(dp(44), dp(48)))
-        searchRow.addView(settingsBtn, LinearLayout.LayoutParams(dp(44), dp(48)))
+        searchRow.addView(slashBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(2) })
+        searchRow.addView(clearSearchBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+        searchRow.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         bottomThumbChrome.addView(
             searchRow,
             LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
@@ -556,6 +505,7 @@ class AppDrawerSheet @JvmOverloads constructor(
 
     fun attach(iconPipeline: IconPipeline) {
         this.iconPipeline = iconPipeline
+        searchSession.setIconPipeline(iconPipeline)
     }
 
     fun attachSearch(
@@ -564,10 +514,17 @@ class AppDrawerSheet @JvmOverloads constructor(
         quickCaptureStore: QuickCaptureStore,
         appCatalog: AppCatalog
     ) {
-        this.commandEngine = engine
-        this.appLauncher = appLauncher
-        this.quickCaptureStore = quickCaptureStore
-        this.appCatalog = appCatalog
+        searchSession.attach(
+            engine = engine,
+            appLauncher = appLauncher,
+            iconPipeline = iconPipeline,
+            quickCaptureStore = quickCaptureStore,
+            appCatalog = appCatalog
+        )
+    }
+
+    fun setCommandActions(actions: SearchCommandActions) {
+        searchSession.setActions(actions)
     }
 
     fun hasActiveSearch(): Boolean =
@@ -591,15 +548,10 @@ class AppDrawerSheet @JvmOverloads constructor(
     }
 
     private fun clearInlineSearch(hideKeyboard: Boolean) {
-        commandEngine?.cancel()
-        expandedNotifGroups.clear()
-        currentSearchResults = emptyList()
-        lastSearchQuery = ""
-        searchAdapter.submit(emptyList())
+        searchSession.cancelAndReset()
+        searchSession.adapter.submit(emptyList())
         searchAppsRow.removeAllViews()
         searchAppsCard.visibility = GONE
-        lastInlineCompletion = null
-        searchInput.setGhostSuffix(null)
         if (!searchInput.text.isNullOrEmpty()) {
             searchInput.setText("")
         }
@@ -618,12 +570,9 @@ class AppDrawerSheet @JvmOverloads constructor(
         if (!changed) return
         lastAppliedThemeKey = themeKey
 
-        val bgAlpha = when {
-            !prefs.blurEnabled -> if (palette.isNightMode) 0xF0 else 0xF4
-            palette.isNightMode -> 0xB4
-            else -> 0xC4
-        }
-        bgView.setBackgroundColor((bgAlpha shl 24) or (palette.surface and 0x00FFFFFF))
+        bgView.setBackgroundColor(
+            OrbitUi.overlayScrimColor(palette, OrbitUi.OverlayScrimStyle.FULL_SHEET, prefs.blurEnabled)
+        )
         dragHandle.background = GradientDrawable().apply {
             cornerRadius = dp(2).toFloat()
             setColor((0x66 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
@@ -684,9 +633,7 @@ class AppDrawerSheet @JvmOverloads constructor(
             if (adapter.itemCount > 0) {
                 adapter.notifyItemRangeChanged(0, adapter.itemCount)
             }
-            if (searchAdapter.itemCount > 0) {
-                searchAdapter.notifyItemRangeChanged(0, searchAdapter.itemCount)
-            }
+            searchSession.notifyThemeChanged()
         }
     }
 
@@ -851,6 +798,11 @@ class AppDrawerSheet @JvmOverloads constructor(
         contentCol.alpha = 1f
         onBlurProgress?.invoke(0f)
         onClosed?.invoke()
+    }
+
+    fun finishCloseImmediate() {
+        if (!closing) return
+        closeForDrag()
     }
 
     fun onPredictiveBackStart() {
@@ -1037,36 +989,21 @@ class AppDrawerSheet @JvmOverloads constructor(
     }
 
     private fun handleQueryChanged(query: String) {
-        if (query != lastSearchQuery) {
-            expandedNotifGroups.clear()
-            lastSearchQuery = query
-        }
         syncChromeVisibility()
         if (query.isBlank()) {
-            commandEngine?.cancel()
-            currentSearchResults = emptyList()
-            lastInlineCompletion = null
-            searchInput.setGhostSuffix(null)
-            searchAdapter.submit(emptyList())
+            searchSession.cancelAndReset()
+            searchSession.adapter.submit(emptyList())
             searchAppsRow.removeAllViews()
             searchAppsCard.visibility = GONE
             return
         }
-        commandEngine?.search(query) { results ->
+        searchSession.search(query) { results ->
             renderInlineSearchResults(results)
         }
     }
 
     private fun renderInlineSearchResults(results: List<SearchResult>) {
-        currentSearchResults = results
-        val rawInput = searchInput.text?.toString().orEmpty()
-        val suffix = InlineCompletionResolver.resolveSuffix(
-            rawInput = rawInput,
-            results = results,
-            previousFullCompletion = lastInlineCompletion
-        )
-        lastInlineCompletion = if (suffix != null) rawInput + suffix else null
-        searchInput.setGhostSuffix(suffix)
+        searchSession.applyInlineCompletion(results)
         val appHits = results.filterIsInstance<SearchResult.AppResult>()
         val topAppStrip = appHits.take(4)
         val overflowApps = if (appHits.size > 4) appHits.drop(4) else emptyList()
@@ -1074,11 +1011,11 @@ class AppDrawerSheet @JvmOverloads constructor(
 
         bindSearchAppsStrip(topAppStrip)
         if (otherHits.isEmpty()) {
-            searchAdapter.submit(emptyList())
+            searchSession.adapter.submit(emptyList())
             searchResultsRecycler.visibility = INVISIBLE
         } else {
             searchResultsRecycler.visibility = VISIBLE
-            searchAdapter.submit(otherHits)
+            searchSession.adapter.submit(otherHits)
             searchResultsRecycler.scrollToPosition(0)
         }
     }
@@ -1118,7 +1055,7 @@ class AppDrawerSheet @JvmOverloads constructor(
                     armedTile = tile
                 }
             }
-            tile.onClick = { searchExecutor.executeResult(item, tile) }
+            tile.onClick = { searchSession.executeResult(item, tile) }
             tile.onLongPress = { onAppLongPress?.invoke(item.entry, tile) }
             tile.onSwipeUp = { onAppSwipeUp?.invoke(item.entry, tile) }
             searchAppsRow.addView(tile, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -1287,24 +1224,6 @@ class AppDrawerSheet @JvmOverloads constructor(
             tile.onLongPress = { onAppLongPress?.invoke(entry, tile) }
             tile.onSwipeUp = { onAppSwipeUp?.invoke(entry, tile) }
             frequentRow.addView(tile, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        }
-    }
-
-    private fun toggleNotificationGroup(groupId: String, position: Int) {
-        val expanded = if (groupId in expandedNotifGroups) {
-            expandedNotifGroups.remove(groupId)
-            false
-        } else {
-            expandedNotifGroups.add(groupId)
-            true
-        }
-        if (position != RecyclerView.NO_POSITION) {
-            searchAdapter.notifyItemChanged(position)
-            if (expanded) {
-                searchResultsRecycler.post { searchResultsRecycler.scrollToPosition(position) }
-            }
-        } else if (searchAdapter.itemCount > 0) {
-            searchAdapter.notifyItemRangeChanged(0, searchAdapter.itemCount)
         }
     }
 

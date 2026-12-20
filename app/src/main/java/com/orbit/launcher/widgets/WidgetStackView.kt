@@ -8,6 +8,7 @@ import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.util.SizeF
@@ -54,7 +55,7 @@ object WidgetStackSwipeMath {
     fun shouldInterceptVertical(dx: Float, dy: Float, touchSlopPx: Float): Boolean {
         val absDx = abs(dx)
         val absDy = abs(dy)
-        return absDy > touchSlopPx * 0.6f && absDy >= absDx * 0.95f
+        return absDy > touchSlopPx * 0.48f && absDy >= absDx * 0.80f
     }
 
     fun isInSwipeEdgeRail(
@@ -75,13 +76,33 @@ object WidgetStackSwipeMath {
         stageHeightPx: Float,
         minDistanceCapPx: Float,
         minFlickDistancePx: Float,
-        minFlickVelocityPxPerSec: Float = 380f
+        minFlickVelocityPxPerSec: Float = 260f
     ): Boolean {
         val absDy = abs(rawDy)
         val distThreshold = (stageHeightPx * 0.14f).coerceIn(minFlickDistancePx * 1.5f, minDistanceCapPx)
         if (absDy >= distThreshold) return true
         val velocityAgrees = (velocityY < 0f && rawDy < 0f) || (velocityY > 0f && rawDy > 0f)
         return velocityAgrees && abs(velocityY) >= minFlickVelocityPxPerSec && absDy >= minFlickDistancePx
+    }
+
+    fun shouldCommitQuickFlickOnUp(
+        dx: Float,
+        dy: Float,
+        velocityY: Float,
+        stageHeightPx: Float,
+        minDistanceCapPx: Float,
+        minFlickDistancePx: Float
+    ): Boolean {
+        val absDx = abs(dx)
+        val absDy = abs(dy)
+        if (absDy < minFlickDistancePx || absDy < absDx * 0.80f) return false
+        return shouldCommitSwipe(
+            rawDy = dy,
+            velocityY = velocityY,
+            stageHeightPx = stageHeightPx,
+            minDistanceCapPx = minDistanceCapPx,
+            minFlickDistancePx = minFlickDistancePx
+        )
     }
 }
 
@@ -124,6 +145,8 @@ class WidgetStackView @JvmOverloads constructor(
     private var downY = 0f
     private var lastMoveDy = 0f
     private var trackingSwipe = false
+    private var lastLocalCycleAtMs = 0L
+    private var lastLocalCycleIndex = -1
 
     var onAddWidgetRequested: (() -> Unit)? = null
     var onCycleWidget: ((Int) -> Unit)? = null
@@ -348,6 +371,15 @@ class WidgetStackView @JvmOverloads constructor(
     fun syncActiveIndexFromStore(activeIndex: Int) {
         if (trackingSwipe || config.widgetIds.isEmpty()) return
         val safeIndex = activeIndex.coerceIn(0, config.widgetIds.lastIndex)
+        if (lastLocalCycleIndex >= 0) {
+            if (safeIndex == lastLocalCycleIndex) {
+                lastLocalCycleIndex = -1
+            } else if ((SystemClock.uptimeMillis() - lastLocalCycleAtMs) < 400L) {
+                return
+            } else {
+                lastLocalCycleIndex = -1
+            }
+        }
         if (safeIndex == config.activeIndex && config.widgetIds[safeIndex] == activeWidgetId) return
         config = config.copy(activeIndex = safeIndex)
         showWidget(config.widgetIds[safeIndex], animateDirection = 0)
@@ -362,15 +394,10 @@ class WidgetStackView @JvmOverloads constructor(
 
     override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
         if (config.widgetIds.size > 1 && disallowIntercept) {
-            // Keep parent ViewPager2 out of the way, but don't let an inner RemoteViews
-            // ListView/ScrollView block WidgetStackView.onInterceptTouchEvent unless it
-            // can genuinely scroll at the touch point in the active vertical direction.
+            // Keep parent ViewPager2 out of the way, and never let inner RemoteViews
+            // ListView/ScrollView lock out WidgetStackView's vertical stack swipes.
             parent?.requestDisallowInterceptTouchEvent(true)
-            val dyInt = lastMoveDy.toInt()
-            val canChildScroll = dyInt != 0 &&
-                !isInEdgeSwipeRail(downX, downY) &&
-                (activeHostView?.canScrollVerticallyAt(downX - widgetStage.left, downY - widgetStage.top, dyInt) == true)
-            if (!canChildScroll) return
+            return
         }
         super.requestDisallowInterceptTouchEvent(disallowIntercept)
     }
@@ -504,15 +531,13 @@ class WidgetStackView @JvmOverloads constructor(
                 val dy = ev.getY(pIdx) - downY
                 lastMoveDy = dy
                 if (WidgetStackSwipeMath.shouldInterceptVertical(dx, dy, touchSlop.toFloat())) {
-                    if (!canActiveWidgetScrollForSwipe(dy)) {
-                        trackingSwipe = true
-                        activeHostView?.let { hv ->
-                            hv.cancelLongPressCheck()
-                            cancelHostSprings(hv)
-                        }
-                        parent?.requestDisallowInterceptTouchEvent(true)
-                        return true
+                    trackingSwipe = true
+                    activeHostView?.let { hv ->
+                        hv.cancelLongPressCheck()
+                        cancelHostSprings(hv)
                     }
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
                 } else if (abs(dx) > touchSlop * 0.9f && abs(dx) >= abs(dy) * 1.4f) {
                     activeHostView?.cancelLongPressCheck()
                 }
@@ -530,7 +555,34 @@ class WidgetStackView @JvmOverloads constructor(
                 }
             }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                val pIdx = ev.findPointerIndex(activePointerId).takeIf { it >= 0 } ?: 0
+                val dx = ev.getX(pIdx) - downX
+                val dy = ev.getY(pIdx) - downY
+                velocityTracker?.addMovement(ev)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vy = velocityTracker?.yVelocity ?: 0f
+                val stageH = widgetStage.height.takeIf { it > 0 }?.toFloat() ?: dp(180).toFloat()
+                val commitFastFlick = WidgetStackSwipeMath.shouldCommitQuickFlickOnUp(
+                    dx = dx,
+                    dy = dy,
+                    velocityY = vy,
+                    stageHeightPx = stageH,
+                    minDistanceCapPx = dp(18).toFloat(),
+                    minFlickDistancePx = dp(10).toFloat()
+                )
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                lastMoveDy = 0f
+                trackingSwipe = false
+                recycleVelocityTracker()
+                if (commitFastFlick) {
+                    activeHostView?.cancelLongPressCheck()
+                    cycleBy(if (dy < 0f) 1 else -1, interactiveIncoming = false)
+                    return true
+                }
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 lastMoveDy = 0f
                 trackingSwipe = false
@@ -567,16 +619,13 @@ class WidgetStackView @JvmOverloads constructor(
                 lastMoveDy = rawDy
                 if (!trackingSwipe) {
                     if (WidgetStackSwipeMath.shouldInterceptVertical(dx, rawDy, touchSlop.toFloat())) {
-                        if (!canActiveWidgetScrollForSwipe(rawDy)) {
-                            trackingSwipe = true
-                            current?.let { hv ->
-                                hv.cancelLongPressCheck()
-                                cancelHostSprings(hv)
-                            }
-                            parent?.requestDisallowInterceptTouchEvent(true)
+                        trackingSwipe = true
+                        current?.let { hv ->
+                            hv.cancelLongPressCheck()
+                            cancelHostSprings(hv)
                         }
+                        parent?.requestDisallowInterceptTouchEvent(true)
                     } else if (abs(dx) > touchSlop * 1.15f && abs(dx) >= abs(rawDy) * 1.5f) {
-                        recycleVelocityTracker()
                         parent?.requestDisallowInterceptTouchEvent(false)
                         return false
                     } else {
@@ -649,6 +698,7 @@ class WidgetStackView @JvmOverloads constructor(
             MotionEvent.ACTION_UP -> {
                 val wasTracking = trackingSwipe
                 val pIdx = event.findPointerIndex(activePointerId).takeIf { it >= 0 } ?: 0
+                val dx = event.getX(pIdx) - downX
                 val rawDy = event.getY(pIdx) - downY
                 velocityTracker?.computeCurrentVelocity(1000)
                 val vy = velocityTracker?.yVelocity ?: 0f
@@ -657,13 +707,26 @@ class WidgetStackView @JvmOverloads constructor(
                 lastMoveDy = 0f
                 trackingSwipe = false
                 parent?.requestDisallowInterceptTouchEvent(false)
-                if (!wasTracking) return true
+                if (!wasTracking) {
+                    val commitFastFlick = WidgetStackSwipeMath.shouldCommitQuickFlickOnUp(
+                        dx = dx,
+                        dy = rawDy,
+                        velocityY = vy,
+                        stageHeightPx = stageH,
+                        minDistanceCapPx = dp(18).toFloat(),
+                        minFlickDistancePx = dp(10).toFloat()
+                    )
+                    if (commitFastFlick) {
+                        cycleBy(if (rawDy < 0f) 1 else -1, interactiveIncoming = false)
+                    }
+                    return true
+                }
 
                 val shouldFlip = WidgetStackSwipeMath.shouldCommitSwipe(
                     rawDy = rawDy,
                     velocityY = vy,
                     stageHeightPx = stageH,
-                    minDistanceCapPx = dp(22).toFloat(),
+                    minDistanceCapPx = dp(18).toFloat(),
                     minFlickDistancePx = dp(8).toFloat()
                 )
                 if (shouldFlip) {
@@ -713,6 +776,8 @@ class WidgetStackView @JvmOverloads constructor(
         val count = config.widgetIds.size
         if (count <= 1) return
         val next = ((config.activeIndex + delta) % count + count) % count
+        lastLocalCycleAtMs = SystemClock.uptimeMillis()
+        lastLocalCycleIndex = next
         OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
         val nextId = config.widgetIds[next]
         config = config.copy(activeIndex = next)

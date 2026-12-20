@@ -105,6 +105,42 @@ object OrbitUi {
         strokePx = strokePx
     )
 
+    enum class OverlayScrimStyle {
+        FULL_SHEET,
+        MODAL_CARD,
+        ANCHORED_POPUP
+    }
+
+    /**
+     * Unified scrim fill for all full-screen and modal overlays so App Drawer, Command Palette,
+     * Folders, Popup Widgets, Mindful Pause, Page Manager, Widget Studio, and Smartspace
+     * expansion share cohesive translucent contrast both with and without hardware blur.
+     */
+    fun overlayScrimColor(
+        palette: OrbitPalette,
+        style: OverlayScrimStyle,
+        blurActive: Boolean = blurEnabled
+    ): Int {
+        val alpha = when (style) {
+            OverlayScrimStyle.FULL_SHEET -> when {
+                !blurActive -> if (palette.isNightMode) 0xF0 else 0xF4
+                palette.isNightMode -> 0x9C
+                else -> 0xA6
+            }
+            OverlayScrimStyle.MODAL_CARD -> when {
+                !blurActive -> if (palette.isNightMode) 0xCC else 0xBC
+                palette.isNightMode -> 0x82
+                else -> 0x68
+            }
+            OverlayScrimStyle.ANCHORED_POPUP -> when {
+                !blurActive -> if (palette.isNightMode) 0x6E else 0x52
+                palette.isNightMode -> 0x4E
+                else -> 0x38
+            }
+        }
+        return (alpha shl 24) or (palette.surface and 0x00FFFFFF)
+    }
+
     fun frostedPanelDrawable(
         palette: OrbitPalette,
         radiusPx: Float,

@@ -25,6 +25,7 @@ import com.orbit.launcher.search.ExpressionEngine
 import com.orbit.launcher.search.ExpressionMatch
 import com.orbit.launcher.search.InlineCompletionResolver
 import com.orbit.launcher.search.SearchResult
+import com.orbit.launcher.search.SuggestionTextFormatter
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -36,6 +37,7 @@ import com.orbit.launcher.smartspace.NotificationSnapshot
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
+import com.orbit.launcher.smartspace.WeatherHeaderFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -818,5 +820,52 @@ class Phase9EnginesTest {
         assertTrue(OnlineCachePolicy.isSuggestInBackoff(3, t0, t0 + OnlineCachePolicy.SUGGEST_FAILURE_BACKOFF_MS - 1L))
         // Expires cleanly once 45 seconds have elapsed
         assertFalse(OnlineCachePolicy.isSuggestInBackoff(2, t0, t0 + OnlineCachePolicy.SUGGEST_FAILURE_BACKOFF_MS))
+    }
+
+    @Test
+    fun weatherHeaderFormatterOmitsCityNearbyAndAqiAndKeepsRainChance() {
+        assertEquals(
+            "72°F • Clear",
+            WeatherHeaderFormatter.format("72°F", "Clear", "Nearby")
+        )
+        assertEquals(
+            "68°F • Light Rain • Rain 40%",
+            WeatherHeaderFormatter.format("68°F", "Light Rain", "Nearby • Rain 40% • AQI 28")
+        )
+        assertEquals(
+            "74°F • Partly Cloudy • Rain 20%",
+            WeatherHeaderFormatter.format("74°F", "Partly Cloudy", "Austin • Rain 20%")
+        )
+        assertEquals(
+            "61°F • Cloudy",
+            WeatherHeaderFormatter.format("61°F", "Cloudy", "Seattle • AQI 42")
+        )
+    }
+
+    @Test
+    fun suggestionTextFormatterHighlightsTypedPrefixCleanly() {
+        val full = "what is the delivery protection act california"
+        assertEquals(
+            "what is the delivery protection act".length,
+            SuggestionTextFormatter.prefixMatchLength("what is the delivery protection act", full)
+        )
+        assertEquals(
+            "what is the delivery protection act".length,
+            SuggestionTextFormatter.prefixMatchLength("? what is the delivery protection act", full)
+        )
+        assertEquals(
+            "what is the delivery protection act".length,
+            SuggestionTextFormatter.prefixMatchLength("g what is the delivery protection act", full)
+        )
+        // Rephrased suggestion ("what does...") does not mis-highlight
+        assertEquals(
+            0,
+            SuggestionTextFormatter.prefixMatchLength(
+                "what is the delivery protection act",
+                "what does the delivery protection act cover"
+            )
+        )
+        // Exact match returns 0 so entire text renders uniformly
+        assertEquals(0, SuggestionTextFormatter.prefixMatchLength(full, full))
     }
 }

@@ -5,102 +5,229 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.view.View
 import android.view.WindowManager
+import java.util.function.Consumer
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Pure JVM-testable blur curves and quantization rules shared between intra-window GPU RenderEffect
+ * (workspace icons/widgets/dock) and cross-window SurfaceFlinger wallpaper blur so both layers
+ * match visually at every screen density without flooding WindowManager IPCs.
+ */
+object BlurCurveMath {
+    private const val WORKSPACE_RADIUS_DP = 13f
+    private const val MIN_WORKSPACE_RADIUS_PX = 28f
+    private const val MAX_WORKSPACE_RADIUS_PX = 40f
+    private const val WORKSPACE_STEP_PX = 1.5f
+
+    private const val WINDOW_BLUR_DP = 36f
+    private const val MIN_WINDOW_BLUR_PX = 88
+    private const val MAX_WINDOW_BLUR_PX = 112
+    private const val WINDOW_STEP_PX = 6
+
+    private const val CLEAR_THRESHOLD = 0.01f
+    private const val FULL_SNAP_THRESHOLD = 0.99f
+
+    fun maxWorkspaceRadiusPx(density: Float): Float =
+        (WORKSPACE_RADIUS_DP * density.coerceAtLeast(1f)).coerceIn(MIN_WORKSPACE_RADIUS_PX, MAX_WORKSPACE_RADIUS_PX)
+
+    fun maxWindowBlurPx(density: Float): Int =
+        (WINDOW_BLUR_DP * density.coerceAtLeast(1f)).roundToInt().coerceIn(MIN_WINDOW_BLUR_PX, MAX_WINDOW_BLUR_PX)
+
+    fun computeWorkspaceRadiusPx(progress: Float, density: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= CLEAR_THRESHOLD) return 0f
+        val maxR = maxWorkspaceRadiusPx(density)
+        return if (p >= FULL_SNAP_THRESHOLD) maxR else p * maxR
+    }
+
+    fun computeWindowBlurPx(progress: Float, density: Float): Int {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= CLEAR_THRESHOLD) return 0
+        val maxW = maxWindowBlurPx(density)
+        return if (p >= FULL_SNAP_THRESHOLD) maxW else (p * maxW).roundToInt().coerceIn(1, maxW)
+    }
+
+    fun shouldUpdateWorkspaceRadius(lastRadius: Float, nextRadius: Float, maxRadius: Float): Boolean {
+        if (lastRadius < 0f) return true
+        if (nextRadius <= 0f) return lastRadius != 0f
+        if (nextRadius >= maxRadius - 0.1f && lastRadius < maxRadius) return true
+        return abs(nextRadius - lastRadius) >= WORKSPACE_STEP_PX
+    }
+
+    fun shouldUpdateWindowBlur(lastBlurPx: Int, nextBlurPx: Int, maxBlurPx: Int): Boolean {
+        if (lastBlurPx < 0) return true
+        if (nextBlurPx == 0) return lastBlurPx != 0
+        if (nextBlurPx == maxBlurPx && lastBlurPx != maxBlurPx) return true
+        return abs(nextBlurPx - lastBlurPx) >= WINDOW_STEP_PX
+    }
+}
 
 /**
  * Hardware blur engine for Pixel overlays.
- * Uses intra-window GPU RenderEffect on workspace views plus a single HWC-friendly
- * FLAG_BLUR_BEHIND radius on the window (never stacking FLAG_DIM_BEHIND or
- * window.setBackgroundBlurRadius, which trigger SurfaceFlinger reconfiguration flashes
- * on wallpaper-backed launcher windows).
+ * Synchronizes density-matched GPU RenderEffect blur on workspace views with SurfaceFlinger
+ * FLAG_BLUR_BEHIND on the launcher window (never stacking FLAG_DIM_BEHIND or
+ * window.setBackgroundBlurRadius, which cause SurfaceFlinger relayout flashes on
+ * wallpaper-backed HOME windows).
+ *
+ * When the OS disables cross-window blur (e.g., Battery Saver or Developer Options), both
+ * wallpaper blur and isolated workspace RenderEffect blur stand down together so overlays
+ * never show blurry icons over a razor-sharp wallpaper.
  */
 class BlurEngine(
     private val activity: Activity,
     private vararg val workspaceTargets: View
 ) {
-    private var lastRadius = -1f
-    private var lastWindowBlurPx = -1
+    private val windowManager: WindowManager? = activity.getSystemService(WindowManager::class.java)
+    private var lastRadius = 0f
+    private var lastWindowBlurPx = 0
     private var lastNotifiedProgress = 0f
+    private var desiredProgress = 0f
     private var enabled = true
+    private var crossWindowBlurAvailable: Boolean = queryCrossWindowBlurEnabled()
     private var blurFlagApplied = false
+    private var listenerRegistered = false
     private var progressListener: ((Float) -> Unit)? = null
+    private var availabilityListener: ((Boolean) -> Unit)? = null
+
+    private val crossWindowBlurListener = Consumer<Boolean> { available ->
+        if (crossWindowBlurAvailable == available) return@Consumer
+        crossWindowBlurAvailable = available
+        availabilityListener?.invoke(isEffectiveBlurActive)
+        if (!available) {
+            clearHardwareEffects(resetDesired = false)
+        } else if (desiredProgress > 0.01f && enabled) {
+            applyProgressInternal(desiredProgress, force = true)
+        }
+    }
+
+    val isEffectiveBlurActive: Boolean
+        get() = enabled && crossWindowBlurAvailable
+
+    fun attach() {
+        if (listenerRegistered) return
+        val wm = windowManager ?: return
+        runCatching {
+            wm.addCrossWindowBlurEnabledListener(activity.mainExecutor, crossWindowBlurListener)
+            listenerRegistered = true
+        }
+        crossWindowBlurAvailable = queryCrossWindowBlurEnabled()
+    }
+
+    fun destroy() {
+        if (listenerRegistered) {
+            listenerRegistered = false
+            runCatching { windowManager?.removeCrossWindowBlurEnabledListener(crossWindowBlurListener) }
+        }
+        clear()
+    }
 
     fun setProgressListener(listener: ((Float) -> Unit)?) {
         progressListener = listener
     }
 
+    fun setAvailabilityListener(listener: ((Boolean) -> Unit)?) {
+        availabilityListener = listener
+    }
+
     fun setEnabled(enabled: Boolean) {
+        if (this.enabled == enabled) return
         this.enabled = enabled
-        if (!enabled) clear()
+        availabilityListener?.invoke(isEffectiveBlurActive)
+        if (!enabled) {
+            clearHardwareEffects(resetDesired = false)
+        } else if (desiredProgress > 0.01f) {
+            applyProgressInternal(desiredProgress, force = true)
+        }
     }
 
     fun setProgress(progress: Float) {
-        if (!enabled) {
-            clear()
-            return
-        }
         val clamped = progress.coerceIn(0f, 1f)
-        if (clamped <= 0.01f) {
-            clear()
+        desiredProgress = clamped
+        if (!enabled || clamped <= 0.01f) {
+            clear(resetDesired = clamped <= 0.01f)
             return
         }
+        applyProgressInternal(clamped, force = false)
+    }
 
+    /**
+     * Re-applies hardware blur after lifecycle resume if an overlay remained open.
+     */
+    fun resync(activeProgress: Float) {
+        crossWindowBlurAvailable = queryCrossWindowBlurEnabled()
+        val clamped = activeProgress.coerceIn(0f, 1f)
+        desiredProgress = clamped
+        if (!enabled || clamped <= 0.01f) {
+            clear(resetDesired = true)
+            return
+        }
+        applyProgressInternal(clamped, force = true)
+    }
+
+    fun clear() {
+        clear(resetDesired = true)
+    }
+
+    private fun clear(resetDesired: Boolean) {
+        if (resetDesired) {
+            desiredProgress = 0f
+        }
+        if (lastNotifiedProgress != 0f) {
+            lastNotifiedProgress = 0f
+            progressListener?.invoke(0f)
+        }
+        clearHardwareEffects(resetDesired = resetDesired)
+    }
+
+    private fun applyProgressInternal(clamped: Float, force: Boolean) {
         if (clamped != lastNotifiedProgress) {
             lastNotifiedProgress = clamped
             progressListener?.invoke(clamped)
         }
 
-        val radiusPx = clamped * MAX_BLUR_RADIUS_PX
-        if (lastRadius < 0f ||
-            kotlin.math.abs(radiusPx - lastRadius) >= 1.5f ||
-            (radiusPx >= MAX_BLUR_RADIUS_PX - 0.1f && lastRadius < MAX_BLUR_RADIUS_PX)
-        ) {
-            val snappedRadius = if (radiusPx >= MAX_BLUR_RADIUS_PX - 0.1f) MAX_BLUR_RADIUS_PX else radiusPx
-            lastRadius = snappedRadius
-            val effect = RenderEffect.createBlurEffect(snappedRadius, snappedRadius, Shader.TileMode.CLAMP)
+        // Refresh OS availability before applying so Battery Saver transitions never leave mismatched blur.
+        crossWindowBlurAvailable = queryCrossWindowBlurEnabled()
+        if (!crossWindowBlurAvailable) {
+            clearHardwareEffects(resetDesired = false)
+            return
+        }
+
+        val density = activity.resources.displayMetrics.density
+        val maxWorkspaceR = BlurCurveMath.maxWorkspaceRadiusPx(density)
+        val nextRadius = BlurCurveMath.computeWorkspaceRadiusPx(clamped, density)
+        if (force || BlurCurveMath.shouldUpdateWorkspaceRadius(lastRadius, nextRadius, maxWorkspaceR)) {
+            lastRadius = nextRadius
+            val effect = if (nextRadius > 0f) {
+                RenderEffect.createBlurEffect(nextRadius, nextRadius, Shader.TileMode.CLAMP)
+            } else {
+                null
+            }
             workspaceTargets.forEach { it.setRenderEffect(effect) }
         }
 
-        val winBlurPx = (clamped * MAX_WINDOW_BLUR_PX).toInt()
-        if (lastWindowBlurPx < 0 ||
-            kotlin.math.abs(winBlurPx - lastWindowBlurPx) >= 2 ||
-            (winBlurPx == MAX_WINDOW_BLUR_PX && lastWindowBlurPx != MAX_WINDOW_BLUR_PX) ||
-            (winBlurPx == 0 && lastWindowBlurPx != 0)
-        ) {
-            lastWindowBlurPx = winBlurPx
-            val wm = activity.getSystemService(WindowManager::class.java)
-            val crossWindowEnabled = wm != null && wm.isCrossWindowBlurEnabled
-            if (crossWindowEnabled && winBlurPx > 0) {
-                runCatching {
-                    val window = activity.window
-                    val lp = window.attributes
-                    lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                    lp.blurBehindRadius = winBlurPx
-                    window.attributes = lp
-                    blurFlagApplied = true
-                }
-            } else if (blurFlagApplied) {
-                runCatching {
-                    val window = activity.window
-                    val lp = window.attributes
-                    lp.blurBehindRadius = 0
-                    lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-                    window.attributes = lp
-                    blurFlagApplied = false
-                }
-            }
+        val maxWinBlur = BlurCurveMath.maxWindowBlurPx(density)
+        val nextWinBlur = BlurCurveMath.computeWindowBlurPx(clamped, density)
+        if (force || BlurCurveMath.shouldUpdateWindowBlur(lastWindowBlurPx, nextWinBlur, maxWinBlur)) {
+            applyWindowBlurRadius(nextWinBlur)
         }
     }
 
-    fun clear() {
-        if (lastNotifiedProgress != 0f) {
-            lastNotifiedProgress = 0f
-            progressListener?.invoke(0f)
-        }
-        if (lastRadius == 0f && lastWindowBlurPx == 0 && !blurFlagApplied) return
-        lastRadius = 0f
-        lastWindowBlurPx = 0
-        workspaceTargets.forEach { it.setRenderEffect(null) }
-        if (blurFlagApplied) {
+    private fun applyWindowBlurRadius(winBlurPx: Int) {
+        lastWindowBlurPx = winBlurPx
+        if (winBlurPx > 0) {
+            runCatching {
+                val window = activity.window
+                val lp = window.attributes
+                val needsFlag = (lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) == 0
+                if (needsFlag || lp.blurBehindRadius != winBlurPx) {
+                    lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    lp.blurBehindRadius = winBlurPx
+                    window.attributes = lp
+                }
+                blurFlagApplied = true
+            }
+        } else if (blurFlagApplied) {
             runCatching {
                 val window = activity.window
                 val lp = window.attributes
@@ -112,8 +239,14 @@ class BlurEngine(
         }
     }
 
-    private companion object {
-        const val MAX_BLUR_RADIUS_PX = 36f
-        const val MAX_WINDOW_BLUR_PX = 48
+    private fun clearHardwareEffects(resetDesired: Boolean) {
+        if (resetDesired) desiredProgress = 0f
+        if (lastRadius == 0f && lastWindowBlurPx == 0 && !blurFlagApplied) return
+        lastRadius = 0f
+        workspaceTargets.forEach { it.setRenderEffect(null) }
+        applyWindowBlurRadius(0)
     }
+
+    private fun queryCrossWindowBlurEnabled(): Boolean =
+        runCatching { windowManager?.isCrossWindowBlurEnabled == true }.getOrDefault(false)
 }

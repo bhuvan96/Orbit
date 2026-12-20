@@ -1,8 +1,13 @@
 package com.orbit.launcher.search
 
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -18,7 +23,26 @@ import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.apps.ProfileKind
 import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitUi
 import kotlin.math.roundToInt
+
+/**
+ * Pure Kotlin helper for Google-style autocomplete highlighting:
+ * returns the matched typed prefix length so the untyped suffix can be emphasized in bold.
+ */
+object SuggestionTextFormatter {
+    fun prefixMatchLength(rawInput: String, suggestion: String): Int {
+        val trimmed = rawInput.trimStart()
+        val core = when {
+            trimmed.startsWith("?") -> trimmed.substring(1).trimStart()
+            trimmed.length >= 2 && (trimmed[0] == 'g' || trimmed[0] == 'G') && trimmed[1] == ' ' ->
+                trimmed.substring(2).trimStart()
+            else -> trimmed
+        }
+        if (core.isEmpty() || core.length >= suggestion.length) return 0
+        return if (suggestion.startsWith(core, ignoreCase = true)) core.length else 0
+    }
+}
 
 /**
  * DiffUtil-backed ListAdapter and reusable ViewHolder for Command Palette search results.
@@ -32,7 +56,8 @@ internal class CommandPaletteAdapter(
     private val onToggleNotificationGroup: (String, Int) -> Unit,
     private val onExpandedNotificationClick: (NotificationEntry, List<String>) -> Unit,
     private val onPinShortcutResult: (SearchResult.ShortcutResult) -> Unit = {},
-    private val onFillSuggestion: (String) -> Unit = {}
+    private val onFillSuggestion: (String) -> Unit = {},
+    private val queryProvider: () -> String = { "" }
 ) : ListAdapter<SearchResult, CommandPaletteAdapter.PaletteVH>(SearchResultDiffCallback) {
 
     fun submit(newItems: List<SearchResult>) {
@@ -85,13 +110,14 @@ internal class CommandPaletteAdapter(
             visibility = View.GONE
             setPadding(dp(10), 0, dp(10), dp(8))
         }
+        private val mediumTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         private val icon = ImageView(card.context)
         private val col = LinearLayout(card.context).apply { orientation = LinearLayout.VERTICAL }
         private val title = TextView(card.context).apply {
             textSize = 15f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = mediumTypeface
         }
         private val subtitle = TextView(card.context).apply {
             textSize = 12.5f
@@ -103,6 +129,15 @@ internal class CommandPaletteAdapter(
             maxLines = 1
             isSingleLine = true
             setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        private val fillButton = ImageView(card.context).apply {
+            setImageDrawable(ContextCompat.getDrawable(card.context, R.drawable.ic_north_west))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            contentDescription = "Insert suggestion into search bar"
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
         }
 
         init {
@@ -121,6 +156,12 @@ internal class CommandPaletteAdapter(
                     marginStart = dp(8)
                 }
             )
+            headerRow.addView(
+                fillButton,
+                LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                    marginStart = dp(2)
+                }
+            )
             card.addView(
                 headerRow,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -134,14 +175,22 @@ internal class CommandPaletteAdapter(
         fun bind(item: SearchResult) {
             val palette = paletteProvider()
             cardBg.setColor(palette.surfaceContainerHigh)
+            headerRow.setPadding(dp(12), dp(8), dp(12), dp(8))
             title.setTextColor(palette.onSurface)
+            title.textSize = 15f
+            title.maxLines = 1
+            title.setLineSpacing(0f, 1f)
+            title.typeface = mediumTypeface
             subtitle.setTextColor(palette.onSurfaceVariant)
             subtitle.maxLines = 1
+            subtitle.visibility = View.VISIBLE
             pillBg.setColor(palette.primaryContainer)
             pill.setTextColor(palette.onPrimaryContainer)
             pill.setOnClickListener(null)
             pill.isClickable = false
             pill.isFocusable = false
+            fillButton.visibility = View.GONE
+            fillButton.setOnClickListener(null)
             if (expandedContainer.childCount > 0) {
                 expandedContainer.removeAllViews()
             }
@@ -314,10 +363,12 @@ internal class CommandPaletteAdapter(
                 is SearchResult.WebSearch -> {
                     icon.setImageDrawable(ContextCompat.getDrawable(card.context, R.drawable.ic_google_g))
                     icon.setPadding(dp(5), dp(5), dp(5), dp(5))
+                    title.textSize = 14.5f
+                    title.maxLines = 2
+                    title.setLineSpacing(0f, 1.12f)
                     title.text = "Search Google for \"${item.query}\""
                     subtitle.text = "Open in Google Search"
-                    pill.text = "Google"
-                    pill.visibility = View.VISIBLE
+                    pill.visibility = View.GONE
                 }
                 is SearchResult.WebSuggestion -> {
                     val glyph = when {
@@ -326,14 +377,67 @@ internal class CommandPaletteAdapter(
                         else -> R.drawable.ic_search
                     }
                     setGlyph(glyph, palette)
-                    title.text = item.query
-                    subtitle.text = item.subtitle?.takeIf { it.isNotBlank() } ?: "Google suggestion"
-                    pill.text = when {
-                        item.isDirectAnswer -> "Copy"
-                        !item.url.isNullOrBlank() -> "Open"
-                        else -> "Search"
+                    title.textSize = 14f
+                    title.maxLines = 2
+                    title.setLineSpacing(0f, 1.15f)
+                    if (!item.isDirectAnswer && item.url.isNullOrBlank()) {
+                        val prefixLen = SuggestionTextFormatter.prefixMatchLength(queryProvider(), item.query)
+                        if (prefixLen > 0) {
+                            val span = SpannableString(item.query)
+                            span.setSpan(
+                                ForegroundColorSpan(palette.onSurfaceVariant),
+                                0,
+                                prefixLen,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            span.setSpan(
+                                StyleSpan(Typeface.NORMAL),
+                                0,
+                                prefixLen,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            span.setSpan(
+                                ForegroundColorSpan(palette.onSurface),
+                                prefixLen,
+                                item.query.length,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            span.setSpan(
+                                StyleSpan(Typeface.BOLD),
+                                prefixLen,
+                                item.query.length,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            title.typeface = Typeface.DEFAULT
+                            title.text = span
+                        } else {
+                            title.text = item.query
+                        }
+                        val richSub = item.subtitle?.takeIf { it.isNotBlank() }
+                        if (richSub != null) {
+                            subtitle.text = richSub
+                            subtitle.visibility = View.VISIBLE
+                        } else {
+                            subtitle.visibility = View.GONE
+                        }
+                        pill.visibility = View.GONE
+                        headerRow.setPadding(dp(12), dp(6), dp(4), dp(6))
+                        fillButton.setColorFilter(palette.onSurfaceVariant)
+                        fillButton.background = OrbitUi.rippleCard(
+                            fillColor = Color.TRANSPARENT,
+                            radiusPx = dp(24).toFloat(),
+                            palette = palette
+                        )
+                        fillButton.visibility = View.VISIBLE
+                        fillButton.setOnClickListener { onFillSuggestion(item.query) }
+                    } else {
+                        title.text = item.query
+                        subtitle.text = item.subtitle?.takeIf { it.isNotBlank() }
+                            ?: if (item.isDirectAnswer) "Answer" else "Website"
+                        subtitle.visibility = View.VISIBLE
+                        pill.text = if (item.isDirectAnswer) "Copy" else "Open"
+                        pill.visibility = View.VISIBLE
                     }
-                    pill.visibility = View.VISIBLE
                 }
             }
 
