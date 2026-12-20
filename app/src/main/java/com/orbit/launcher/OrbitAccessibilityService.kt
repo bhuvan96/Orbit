@@ -147,7 +147,11 @@ class OrbitAccessibilityService : AccessibilityService() {
                 if (className.startsWith("android.widget.") ||
                     className.startsWith("android.view.") ||
                     className.contains("PocketTouchShield") ||
-                    className.contains("ShieldRootView")
+                    className.contains("ShieldRootView") ||
+                    className.contains("EdgeFlickHandleView") ||
+                    className.contains("EdgeFlickPanelRootView") ||
+                    className.contains("FloatingPinCardRootView") ||
+                    className.contains("MultiPastePillRootView")
                 ) {
                     return true
                 }
@@ -200,6 +204,10 @@ class OrbitAccessibilityService : AccessibilityService() {
 
         fun takeScreenshot(): Boolean {
             return instance?.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) == true
+        }
+
+        fun toggleSplitScreen(): Boolean {
+            return instance?.performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) == true
         }
 
         fun dispatchSafeMicroScroll(onComplete: ((Boolean) -> Unit)? = null): Boolean {

@@ -140,6 +140,7 @@ internal class LauncherItemPopupCoordinator(
                     },
                     onAddAppsClick = { workspaceActions.showAddAppsToFolderSheet(item) },
                     onUngroupClick = { workspaceActions.ungroupFolderById(item.id) },
+                    onSwitchSmartModeClick = { workspaceActions.showSmartFolderModeSheet(item) },
                     onRemoveClick = {
                         updateLayoutWithEditUndo { cur ->
                             if (isDock) {

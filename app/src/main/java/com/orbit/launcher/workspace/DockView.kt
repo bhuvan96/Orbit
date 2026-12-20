@@ -24,6 +24,7 @@ import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SmartAppPredictor
+import com.orbit.launcher.core.SmartFolderMode
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import java.util.TimeZone
@@ -258,6 +259,7 @@ class DockView @JvmOverloads constructor(
     var onOpenGoogleLens: (() -> Unit)? = null
     var onQuickActionClick: ((DockSearchAction) -> Unit)? = null
     var onOpenGemini: (() -> Unit)? = null
+    var smartFolderResolver: ((SmartFolderMode) -> SmartFolderResolution)? = null
 
     init {
         orientation = VERTICAL
@@ -561,6 +563,16 @@ class DockView @JvmOverloads constructor(
         }
         dockRow.visibility = VISIBLE
 
+        val smartResByFolderId = HashMap<String, SmartFolderResolution>()
+        for ((slot, _) in resolvedPairs) {
+            val item = (slot as? ResolvedDockSlot.Pinned)?.item
+            if (item is WorkspaceItem.Folder && item.smartMode != null) {
+                smartFolderResolver?.invoke(item.smartMode)?.let { res ->
+                    smartResByFolderId[item.id] = res
+                }
+            }
+        }
+
         val sig = buildString {
             append(palette.paletteHash).append('|').append(prefs.showDockSearchPill).append('|')
             append(prefs.iconShape.name).append('|').append(prefs.themedIcons).append('|')
@@ -578,7 +590,14 @@ class DockView @JvmOverloads constructor(
                         is WorkspaceItem.Folder -> {
                             append("F:").append(item.id).append(':').append(item.title)
                                 .append(':').append(item.isCoverFolder).append(':')
-                            item.apps.forEach { append(it.storageKey).append(',') }
+                                .append(item.smartMode?.name.orEmpty()).append(':')
+                            val smartRes = smartResByFolderId[item.id]
+                            if (smartRes != null) {
+                                smartRes.apps.forEach { append(it.key.storageKey).append(',') }
+                                append('|').append(smartRes.emptyLabel)
+                            } else {
+                                item.apps.forEach { append(it.storageKey).append(',') }
+                            }
                             append(';')
                         }
                         is WorkspaceItem.Shortcut -> {
@@ -606,7 +625,8 @@ class DockView @JvmOverloads constructor(
                 val count = when (slot) {
                     is ResolvedDockSlot.Pinned -> when (val item = slot.item) {
                         is WorkspaceItem.App -> badges[entry!!.key.packageName] ?: 0
-                        is WorkspaceItem.Folder -> item.apps.sumOf { badges[it.packageName] ?: 0 }
+                        is WorkspaceItem.Folder -> smartResByFolderId[item.id]?.badgeCount
+                            ?: item.apps.sumOf { badges[it.packageName] ?: 0 }
                         is WorkspaceItem.Shortcut -> badges[item.packageName] ?: 0
                     }
                     is ResolvedDockSlot.RecentSuggestion -> badges[slot.entry.key.packageName] ?: 0
@@ -672,7 +692,9 @@ class DockView @JvmOverloads constructor(
                     }
 
                     is WorkspaceItem.Folder -> {
-                        val folderBadges = item.apps.sumOf { badges[it.packageName] ?: 0 }
+                        val smartRes = smartResByFolderId[item.id]
+                        val folderBadges = smartRes?.badgeCount
+                            ?: item.apps.sumOf { badges[it.packageName] ?: 0 }
                         tile.enableLongPressDrag = true
                         tile.useAnchoredPopupOnArm = (onItemLongPressArmed != null)
                         tile.onLongPressArmed = {
@@ -691,11 +713,14 @@ class DockView @JvmOverloads constructor(
                             prefs = prefs,
                             badgeCount = folderBadges,
                             showLabel = false,
-                            iconSizeDp = 59
+                            iconSizeDp = 59,
+                            overrideEntries = smartRes?.apps,
+                            smartEmptyLabel = smartRes?.emptyLabel
                         )
                         if (item.isCoverFolder) {
                             tile.onClick = {
-                                val first = item.apps.firstOrNull()?.let { catalog.find(it) }
+                                val first = smartRes?.apps?.firstOrNull()
+                                    ?: item.apps.firstOrNull()?.let { catalog.find(it) }
                                 if (first != null) onAppClick?.invoke(first, tile) else onFolderClick?.invoke(item, tile)
                             }
                             tile.onSwipeUp = { onFolderClick?.invoke(item, tile) }

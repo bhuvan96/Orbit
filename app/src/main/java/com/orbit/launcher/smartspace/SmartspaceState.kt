@@ -6,6 +6,7 @@ import com.orbit.launcher.core.FocusTimerMode
 import com.orbit.launcher.core.FocusTimerSession
 import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.core.ParkedCarSession
 import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.keepactive.KeepActiveSession
 import com.orbit.launcher.keepactive.KeepActiveStatus
@@ -191,6 +192,20 @@ sealed interface SmartspaceCard {
     ) : SmartspaceCard {
         override val priorityRank: Int = 6
         override val id: String = "ambient_song"
+    }
+
+    data class ParkedCarCard(
+        val parkedAtMs: Long,
+        val deviceName: String,
+        val note: String,
+        val hasPhoto: Boolean,
+        val meterEndsAtMs: Long,
+        val elapsedLabel: String,
+        val meterLabel: String?,
+        val meterUrgent: Boolean
+    ) : SmartspaceCard {
+        override val priorityRank: Int = if (meterUrgent) 1 else 3
+        override val id: String = "parked_car_$parkedAtMs"
     }
 }
 
@@ -402,7 +417,8 @@ object SmartspacePrioritizer {
         batteryStatus: BatteryStatusInfo? = null,
         quickNotes: List<QuickNote> = emptyList(),
         weatherSnapshot: CachedWeatherSnapshot? = null,
-        focusTimerSession: FocusTimerSession? = null
+        focusTimerSession: FocusTimerSession? = null,
+        parkedCar: ParkedCarSession? = null
     ): List<SmartspaceCard> {
         val cards = ArrayList<SmartspaceCard>(10)
 
@@ -585,6 +601,22 @@ object SmartspacePrioritizer {
                 text = pinnedNote.text.ifBlank { "Pinned photo note" },
                 isTask = pinnedNote.isTask,
                 done = pinnedNote.done
+            )
+        }
+
+        // 3c. Zero-GPS Smart Parked Car Card (visible until car BT reconnects or user dismisses)
+        if (prefs.parkedCarEnabled && parkedCar != null) {
+            val meterLabel = ParkedCarPolicy.formatMeterRemaining(parkedCar.meterEndsAtMs, nowMs)
+            val meterUrgent = ParkedCarPolicy.isMeterUrgent(parkedCar.meterEndsAtMs, nowMs)
+            cards += SmartspaceCard.ParkedCarCard(
+                parkedAtMs = parkedCar.parkedAtMs,
+                deviceName = parkedCar.deviceName,
+                note = parkedCar.note,
+                hasPhoto = !parkedCar.photoFileName.isNullOrBlank(),
+                meterEndsAtMs = parkedCar.meterEndsAtMs,
+                elapsedLabel = ParkedCarPolicy.formatParkedElapsed(parkedCar.parkedAtMs, nowMs),
+                meterLabel = meterLabel,
+                meterUrgent = meterUrgent
             )
         }
 

@@ -29,6 +29,7 @@ import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
+import com.orbit.launcher.core.SmartFolderMode
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import kotlin.math.abs
@@ -47,6 +48,9 @@ class FolderOverlay @JvmOverloads constructor(
     private val card = LinearLayout(context)
     private val header = LinearLayout(context)
     private val titleEdit = EditText(context)
+    private val actionsRow = LinearLayout(context)
+    private val smartSubtitleView = TextView(context)
+    private val emptyStateBox = LinearLayout(context)
     private val coverBtn = TextView(context)
     private val ungroupBtn = TextView(context)
     private val addBtn = ImageView(context)
@@ -186,7 +190,7 @@ class FolderOverlay @JvmOverloads constructor(
         header.addView(addBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
 
-        val actionsRow = LinearLayout(context).apply {
+        actionsRow.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(dp(4), 0, dp(4), dp(4))
@@ -199,10 +203,18 @@ class FolderOverlay @JvmOverloads constructor(
         )
         actionsRow.addView(ungroupWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
 
+        smartSubtitleView.apply {
+            textSize = 12f
+            setPadding(dp(6), 0, dp(6), dp(8))
+            visibility = GONE
+        }
+
         card.addView(header)
+        card.addView(smartSubtitleView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         card.addView(actionsRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         grid.columnCount = 3
         card.addView(grid, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        card.addView(emptyStateBox, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         addView(
             card,
@@ -255,7 +267,10 @@ class FolderOverlay @JvmOverloads constructor(
         iconPipeline: IconPipeline,
         prefs: OrbitPrefs,
         badges: Map<String, Int>,
-        anchorRect: Rect? = null
+        anchorRect: Rect? = null,
+        overrideEntries: List<AppEntry>? = null,
+        smartSubtitle: String? = null,
+        smartEmptyText: String? = null
     ) {
         PlatformCapabilities.requestHighRefreshRate(this)
         currentFolder = folder
@@ -263,44 +278,81 @@ class FolderOverlay @JvmOverloads constructor(
         armedEntry = null
         armedTile = null
         titleEdit.setText(folder.title)
+        titleEdit.isEnabled = !folder.isSmartFolder
+        addBtn.visibility = if (folder.isSmartFolder) GONE else VISIBLE
+        actionsRow.visibility = if (folder.isSmartFolder) GONE else VISIBLE
+        if (folder.isSmartFolder && !smartSubtitle.isNullOrBlank()) {
+            smartSubtitleView.text = smartSubtitle
+            smartSubtitleView.setTextColor(palette.onSurfaceVariant)
+            smartSubtitleView.visibility = VISIBLE
+        } else {
+            smartSubtitleView.visibility = GONE
+        }
         updateCoverButtonUi(folder.isCoverFolder)
         grid.removeAllViews()
-        grid.columnCount = if (folder.apps.size <= 4) 2 else 3
-
-        for (key in folder.apps) {
-            val entry = catalog.find(key) ?: continue
-            val tile = IconTileView(context)
-            tile.enableLongPressDrag = onBeginFolderDrag != null
-            tile.onLongPressArmed = {
-                armedEntry = entry
-                armedTile = tile
-                requestDisallowInterceptTouchEvent(true)
+        val resolvedEntries = overrideEntries ?: folder.apps.mapNotNull { catalog.find(it) }
+        if (folder.isSmartFolder && resolvedEntries.isEmpty()) {
+            grid.visibility = GONE
+            emptyStateBox.removeAllViews()
+            emptyStateBox.apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(24), dp(16), dp(20))
+                visibility = VISIBLE
+                addView(ImageView(context).apply {
+                    setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_check))
+                    setColorFilter(palette.primary)
+                }, LinearLayout.LayoutParams(dp(40), dp(40)))
+                addView(TextView(context).apply {
+                    text = smartEmptyText ?: "All Clear ✓"
+                    textSize = 15f
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    setTextColor(palette.onSurface)
+                    setPadding(0, dp(10), 0, 0)
+                })
             }
-            tile.bindApp(
-                entry = entry,
-                iconPipeline = iconPipeline,
-                palette = palette,
-                prefs = prefs,
-                badgeCount = badges[entry.key.packageName] ?: 0,
-                hasPopupWidget = layout.popupWidgets.containsKey(entry.key.storageKey),
-                showLabel = true,
-                iconSizeDp = 56,
-                onSurfaceLabel = true
-            )
-            tile.onClick = {
-                close()
-                onAppClick?.invoke(entry, tile)
+        } else {
+            emptyStateBox.visibility = GONE
+            grid.visibility = VISIBLE
+            grid.columnCount = if (resolvedEntries.size <= 4) 2 else 3
+            for (entry in resolvedEntries) {
+                val tile = IconTileView(context)
+                tile.enableLongPressDrag = !folder.isSmartFolder && onBeginFolderDrag != null
+                tile.onLongPressArmed = {
+                    armedEntry = entry
+                    armedTile = tile
+                    requestDisallowInterceptTouchEvent(true)
+                }
+                tile.bindApp(
+                    entry = entry,
+                    iconPipeline = iconPipeline,
+                    palette = palette,
+                    prefs = prefs,
+                    badgeCount = badges[entry.key.packageName] ?: 0,
+                    hasPopupWidget = layout.popupWidgets.containsKey(entry.key.storageKey),
+                    showLabel = true,
+                    iconSizeDp = 56,
+                    onSurfaceLabel = true
+                )
+                tile.onClick = {
+                    close()
+                    onAppClick?.invoke(entry, tile)
+                }
+                tile.onLongPress = {
+                    armedEntry = null
+                    armedTile = null
+                    if (folder.isSmartFolder) {
+                        onAppInfo?.invoke(entry)
+                    } else {
+                        showFolderAppMenu(folder, entry)
+                    }
+                }
+                val lp = GridLayout.LayoutParams().apply {
+                    width = 0
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                }
+                grid.addView(tile, lp)
             }
-            tile.onLongPress = {
-                armedEntry = null
-                armedTile = null
-                showFolderAppMenu(folder, entry)
-            }
-            val lp = GridLayout.LayoutParams().apply {
-                width = 0
-                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-            }
-            grid.addView(tile, lp)
         }
 
         closing = false
@@ -511,6 +563,7 @@ class FolderOverlay @JvmOverloads constructor(
 
     private fun commitRename() {
         val folder = currentFolder ?: return
+        if (folder.isSmartFolder) return
         val next = titleEdit.text?.toString()?.trim().orEmpty()
         if (next.isNotEmpty() && next != folder.title) {
             onRenameFolder?.invoke(folder.id, next)

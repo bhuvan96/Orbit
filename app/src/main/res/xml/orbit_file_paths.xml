@@ -6,4 +6,7 @@
     <files-path
         name="note_attachments"
         path="note_attachments/" />
+    <files-path
+        name="parked_car"
+        path="parked_car/" />
 </paths>

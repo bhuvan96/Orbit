@@ -20,6 +20,11 @@ data class RecentForegroundPackage(
     val lastForegroundMs: Long
 )
 
+data class ForegroundResumeEvent(
+    val packageName: String,
+    val timestampMs: Long
+)
+
 /**
  * Strictly on-demand, zero-polling Usage Access reader (`PACKAGE_USAGE_STATS`).
  *
@@ -229,6 +234,36 @@ object UsageAccessSource {
         limit = limit,
         force = force
     ).map { it.packageName }
+
+    /**
+     * Strictly on-demand chronological stream of [UsageEvents.Event.ACTIVITY_RESUMED]
+     * transitions within [lookbackMs], excluding [ownPackage].
+     */
+    fun getRecentResumeTimeline(
+        context: Context,
+        ownPackage: String = context.packageName,
+        lookbackMs: Long = 60L * 60L * 1000L,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<ForegroundResumeEvent> {
+        if (!hasPermission(context)) return emptyList()
+        val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyList()
+        return runCatching {
+            val out = ArrayList<ForegroundResumeEvent>(32)
+            val startMs = (nowMs - lookbackMs).coerceAtLeast(0L)
+            val events = usm.queryEvents(startMs, nowMs)
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    val pkg = event.packageName
+                    if (!pkg.isNullOrBlank() && pkg != ownPackage && event.timeStamp > 0L) {
+                        out += ForegroundResumeEvent(packageName = pkg, timestampMs = event.timeStamp)
+                    }
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
 
     fun formatDailyUsage(usage: AppDailyUsage): String {
         val totalMinutes = (usage.totalForegroundMs / 60_000L).toInt()

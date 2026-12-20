@@ -209,6 +209,10 @@
             android:name=".smartspace.FocusTimerReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".smartspace.ParkedCarReceiver"
+            android:exported="false" />
+
         <service
             android:name=".keepactive.KeepActiveService"
             android:exported="false"

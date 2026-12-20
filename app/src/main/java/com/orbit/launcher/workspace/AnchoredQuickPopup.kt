@@ -224,35 +224,63 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
         onToggleCoverMode: () -> Unit,
         onAddAppsClick: () -> Unit,
         onUngroupClick: () -> Unit,
-        onRemoveClick: () -> Unit
+        onRemoveClick: () -> Unit,
+        onSwitchSmartModeClick: (() -> Unit)? = null
     ) {
         ++showToken
-        val actions = listOf(
-            QuickAction(R.drawable.ic_reorder, "Move", accent = true) {
-                dismissImmediate()
-                onMoveClick()
-            },
-            QuickAction(
-                iconRes = R.drawable.ic_widgets,
-                label = if (folder.isLargeFolder) "1×1" else "2×2",
-                accent = folder.isLargeFolder
-            ) {
-                dismissImmediate()
-                onToggleLargeFolder()
-            },
-            QuickAction(R.drawable.ic_add, "Add") {
-                dismissImmediate()
-                onAddAppsClick()
-            },
-            QuickAction(R.drawable.ic_apps, "Ungroup") {
-                dismissImmediate()
-                onUngroupClick()
-            },
-            QuickAction(R.drawable.ic_delete, "Remove", destructive = true) {
-                dismissImmediate()
-                onRemoveClick()
-            }
-        )
+        val actions = if (folder.isSmartFolder) {
+            listOfNotNull(
+                QuickAction(R.drawable.ic_reorder, "Move", accent = true) {
+                    dismissImmediate()
+                    onMoveClick()
+                },
+                QuickAction(
+                    iconRes = R.drawable.ic_widgets,
+                    label = if (folder.isLargeFolder) "1×1" else "2×2",
+                    accent = folder.isLargeFolder
+                ) {
+                    dismissImmediate()
+                    onToggleLargeFolder()
+                },
+                onSwitchSmartModeClick?.let { cb ->
+                    QuickAction(R.drawable.ic_sparkle, "Mode") {
+                        dismissImmediate()
+                        cb()
+                    }
+                },
+                QuickAction(R.drawable.ic_delete, "Remove", destructive = true) {
+                    dismissImmediate()
+                    onRemoveClick()
+                }
+            )
+        } else {
+            listOf(
+                QuickAction(R.drawable.ic_reorder, "Move", accent = true) {
+                    dismissImmediate()
+                    onMoveClick()
+                },
+                QuickAction(
+                    iconRes = R.drawable.ic_widgets,
+                    label = if (folder.isLargeFolder) "1×1" else "2×2",
+                    accent = folder.isLargeFolder
+                ) {
+                    dismissImmediate()
+                    onToggleLargeFolder()
+                },
+                QuickAction(R.drawable.ic_add, "Add") {
+                    dismissImmediate()
+                    onAddAppsClick()
+                },
+                QuickAction(R.drawable.ic_apps, "Ungroup") {
+                    dismissImmediate()
+                    onUngroupClick()
+                },
+                QuickAction(R.drawable.ic_delete, "Remove", destructive = true) {
+                    dismissImmediate()
+                    onRemoveClick()
+                }
+            )
+        }
 
         val coverToggleRow = OrbitUi.sheetActionRow(
             context = context,
@@ -275,9 +303,13 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
 
         showBasePopup(
             anchorRect = anchorRect,
-            title = "${folder.title} • ${folder.apps.size}",
+            title = if (folder.isSmartFolder) {
+                "${folder.title} • Live"
+            } else {
+                "${folder.title} • ${folder.apps.size}"
+            },
             actions = actions,
-            extraViews = if (folder.isLargeFolder) emptyList() else listOf(coverToggleRow)
+            extraViews = if (folder.isLargeFolder || folder.isSmartFolder) emptyList() else listOf(coverToggleRow)
         )
     }
 

@@ -5,15 +5,20 @@ import android.appwidget.AppWidgetManager
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppLauncher
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.edge.EdgeFlickController
+import com.orbit.launcher.edge.EdgeHandleConfig
 import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OnlineFeaturesEngine
 import com.orbit.launcher.core.OnlinePaletteAsyncProvider
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.screenshot.ScreenshotWatcher
+import com.orbit.launcher.search.ClipboardVault
 import com.orbit.launcher.search.CommandPaletteEngine
 import com.orbit.launcher.search.ContactSearchProvider
 import com.orbit.launcher.search.QuickCaptureStore
 import com.orbit.launcher.search.ShortcutSearchProvider
+import com.orbit.launcher.keepactive.KeepActiveService
+import com.orbit.launcher.mindful.CompulsiveCheckDetector
 import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.smartspace.AudioOutputSource
 import com.orbit.launcher.smartspace.BluetoothBatterySource
@@ -22,6 +27,7 @@ import com.orbit.launcher.smartspace.FocusTimerController
 import com.orbit.launcher.smartspace.LocalSystemSignalsSource
 import com.orbit.launcher.smartspace.MediaSource
 import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.smartspace.ParkedCarController
 import com.orbit.launcher.smartspace.SmartspaceEngine
 import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
 import com.orbit.launcher.widgets.OrbitWidgetHost
@@ -48,10 +54,19 @@ class AppGraph(app: Application) {
     val bluetoothSource = BluetoothBatterySource(app)
     val audioOutputSource = AudioOutputSource(app)
     val localSignalsSource = LocalSystemSignalsSource(app)
+    val compulsiveCheckDetector = CompulsiveCheckDetector()
+    val parkedCarController = ParkedCarController(app, store)
     val mindfulTimer = MindfulTimerManager(
         context = app,
         autoReturnHomeProvider = { store.prefs.value.mindfulAutoReturnHome },
-        mindfulPackagesProvider = { store.prefs.value.mindfulPackages }
+        mindfulPackagesProvider = {
+            val prefs = store.prefs.value
+            if (prefs.compulsiveCheckGuardEnabled) {
+                prefs.mindfulPackages + compulsiveCheckDetector.activePackages()
+            } else {
+                prefs.mindfulPackages
+            }
+        }
     )
     val appLauncher = AppLauncher(app, store) {
         audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
@@ -93,6 +108,8 @@ class AppGraph(app: Application) {
 
     val widgetManager: AppWidgetManager = AppWidgetManager.getInstance(app)
     val widgetHost = OrbitWidgetHost(app)
+    val clipboardVault = ClipboardVault()
+    val edgeFlickController = EdgeFlickController(app, this)
 }
 
 class OrbitApp : Application() {
@@ -120,6 +137,61 @@ class OrbitApp : Application() {
                         }
                     }
                 }
+                launch {
+                    g.store.prefs
+                        .map { p ->
+                            EdgeHandleConfig(
+                                enabled = p.edgeFlickEnabled,
+                                side = p.edgeFlickSide,
+                                verticalPercent = p.edgeFlickVerticalPercent,
+                                heightDp = p.edgeFlickHeightDp,
+                                opacityPercent = p.edgeFlickOpacityPercent,
+                                hideInLandscape = p.edgeFlickHideInLandscape,
+                                pinnedApps = p.edgeFlickPinnedApps
+                            )
+                        }
+                        .distinctUntilChanged()
+                        .collect { g.edgeFlickController.syncState(previewPulse = false) }
+                }
+                launch {
+                    g.store.prefs
+                        .map { p -> p.parkedCarEnabled to p.parkedCarDeviceName }
+                        .distinctUntilChanged()
+                        .collect { g.parkedCarController.syncRegistration() }
+                }
+                launch {
+                    var compulsiveObserverRegistered = false
+                    val compulsiveObserver: (String) -> Unit = { pkg ->
+                        val p = g.store.prefs.value
+                        if (p.compulsiveCheckGuardEnabled) {
+                            g.compulsiveCheckDetector.recordForeground(
+                                newPackage = pkg,
+                                nowMs = System.currentTimeMillis(),
+                                enabled = true,
+                                orbitPackage = this@OrbitApp.packageName,
+                                hiddenApps = p.hiddenApps,
+                                permanentMindfulPackages = p.mindfulPackages,
+                                thresholdChecks = p.compulsiveCheckThreshold
+                            )
+                        }
+                    }
+                    g.store.prefs
+                        .map { it.compulsiveCheckGuardEnabled }
+                        .distinctUntilChanged()
+                        .collect { enabled ->
+                            if (enabled && !compulsiveObserverRegistered) {
+                                OrbitAccessibilityService.currentForegroundPackage()?.let(compulsiveObserver)
+                                OrbitAccessibilityService.addForegroundObserver(compulsiveObserver)
+                                compulsiveObserverRegistered = true
+                            } else if (!enabled && compulsiveObserverRegistered) {
+                                OrbitAccessibilityService.removeForegroundObserver(compulsiveObserver)
+                                compulsiveObserverRegistered = false
+                                g.compulsiveCheckDetector.clear()
+                            } else if (!enabled) {
+                                g.compulsiveCheckDetector.clear()
+                            }
+                        }
+                }
             }
         }
     }
@@ -131,6 +203,7 @@ class OrbitApp : Application() {
         if (graphInitialized) {
             graph.iconPipeline.trimMemory(level)
             graph.mediaSource.trimMemory(level)
+            graph.edgeFlickController.trimMemory(level)
         }
     }
 }

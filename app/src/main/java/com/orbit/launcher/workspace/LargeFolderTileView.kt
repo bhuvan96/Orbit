@@ -18,6 +18,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
@@ -41,6 +43,9 @@ class LargeFolderTileView @JvmOverloads constructor(
     private val cardRoot = LinearLayout(context)
     private val rowTop = LinearLayout(context)
     private val rowBottom = LinearLayout(context)
+    private val smartEmptyBox = LinearLayout(context)
+    private val smartEmptyIcon = ImageView(context)
+    private val smartEmptyLabel = TextView(context)
     private val titleView = TextView(context)
     private val removeBadge = TextView(context)
 
@@ -98,6 +103,24 @@ class LargeFolderTileView @JvmOverloads constructor(
 
         cardRoot.addView(rowTop, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         cardRoot.addView(rowBottom, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+        smartEmptyBox.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = GONE
+            setOnClickListener { onOpenFolderClick?.invoke(this@LargeFolderTileView) }
+            smartEmptyIcon.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_check))
+            smartEmptyLabel.apply {
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(4), dp(6), dp(4), 0)
+            }
+            addView(smartEmptyIcon, LinearLayout.LayoutParams(dp(34), dp(34)))
+            addView(smartEmptyLabel, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+        cardRoot.addView(smartEmptyBox, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
         cardRoot.addView(titleView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         addView(cardRoot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -128,7 +151,9 @@ class LargeFolderTileView @JvmOverloads constructor(
         catalog: AppCatalog,
         pipeline: IconPipeline,
         palette: OrbitPalette,
-        showLabel: Boolean
+        showLabel: Boolean,
+        overrideEntries: List<AppEntry>? = null,
+        smartEmptyText: String? = null
     ) {
         this.palette = palette
         val bgAlpha = if (palette.isNightMode) 0xAA else 0xC8
@@ -147,9 +172,23 @@ class LargeFolderTileView @JvmOverloads constructor(
         }
         removeBadge.setTextColor(palette.onErrorContainer)
 
-        val entries = folder.apps.mapNotNull { catalog.find(it) }
+        val entries = overrideEntries ?: folder.apps.mapNotNull { catalog.find(it) }
         rowTop.removeAllViews()
         rowBottom.removeAllViews()
+
+        if (entries.isEmpty() && folder.isSmartFolder && !smartEmptyText.isNullOrBlank()) {
+            rowTop.visibility = GONE
+            rowBottom.visibility = GONE
+            smartEmptyBox.visibility = VISIBLE
+            smartEmptyIcon.setColorFilter(palette.primary)
+            smartEmptyLabel.text = smartEmptyText
+            smartEmptyLabel.setTextColor(palette.onSurface)
+            return
+        }
+
+        smartEmptyBox.visibility = GONE
+        rowTop.visibility = VISIBLE
+        rowBottom.visibility = VISIBLE
 
         val hasOverflow = entries.size > 4
         val directCount = if (hasOverflow) 3 else entries.size.coerceAtMost(4)

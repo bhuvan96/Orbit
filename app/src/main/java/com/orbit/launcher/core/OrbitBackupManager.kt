@@ -1,5 +1,6 @@
 package com.orbit.launcher.core
 
+import com.orbit.launcher.edge.EdgeFlickPolicy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -135,7 +136,19 @@ object OrbitBackupManager {
             manualWeatherCity = decoded.prefs.manualWeatherCity.trim().take(120),
             manualWeatherLat = if (validCoords) rawLat else null,
             manualWeatherLon = if (validCoords) rawLon else null,
-            appAliases = safeAliases
+            appAliases = safeAliases,
+            edgeFlickVerticalPercent = EdgeFlickPolicy.clampVerticalPercent(decoded.prefs.edgeFlickVerticalPercent),
+            edgeFlickHeightDp = EdgeFlickPolicy.clampHeightDp(decoded.prefs.edgeFlickHeightDp),
+            edgeFlickOpacityPercent = EdgeFlickPolicy.clampOpacityPercent(decoded.prefs.edgeFlickOpacityPercent),
+            edgeFlickPinnedApps = decoded.prefs.edgeFlickPinnedApps
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(EdgeFlickPolicy.MAX_PINNED_APPS)
+                .toList(),
+            parkedCarDeviceName = decoded.prefs.parkedCarDeviceName.trim().take(80),
+            compulsiveCheckThreshold = decoded.prefs.compulsiveCheckThreshold.coerceIn(3, 6)
         )
 
         val sanitizedPages = decoded.layout.effectivePages().take(MAX_PAGES).map { page ->

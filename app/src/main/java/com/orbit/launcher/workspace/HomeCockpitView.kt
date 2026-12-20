@@ -39,6 +39,7 @@ import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SmartFolderMode
 import com.orbit.launcher.core.SmartspacePosition
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WidgetStackConfig
@@ -213,6 +214,7 @@ class HomeCockpitView @JvmOverloads constructor(
     var onSetMainPageClick: (() -> Unit)? = null
     var onDeletePageClick: (() -> Unit)? = null
     var onTapInactiveEditCard: (() -> Unit)? = null
+    var smartFolderResolver: ((SmartFolderMode) -> SmartFolderResolution)? = null
 
     private val placementOverlay = WidgetPlacementOverlay(
         context = context,
@@ -971,6 +973,15 @@ class HomeCockpitView @JvmOverloads constructor(
         }
         currentBlockedSlots = widgetBlocked + largeFolderBlocked
 
+        val smartResByFolderId = HashMap<String, SmartFolderResolution>()
+        for ((_, item, _) in slotEntries) {
+            if (item is WorkspaceItem.Folder && item.smartMode != null) {
+                smartFolderResolver?.invoke(item.smartMode)?.let { res ->
+                    smartResByFolderId[item.id] = res
+                }
+            }
+        }
+
         val sig = buildString {
             append(cols).append('|').append(rows).append('|').append(cellH).append('|').append(tileIconSizeDp).append('|')
             append(editMode).append('|').append(isPrimaryPage).append('|').append(palette.paletteHash).append('|')
@@ -995,7 +1006,14 @@ class HomeCockpitView @JvmOverloads constructor(
                         append(item.id).append(':').append(item.title).append(':')
                             .append(item.isCoverFolder).append(':')
                             .append(item.spanCols).append('x').append(item.spanRows).append(':')
-                        item.apps.forEach { append(it.storageKey).append(',') }
+                            .append(item.smartMode?.name.orEmpty()).append(':')
+                        val smartRes = smartResByFolderId[item.id]
+                        if (smartRes != null) {
+                            smartRes.apps.forEach { append(it.key.storageKey).append(',') }
+                            append('|').append(smartRes.emptyLabel)
+                        } else {
+                            item.apps.forEach { append(it.storageKey).append(',') }
+                        }
                         append(';')
                     }
                     is WorkspaceItem.Shortcut -> {
@@ -1018,7 +1036,7 @@ class HomeCockpitView @JvmOverloads constructor(
             if (!editMode) {
                 for (i in renderedTiles.indices) {
                     val item = renderedItems.getOrNull(i) ?: continue
-                    renderedTiles[i].updateBadgeCount(badgeCountFor(item, badges), palette)
+                    renderedTiles[i].updateBadgeCount(badgeCountFor(item, badges, smartResByFolderId), palette)
                 }
             }
             return
@@ -1106,12 +1124,15 @@ class HomeCockpitView @JvmOverloads constructor(
             if (item is WorkspaceItem.Folder && item.isLargeFolder && row + 1 < rows && col + 1 < cols) {
                 activeLargeFolderIds += item.id
                 val lfView = largeFolderViews.getOrPut(item.id) { LargeFolderTileView(context) }
+                val smartRes = smartResByFolderId[item.id]
                 lfView.bind(
                     folder = item,
                     catalog = catalog,
                     pipeline = iconPipeline,
                     palette = palette,
-                    showLabel = prefs.showHomeLabels
+                    showLabel = prefs.showHomeLabels,
+                    overrideEntries = smartRes?.apps,
+                    smartEmptyText = smartRes?.emptyLabel
                 )
                 lfView.setEditMode(editMode)
                 lfView.alpha = if (item.id in externalHiddenItemIds) 0f else 1f
@@ -1180,7 +1201,8 @@ class HomeCockpitView @JvmOverloads constructor(
                 }
 
                 is WorkspaceItem.Folder -> {
-                    val folderBadges = item.apps.sumOf { badges[it.packageName] ?: 0 }
+                    val smartRes = smartResByFolderId[item.id]
+                    val folderBadges = badgeCountFor(item, badges, smartResByFolderId)
                     tile.bindFolder(
                         folder = item,
                         catalog = catalog,
@@ -1189,11 +1211,14 @@ class HomeCockpitView @JvmOverloads constructor(
                         prefs = prefs,
                         badgeCount = folderBadges,
                         showLabel = prefs.showHomeLabels,
-                        iconSizeDp = tileIconSizeDp
+                        iconSizeDp = tileIconSizeDp,
+                        overrideEntries = smartRes?.apps,
+                        smartEmptyLabel = smartRes?.emptyLabel
                     )
                     if (item.isCoverFolder) {
                         tile.onClick = {
-                            val first = item.apps.firstOrNull()?.let { catalog.find(it) }
+                            val first = smartRes?.apps?.firstOrNull()
+                                ?: item.apps.firstOrNull()?.let { catalog.find(it) }
                             if (first != null) onAppClick?.invoke(first, tile) else onFolderClick?.invoke(item, tile)
                         }
                         tile.onSwipeUp = { onFolderClick?.invoke(item, tile) }
@@ -1282,9 +1307,16 @@ class HomeCockpitView @JvmOverloads constructor(
         return 1f
     }
 
-    private fun badgeCountFor(item: WorkspaceItem, badges: Map<String, Int>): Int = when (item) {
+    private fun badgeCountFor(
+        item: WorkspaceItem,
+        badges: Map<String, Int>,
+        smartResByFolderId: Map<String, SmartFolderResolution> = emptyMap()
+    ): Int = when (item) {
         is WorkspaceItem.App -> badges[item.key.packageName] ?: 0
-        is WorkspaceItem.Folder -> item.apps.sumOf { badges[it.packageName] ?: 0 }
+        is WorkspaceItem.Folder -> {
+            val smart = smartResByFolderId[item.id]
+            smart?.badgeCount ?: item.apps.sumOf { badges[it.packageName] ?: 0 }
+        }
         is WorkspaceItem.Shortcut -> badges[item.packageName] ?: 0
     }
 

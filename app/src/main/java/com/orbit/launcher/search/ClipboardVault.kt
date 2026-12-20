@@ -53,6 +53,36 @@ class ClipboardVault(private val maxItems: Int = 8) {
     }
 
     @Synchronized
+    fun replaceItemText(
+        id: String,
+        newText: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): ClipboardItem? {
+        val clean = newText.trim()
+        if (clean.length < 2 || clean.length > 280) return null
+        val kind = classifyClip(clean)
+        entries.removeAll { it.text == clean && it.id != id }
+        val existingIdx = entries.indexOfFirst { it.id == id }
+        return if (existingIdx >= 0) {
+            val updated = entries[existingIdx].copy(
+                text = clean,
+                kind = kind,
+                timestampMs = nowMs
+            )
+            entries[existingIdx] = updated
+            updated
+        } else {
+            seq++
+            val inserted = ClipboardItem(id = "clip_$seq", text = clean, kind = kind, timestampMs = nowMs)
+            entries.add(0, inserted)
+            while (entries.size > maxItems) {
+                entries.removeAt(entries.lastIndex)
+            }
+            inserted
+        }
+    }
+
+    @Synchronized
     fun items(): List<ClipboardItem> = entries.toList()
 
     @Synchronized

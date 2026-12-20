@@ -1,8 +1,12 @@
 package com.orbit.launcher
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Outline
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -13,8 +17,12 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +57,7 @@ import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
+import com.orbit.launcher.core.SmartFolderMode
 import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.core.WallpaperDepthEngine
 import com.orbit.launcher.core.WorkspaceItem
@@ -61,6 +70,7 @@ import com.orbit.launcher.search.SearchCommandActions
 import com.orbit.launcher.search.SnippetManagerSheet
 import com.orbit.launcher.search.SystemCommands
 import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.smartspace.ParkedCarPolicy
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspaceNotificationExpansionOverlay
 import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
@@ -78,6 +88,10 @@ import com.orbit.launcher.workspace.AnchoredQuickPopup
 import com.orbit.launcher.workspace.AppDrawerSheet
 import com.orbit.launcher.workspace.DockResolver
 import com.orbit.launcher.workspace.DockView
+import com.orbit.launcher.workspace.SmartFolderEngine
+import com.orbit.launcher.workspace.SmartFolderResolution
+import androidx.core.content.ContextCompat
+import kotlin.math.roundToInt
 import com.orbit.launcher.workspace.DragOrigin
 import com.orbit.launcher.workspace.DragRootFrameLayout
 import com.orbit.launcher.workspace.EditAddPageCardView
@@ -137,7 +151,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var gestureDispatcher: HomeGestureDispatcher
     private lateinit var privateVaultController: PrivateVaultController
 
-    private val clipboardVault = ClipboardVault()
+    private val clipboardVault: ClipboardVault get() = graph.clipboardVault
     private val homePageViews = LinkedHashMap<String, HomeCockpitView>()
     private val editModeUndoStack = EditModeUndoStack()
     private var latestSmartspaceCards: List<SmartspaceCard> = emptyList()
@@ -221,6 +235,21 @@ class LauncherActivity : AppCompatActivity() {
 
     private var pendingNoteImagePickCallback: ((List<String>) -> Unit)? = null
     private var pendingNoteImagePickSlots: Int = NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE
+    private var pendingParkedCarPhotoFileName: String? = null
+
+    private val takeParkedCarPhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { saved ->
+        val fileName = pendingParkedCarPhotoFileName
+        pendingParkedCarPhotoFileName = null
+        if (saved && !fileName.isNullOrBlank()) {
+            graph.parkedCarController.attachPhoto(fileName)
+            Toast.makeText(this, "Pillar photo saved", Toast.LENGTH_SHORT).show()
+            if (!isFinishing && !isDestroyed && graph.store.parkedCar.value != null) {
+                showParkedCarSheet()
+            }
+        }
+    }
 
     private val pickNoteImagesLauncher = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE)
@@ -971,11 +1000,13 @@ class LauncherActivity : AppCompatActivity() {
         blurEngine.clear()
         if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.clearZoom()
         PlatformCapabilities.clearRefreshRateHint(pager)
+        graph.edgeFlickController.setOrbitHomeVisible(false)
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        graph.edgeFlickController.setOrbitHomeVisible(true)
         handleMindfulNotificationIntent(intent)
         val primaryIdx = graph.store.layout.value.primaryPageIndex()
         val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
@@ -1250,6 +1281,7 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun openFolderOverlay(folder: WorkspaceItem.Folder, sourceView: View) {
         val anchorRect = Rect().apply { sourceView.getGlobalVisibleRect(this) }
+        val smartRes = folder.smartMode?.let(::resolveSmartFolder)
         folderOverlay.open(
             folder = folder,
             layout = graph.store.layout.value,
@@ -1257,11 +1289,32 @@ class LauncherActivity : AppCompatActivity() {
             iconPipeline = graph.iconPipeline,
             prefs = graph.store.prefs.value,
             badges = OrbitNotificationListener.snapshot.value.badgeCounts,
-            anchorRect = anchorRect.takeUnless { it.isEmpty }
+            anchorRect = anchorRect.takeUnless { it.isEmpty },
+            overrideEntries = smartRes?.apps,
+            smartSubtitle = smartRes?.subtitle,
+            smartEmptyText = smartRes?.emptyLabel
+        )
+    }
+
+    private fun resolveSmartFolder(mode: SmartFolderMode): SmartFolderResolution {
+        val prefs = graph.store.prefs.value
+        val audioConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
+        val activeMediaPkg = graph.smartspace.mediaSource.media.value?.packageName
+        return SmartFolderEngine.resolve(
+            mode = mode,
+            allApps = graph.catalog.snapshot.value.apps,
+            hiddenApps = prefs.hiddenApps,
+            notificationSnapshot = OrbitNotificationListener.snapshot.value,
+            launchCounts = graph.store.launchCounts.value,
+            recentLaunches = graph.store.recentLaunches.value,
+            routineStats = graph.store.routineStats.value,
+            audioConnected = audioConnected,
+            activeMediaPackage = activeMediaPkg
         )
     }
 
     private fun wireCockpit() {
+        dockView.smartFolderResolver = ::resolveSmartFolder
         feedPane.attachWidgetHost(graph.widgetHost, graph.widgetManager)
         popupWidgetOverlay.attach(graph.widgetHost, graph.widgetManager)
         drawerSheet.attach(graph.iconPipeline)
@@ -1329,6 +1382,9 @@ class LauncherActivity : AppCompatActivity() {
                 )
             } else {
                 graph.mindfulTimer.grantUntimedPass(entry.key.packageName)
+                if (graph.store.prefs.value.compulsiveCheckGuardEnabled) {
+                    graph.compulsiveCheckDetector.snoozeForOneHour(entry.key.packageName)
+                }
             }
             graph.appLauncher.launch(entry, anchor)
         }
@@ -1353,6 +1409,15 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.onExtendTimer = { graph.focusTimer.extendBy() }
         feedPane.onStopTimer = { graph.focusTimer.stop() }
         feedPane.onNextTimerPhase = { graph.focusTimer.startNextPomodoroPhase() }
+        feedPane.onOpenParkedCarDetails = { showParkedCarSheet() }
+        feedPane.onParkedCarQuickMeter = { mins ->
+            graph.parkedCarController.startMeterTimer(mins)
+            Toast.makeText(this, "Parking meter set for ${mins}m", Toast.LENGTH_SHORT).show()
+        }
+        feedPane.onParkedCarClear = { graph.parkedCarController.clearParkedSession() }
+        feedPane.parkedPhotoLoader = { fileName ->
+            graph.parkedCarController.loadPhotoBitmap(fileName, maxPx = 400)
+        }
         val sharedSearchActions = SearchCommandActions(
             onOpenAudioOutput = { workspaceActions.openAudioSheet() },
             onSelectFocusMode = { mode ->
@@ -1751,6 +1816,7 @@ class LauncherActivity : AppCompatActivity() {
 
         val view = HomeCockpitView(this, isPrimaryPage = isPrimary)
         view.attachWidgetHost(graph.widgetHost, graph.widgetManager)
+        view.smartFolderResolver = ::resolveSmartFolder
         view.applyPalette(OrbitTheme.resolve(this))
         view.smartspaceView.onMediaToggle = { graph.smartspace.mediaSource.playPause() }
         view.smartspaceView.onMediaNext = { graph.smartspace.mediaSource.next() }
@@ -1781,6 +1847,8 @@ class LauncherActivity : AppCompatActivity() {
         view.smartspaceView.onExtendFocusTimer = { graph.focusTimer.extendBy() }
         view.smartspaceView.onStopFocusTimer = { graph.focusTimer.stop() }
         view.smartspaceView.onNextFocusTimerPhase = { graph.focusTimer.startNextPomodoroPhase() }
+        view.smartspaceView.onParkedCarClick = { showParkedCarSheet() }
+        view.smartspaceView.onParkedCarClear = { graph.parkedCarController.clearParkedSession() }
         val currentPrefs = graph.store.prefs.value
         view.setSmartspacePosition(currentPrefs.smartspacePosition)
         if (isPrimary) {
@@ -2108,6 +2176,7 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.updateAudioOutput(graph.smartspace.audioOutputSource.snapshot.value)
         feedPane.updateNotes(graph.store.notes.value)
         feedPane.updateFocusTimer(graph.store.focusTimer.value)
+        feedPane.updateParkedCar(graph.store.parkedCar.value)
     }
 
     private fun scheduleIdleDrawerIconPrewarm(payload: RenderPayload) {
@@ -2291,6 +2360,16 @@ class LauncherActivity : AppCompatActivity() {
                 }
 
                 launch {
+                    graph.store.parkedCar.collect { session ->
+                        if (isFeedVisibleNow()) {
+                            feedPane.updateParkedCar(session)
+                        } else {
+                            feedDataDirty = true
+                        }
+                    }
+                }
+
+                launch {
                     OrbitNotificationListener.snapshot.collect { snap ->
                         if (::smartspaceNotifOverlay.isInitialized && smartspaceNotifOverlay.isOpen) {
                             smartspaceNotifOverlay.updateSnapshot(snap)
@@ -2302,6 +2381,33 @@ class LauncherActivity : AppCompatActivity() {
                             )
                         } else {
                             feedDataDirty = true
+                        }
+                        latestRenderPayload?.let { payload ->
+                            val hasUnreadSmartFolder = payload.layout.dock.any {
+                                it is WorkspaceItem.Folder && it.smartMode == SmartFolderMode.UNREAD_NOW
+                            } || payload.layout.effectivePages().any { p ->
+                                p.items.any { it is WorkspaceItem.Folder && it.smartMode == SmartFolderMode.UNREAD_NOW }
+                            }
+                            if (hasUnreadSmartFolder) {
+                                val filteredBadges = filteredBadgesFor(payload)
+                                val effPrefs = effectivePrefs(payload.prefs)
+                                val primaryIdx = payload.layout.primaryPageIndex()
+                                renderDock(payload, filteredBadges)
+                                payload.layout.effectivePages().forEachIndexed { idx, page ->
+                                    if (page.items.any { it is WorkspaceItem.Folder && it.smartMode == SmartFolderMode.UNREAD_NOW }) {
+                                        val pageView = obtainHomePageView(page, idx)
+                                        pageView.setPrimaryPage(idx == primaryIdx)
+                                        pageView.renderPage(
+                                            page = page,
+                                            layout = payload.layout,
+                                            catalog = graph.catalog,
+                                            iconPipeline = graph.iconPipeline,
+                                            prefs = effPrefs,
+                                            badges = filteredBadges
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2701,7 +2807,12 @@ class LauncherActivity : AppCompatActivity() {
     private fun launchAppWithMindfulCheck(entry: AppEntry, source: View?) {
         val prefs = graph.store.prefs.value
         val pkg = entry.key.packageName
-        if (pkg in prefs.mindfulPackages && !graph.mindfulTimer.hasActiveGraceFor(pkg)) {
+        val autoReason = if (prefs.compulsiveCheckGuardEnabled) {
+            graph.compulsiveCheckDetector.activeReason(pkg)
+        } else {
+            null
+        }
+        if ((pkg in prefs.mindfulPackages || autoReason != null) && !graph.mindfulTimer.hasActiveGraceFor(pkg)) {
             val strict = graph.smartspace.contextModes.value.strictMindfulPause
             if (prefs.usageAccessEnabled && UsageAccessSource.hasPermission(this)) {
                 lifecycleScope.launch {
@@ -2714,7 +2825,8 @@ class LauncherActivity : AppCompatActivity() {
                         anchor = source,
                         iconPipeline = graph.iconPipeline,
                         dailyUsageSummary = summary,
-                        strictMode = strict
+                        strictMode = strict,
+                        customSubtitle = autoReason
                     )
                 }
             } else {
@@ -2723,12 +2835,206 @@ class LauncherActivity : AppCompatActivity() {
                     anchor = source,
                     iconPipeline = graph.iconPipeline,
                     dailyUsageSummary = null,
-                    strictMode = strict
+                    strictMode = strict,
+                    customSubtitle = autoReason
                 )
             }
             return
         }
         graph.appLauncher.launch(entry, source)
+    }
+
+    private fun showParkedCarSheet() {
+        val session = graph.store.parkedCar.value ?: return
+        val palette = OrbitTheme.resolve(this)
+        val nowMs = System.currentTimeMillis()
+        val elapsed = ParkedCarPolicy.formatParkedElapsed(session.parkedAtMs, nowMs)
+        val meterText = ParkedCarPolicy.formatMeterRemaining(session.meterEndsAtMs, nowMs)
+        var previewBitmap: Bitmap? = null
+        var previewImageRef: ImageView? = null
+
+        val sheet = OrbitUi.createBottomSheet(
+            context = this,
+            palette = palette,
+            title = "Smart Parked Car",
+            subtitle = listOfNotNull(session.deviceName, elapsed, meterText).joinToString(" • ")
+        ) { dialog, col ->
+            fun dpLocal(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+            val photoFile = session.photoFileName
+            if (!photoFile.isNullOrBlank()) {
+                val imgWrap = FrameLayout(this)
+                val photoView = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, dpLocal(16).toFloat())
+                        }
+                    }
+                    clipToOutline = true
+                }
+                previewImageRef = photoView
+                imgWrap.addView(photoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpLocal(180)))
+                col.addView(imgWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dpLocal(10)
+                })
+                lifecycleScope.launch {
+                    val bmp = withContext(Dispatchers.IO) {
+                        graph.parkedCarController.loadPhotoBitmap(photoFile, maxPx = 720)
+                    }
+                    if (bmp != null && dialog.isShowing) {
+                        previewBitmap = bmp
+                        photoView.setImageBitmap(bmp)
+                    } else if (bmp != null && !bmp.isRecycled) {
+                        bmp.recycle()
+                    }
+                }
+            }
+
+            val noteInput = EditText(this).apply {
+                hint = "Level, row, or pillar (e.g. P4 Green)"
+                setText(session.note)
+                setSelection(session.note.length)
+                textSize = 14.5f
+                isSingleLine = true
+                setTextColor(palette.onSurface)
+                setHintTextColor(palette.onSurfaceVariant)
+                setPadding(dpLocal(14), dpLocal(12), dpLocal(14), dpLocal(12))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dpLocal(16).toFloat()
+                    setColor(palette.surfaceContainerHighest)
+                }
+            }
+            col.addView(noteInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dpLocal(10)
+            })
+
+            val topBtnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val saveNoteBtn = TextView(this).apply {
+                text = "Save Note"
+                textSize = 13f
+                gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(palette.onPrimaryContainer)
+                setPadding(dpLocal(12), dpLocal(11), dpLocal(12), dpLocal(11))
+                background = OrbitUi.rippleCard(palette.primaryContainer, dpLocal(14).toFloat(), palette)
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                    graph.parkedCarController.updateNote(noteInput.text?.toString().orEmpty())
+                    dialog.dismiss()
+                    Toast.makeText(this@LauncherActivity, "Parking note saved", Toast.LENGTH_SHORT).show()
+                }
+            }
+            val snapPhotoBtn = TextView(this).apply {
+                text = if (photoFile.isNullOrBlank()) "Snap Pillar Photo" else "Retake Photo"
+                textSize = 13f
+                gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(palette.onSurface)
+                setPadding(dpLocal(12), dpLocal(11), dpLocal(12), dpLocal(11))
+                background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dpLocal(14).toFloat(), palette)
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                    val target = graph.parkedCarController.createPendingPhotoTarget()
+                    if (target == null) {
+                        Toast.makeText(this@LauncherActivity, "Unable to prepare camera file", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    pendingParkedCarPhotoFileName = target.first
+                    dialog.dismiss()
+                    try {
+                        takeParkedCarPhotoLauncher.launch(target.second)
+                    } catch (_: ActivityNotFoundException) {
+                        pendingParkedCarPhotoFileName = null
+                        Toast.makeText(this@LauncherActivity, "No camera app available", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            topBtnRow.addView(saveNoteBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dpLocal(8)
+            })
+            topBtnRow.addView(snapPhotoBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            col.addView(topBtnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dpLocal(10)
+            })
+
+            col.addView(TextView(this).apply {
+                text = "Parking Meter Timer"
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(palette.onSurfaceVariant)
+                setPadding(dpLocal(2), 0, 0, dpLocal(6))
+            })
+
+            val meterRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val meterOptions = listOf(30 to "30m", 60 to "1h", 120 to "2h")
+            meterOptions.forEachIndexed { idx, (mins, label) ->
+                meterRow.addView(TextView(this).apply {
+                    text = label
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(palette.onSurface)
+                    setPadding(dpLocal(10), dpLocal(9), dpLocal(10), dpLocal(9))
+                    background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dpLocal(14).toFloat(), palette)
+                    setOnClickListener {
+                        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                        graph.parkedCarController.startMeterTimer(mins)
+                        dialog.dismiss()
+                        Toast.makeText(this@LauncherActivity, "Meter timer set for $label", Toast.LENGTH_SHORT).show()
+                    }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < meterOptions.lastIndex || session.meterEndsAtMs > 0L) marginEnd = dpLocal(6)
+                })
+            }
+            if (session.meterEndsAtMs > 0L) {
+                meterRow.addView(TextView(this).apply {
+                    text = "Cancel"
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(palette.onErrorContainer)
+                    setPadding(dpLocal(10), dpLocal(9), dpLocal(10), dpLocal(9))
+                    background = OrbitUi.rippleCard(palette.errorContainer, dpLocal(14).toFloat(), palette)
+                    setOnClickListener {
+                        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                        graph.parkedCarController.cancelMeterTimer()
+                        dialog.dismiss()
+                    }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            col.addView(meterRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dpLocal(12)
+            })
+
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = this,
+                    palette = palette,
+                    iconRes = R.drawable.ic_check,
+                    title = "I'm Back in My Car (Clear)",
+                    subtitle = "Clears parked card, meter timer & temporary photo",
+                    pos = OrbitUi.SegmentPos.SINGLE,
+                    tintPrimary = true,
+                    bottomMarginDp = 0
+                ) {
+                    dialog.dismiss()
+                    graph.parkedCarController.clearParkedSession()
+                }
+            )
+        }
+        sheet.setOnDismissListener {
+            previewImageRef?.setImageDrawable(null)
+            previewBitmap?.takeIf { !it.isRecycled }?.recycle()
+            previewBitmap = null
+        }
+        sheet.show()
     }
 
     private fun filteredBadgesFor(payload: RenderPayload): Map<String, Int> {

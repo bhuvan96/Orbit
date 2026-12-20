@@ -250,16 +250,17 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         anchor: View?,
         iconPipeline: IconPipeline,
         dailyUsageSummary: String? = null,
-        strictMode: Boolean = false
+        strictMode: Boolean = false,
+        customSubtitle: String? = null
     ) {
         PlatformCapabilities.requestHighRefreshRate(this)
         pendingEntry = entry
         pendingAnchor = anchor
         titleView.text = "Pause before ${entry.label}"
-        subtitleView.text = if (strictMode) {
-            "Night Wind-Down is active — take a slower breath before opening."
-        } else {
-            "Take a 2-second breath — is opening this intentional?"
+        subtitleView.text = when {
+            !customSubtitle.isNullOrBlank() -> customSubtitle
+            strictMode -> "Night Wind-Down is active — take a slower breath before opening."
+            else -> "Take a 2-second breath — is opening this intentional?"
         }
         if (!dailyUsageSummary.isNullOrBlank()) {
             usageBadgeView.text = dailyUsageSummary

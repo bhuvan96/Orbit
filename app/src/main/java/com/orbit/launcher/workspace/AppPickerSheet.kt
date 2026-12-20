@@ -49,6 +49,8 @@ object AppPickerSheet {
         minSelection: Int = 1,
         singleSelect: Boolean = false,
         useVisualGrid: Boolean = !singleSelect,
+        headerActionLabel: String? = null,
+        onHeaderAction: (() -> Unit)? = null,
         confirmLabelProvider: ((selected: Set<AppKey>) -> String)? = null,
         onConfirm: (selectedTitle: String, picked: List<AppKey>) -> Unit
     ) {
@@ -94,6 +96,30 @@ object AppPickerSheet {
                 folderTitleInput = edit
                 contentCol.addView(
                     edit,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                )
+            }
+
+            if (!headerActionLabel.isNullOrBlank() && onHeaderAction != null) {
+                val actionChip = TextView(context).apply {
+                    text = headerActionLabel
+                    textSize = 13.5f
+                    gravity = Gravity.CENTER
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(palette.onPrimaryContainer)
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    background = OrbitUi.rippleCard(palette.primaryContainer, dp(16).toFloat(), palette)
+                    setOnClickListener {
+                        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                        dialog.dismiss()
+                        onHeaderAction()
+                    }
+                }
+                contentCol.addView(
+                    actionChip,
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT

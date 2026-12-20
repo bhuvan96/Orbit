@@ -12,6 +12,7 @@ import com.orbit.launcher.core.ContextModeEngine
 import com.orbit.launcher.core.FocusTimerSession
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
+import com.orbit.launcher.core.ParkedCarSession
 import com.orbit.launcher.keepactive.KeepActiveRegistry
 import com.orbit.launcher.keepactive.KeepActiveSession
 import com.orbit.launcher.mindful.MindfulTimerManager
@@ -46,6 +47,7 @@ object SmartspaceBoundaryScheduler {
         keepActiveSession: KeepActiveSession? = null,
         nextAlarm: NextAlarmInfo? = null,
         focusTimerSession: FocusTimerSession? = null,
+        parkedCar: ParkedCarSession? = null,
         timeZone: TimeZone = TimeZone.getDefault()
     ): Long {
         var earliest = nextMidnightMs(nowMs, timeZone)
@@ -132,6 +134,21 @@ object SmartspaceBoundaryScheduler {
         val windDownAt = ContextModeEngine.nextWindDownBoundaryMs(prefs, nowMs, timeZone)
         if (windDownAt != null && windDownAt > nowMs && windDownAt < earliest) {
             earliest = windDownAt
+        }
+
+        if (prefs.parkedCarEnabled && parkedCar != null) {
+            val ageMs = (nowMs - parkedCar.parkedAtMs).coerceAtLeast(0L)
+            if (ageMs < 60L * 60_000L) {
+                val nextElapsedFlip = nowMs + (60_000L - (ageMs % 60_000L)) + 1L
+                if (nextElapsedFlip > nowMs && nextElapsedFlip < earliest) {
+                    earliest = nextElapsedFlip
+                }
+            }
+            if (parkedCar.meterEndsAtMs > nowMs) {
+                considerCountdown(parkedCar.meterEndsAtMs)
+                val meterExp = parkedCar.meterEndsAtMs + 1L
+                if (meterExp < earliest) earliest = meterExp
+            }
         }
 
         return earliest
@@ -241,17 +258,17 @@ class SmartspaceEngine(
         combine(
             batteryFlow,
             store.notes,
-            combine(store.weatherCache, store.focusTimer, ::Pair),
+            combine(store.weatherCache, store.focusTimer, store.parkedCar, ::Triple),
             ::Triple
         ),
         clockTick
-    ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), (batt, notes, weatherAndTimer), _ ->
-        val (weather, focusTimer) = weatherAndTimer
+    ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), (batt, notes, extraTriple), _ ->
+        val (weather, focusTimer, parkedCar) = extraTriple
         val nowMs = System.currentTimeMillis()
         if (active) {
             audioOutputSource.setMediaDiscoveryActive(media != null)
         }
-        scheduleNextBoundary(nowMs, prefs, notifs, events, mindful, keepActive, alarm, focusTimer)
+        scheduleNextBoundary(nowMs, prefs, notifs, events, mindful, keepActive, alarm, focusTimer, parkedCar)
         SmartspacePrioritizer.buildCards(
             nowMs = nowMs,
             prefs = prefs,
@@ -266,7 +283,8 @@ class SmartspaceEngine(
             batteryStatus = batt,
             quickNotes = notes,
             weatherSnapshot = weather,
-            focusTimerSession = focusTimer
+            focusTimerSession = focusTimer,
+            parkedCar = parkedCar
         )
     }.stateIn(
         scope = scope,
@@ -312,7 +330,8 @@ class SmartspaceEngine(
         mindful: MindfulTimerSession?,
         keepActive: KeepActiveSession?,
         alarm: NextAlarmInfo?,
-        focusTimer: FocusTimerSession?
+        focusTimer: FocusTimerSession?,
+        parkedCar: ParkedCarSession?
     ) {
         mainHandler.removeCallbacks(boundaryRunnable)
         if (!active) return
@@ -324,7 +343,8 @@ class SmartspaceEngine(
             mindfulSession = mindful,
             keepActiveSession = keepActive,
             nextAlarm = alarm,
-            focusTimerSession = focusTimer
+            focusTimerSession = focusTimer,
+            parkedCar = parkedCar
         )
         val delayMs = (nextAt - nowMs + 250L).coerceIn(500L, 6L * 60L * 60L * 1000L)
         mainHandler.postDelayed(boundaryRunnable, delayMs)

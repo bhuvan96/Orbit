@@ -127,6 +127,8 @@ class SmartspaceView @JvmOverloads constructor(
     var onExtendFocusTimer: (() -> Unit)? = null
     var onStopFocusTimer: (() -> Unit)? = null
     var onNextFocusTimerPhase: (() -> Unit)? = null
+    var onParkedCarClick: (() -> Unit)? = null
+    var onParkedCarClear: (() -> Unit)? = null
 
     private var hostActive = true
     private var timerTickScheduled = false
@@ -1182,6 +1184,42 @@ class SmartspaceView @JvmOverloads constructor(
                 subtitleView.visibility = VISIBLE
                 pillContainer.setOnClickListener {
                     if (cards.size > 1) cycleCard(+1)
+                }
+            }
+
+            is SmartspaceCard.ParkedCarCard -> {
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_ride))
+                titleView.text = if (card.note.isNotBlank()) {
+                    "${card.note} • ${card.elapsedLabel}"
+                } else {
+                    "Parked • ${card.elapsedLabel}"
+                }
+                subtitleView.text = listOfNotNull(
+                    card.deviceName.takeIf { it.isNotBlank() },
+                    card.meterLabel,
+                    if (card.hasPhoto) "Photo saved" else null
+                ).joinToString(" • ").ifBlank { "Tap Details to add pillar level or meter" }
+                subtitleView.visibility = VISIBLE
+
+                actionChipWrap.visibility = VISIBLE
+                actionChip.text = if (card.note.isBlank() && !card.hasPhoto) "Add Note" else "Details"
+                actionChipWrap.contentDescription = "Open parked car details"
+                actionChipWrap.setOnClickListener {
+                    OrbitUi.haptic(it, HapticPreset.TAP)
+                    onParkedCarClick?.invoke()
+                }
+                pillContainer.setOnClickListener {
+                    OrbitUi.haptic(it, HapticPreset.TAP)
+                    onParkedCarClick?.invoke()
+                }
+
+                dismissChipWrap.visibility = VISIBLE
+                dismissChipWrap.contentDescription = "Clear parked car card"
+                dismissChipWrap.setOnClickListener {
+                    if (!pillContainer.wasRecentHorizontalMotion()) {
+                        OrbitUi.haptic(it, HapticPreset.TICK)
+                        onParkedCarClear?.invoke()
+                    }
                 }
             }
         }

@@ -22,6 +22,7 @@ import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.SmartFolderMode
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.keepactive.KeepActiveLaunchSheet
 import com.orbit.launcher.smartspace.AudioOutputController
@@ -406,14 +407,18 @@ internal class WorkspaceActionsCoordinator(
             context = context,
             palette = palette,
             title = folder.title,
-            subtitle = "${folder.apps.size} apps"
+            subtitle = if (folder.isSmartFolder) {
+                "Living Smart Folder • ${folder.smartMode?.subtitle().orEmpty()}"
+            } else {
+                "${folder.apps.size} apps"
+            }
         ) { sheet, col ->
             col.addView(
                 OrbitUi.sheetActionRow(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_folder,
-                    title = "Open Folder",
+                    title = if (folder.isSmartFolder) "Open Smart Folder" else "Open Folder",
                     pos = OrbitUi.SegmentPos.TOP,
                     tintPrimary = true
                 ) {
@@ -421,30 +426,45 @@ internal class WorkspaceActionsCoordinator(
                     onOpenFolder(folder, rootAnchorProvider())
                 }
             )
-            col.addView(
-                OrbitUi.sheetActionRow(
-                    context = context,
-                    palette = palette,
-                    iconRes = R.drawable.ic_add,
-                    title = "Add Apps to Folder",
-                    pos = OrbitUi.SegmentPos.MIDDLE
-                ) {
-                    sheet.dismiss()
-                    showAddAppsToFolderSheet(folder)
-                }
-            )
-            col.addView(
-                OrbitUi.sheetActionRow(
-                    context = context,
-                    palette = palette,
-                    iconRes = R.drawable.ic_apps,
-                    title = "Ungroup Folder",
-                    pos = OrbitUi.SegmentPos.MIDDLE
-                ) {
-                    sheet.dismiss()
-                    ungroupFolderById(folder.id)
-                }
-            )
+            if (folder.isSmartFolder) {
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = context,
+                        palette = palette,
+                        iconRes = R.drawable.ic_sparkle,
+                        title = "Switch Live Mode",
+                        pos = OrbitUi.SegmentPos.MIDDLE
+                    ) {
+                        sheet.dismiss()
+                        showSmartFolderModeSheet(folder)
+                    }
+                )
+            } else {
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = context,
+                        palette = palette,
+                        iconRes = R.drawable.ic_add,
+                        title = "Add Apps to Folder",
+                        pos = OrbitUi.SegmentPos.MIDDLE
+                    ) {
+                        sheet.dismiss()
+                        showAddAppsToFolderSheet(folder)
+                    }
+                )
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = context,
+                        palette = palette,
+                        iconRes = R.drawable.ic_apps,
+                        title = "Ungroup Folder",
+                        pos = OrbitUi.SegmentPos.MIDDLE
+                    ) {
+                        sheet.dismiss()
+                        ungroupFolderById(folder.id)
+                    }
+                )
+            }
             col.addView(
                 OrbitUi.sheetActionRow(
                     context = context,
@@ -463,7 +483,7 @@ internal class WorkspaceActionsCoordinator(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_delete,
-                    title = "Remove Folder",
+                    title = if (folder.isSmartFolder) "Remove Smart Folder" else "Remove Folder",
                     pos = OrbitUi.SegmentPos.BOTTOM,
                     bottomMarginDp = 0
                 ) {
@@ -475,6 +495,129 @@ internal class WorkspaceActionsCoordinator(
                     }
                 }
             )
+        }.show()
+    }
+
+    fun showAddSmartFolderSheet(pageIndex: Int) {
+        val prefs = graph.store.prefs.value
+        val palette = OrbitTheme.resolve(context)
+        var useLarge = true
+        OrbitUi.createBottomSheet(
+            context = context,
+            palette = palette,
+            title = "Add Living Smart Folder",
+            subtitle = "Self-updating folder that reacts to notifications, audio, or habits"
+        ) { sheet, col ->
+            val sizeSwitch = com.google.android.material.materialswitch.MaterialSwitch(context).apply {
+                isChecked = true
+                text = "Start as 2×2 Large Card"
+                textSize = 14f
+                setTextColor(palette.onSurface)
+                setOnCheckedChangeListener { _, on -> useLarge = on }
+            }
+            col.addView(
+                sizeSwitch,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (10 * context.resources.displayMetrics.density).roundToInt()
+                }
+            )
+
+            val modes = SmartFolderMode.values()
+            modes.forEachIndexed { idx, mode ->
+                val pos = when (idx) {
+                    0 -> OrbitUi.SegmentPos.TOP
+                    modes.lastIndex -> OrbitUi.SegmentPos.BOTTOM
+                    else -> OrbitUi.SegmentPos.MIDDLE
+                }
+                val iconRes = when (mode) {
+                    SmartFolderMode.UNREAD_NOW -> R.drawable.ic_check
+                    SmartFolderMode.AUDIO_MEDIA -> R.drawable.ic_headphones
+                    SmartFolderMode.TOP_TODAY -> R.drawable.ic_sparkle
+                }
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = context,
+                        palette = palette,
+                        iconRes = iconRes,
+                        title = mode.defaultTitle(),
+                        subtitle = mode.subtitle(),
+                        pos = pos,
+                        tintPrimary = mode == SmartFolderMode.UNREAD_NOW,
+                        bottomMarginDp = if (idx == modes.lastIndex) 0 else 2
+                    ) {
+                        sheet.dismiss()
+                        val folder = WorkspaceItem.Folder(
+                            id = "smart_folder_${UUID.randomUUID()}",
+                            title = mode.defaultTitle(),
+                            apps = emptyList(),
+                            spanCols = if (useLarge) 2 else 1,
+                            spanRows = if (useLarge) 2 else 1,
+                            smartMode = mode
+                        )
+                        graph.store.updateLayout { cur ->
+                            cur.withUpdatedPage(pageIndex) { p ->
+                                p.copy(items = p.items + folder)
+                            }.rebalanceOverflow(prefs.gridColumns, prefs.gridRows) {
+                                "page_${UUID.randomUUID()}"
+                            }
+                        }
+                    }
+                )
+            }
+        }.show()
+    }
+
+    fun showSmartFolderModeSheet(folder: WorkspaceItem.Folder) {
+        val palette = OrbitTheme.resolve(context)
+        val curMode = folder.smartMode
+        OrbitUi.createBottomSheet(
+            context = context,
+            palette = palette,
+            title = "Switch Live Mode",
+            subtitle = folder.title
+        ) { sheet, col ->
+            val modes = SmartFolderMode.values()
+            modes.forEachIndexed { idx, mode ->
+                val pos = when (idx) {
+                    0 -> OrbitUi.SegmentPos.TOP
+                    modes.lastIndex -> OrbitUi.SegmentPos.BOTTOM
+                    else -> OrbitUi.SegmentPos.MIDDLE
+                }
+                val iconRes = when (mode) {
+                    SmartFolderMode.UNREAD_NOW -> R.drawable.ic_check
+                    SmartFolderMode.AUDIO_MEDIA -> R.drawable.ic_headphones
+                    SmartFolderMode.TOP_TODAY -> R.drawable.ic_sparkle
+                }
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = context,
+                        palette = palette,
+                        iconRes = iconRes,
+                        title = mode.defaultTitle(),
+                        subtitle = mode.subtitle(),
+                        pos = pos,
+                        tintPrimary = mode == curMode,
+                        bottomMarginDp = if (idx == modes.lastIndex) 0 else 2
+                    ) {
+                        sheet.dismiss()
+                        updateLayoutWithEditUndo { cur ->
+                            fun transform(item: WorkspaceItem): WorkspaceItem =
+                                if (item is WorkspaceItem.Folder && item.id == folder.id) {
+                                    item.copy(smartMode = mode, title = mode.defaultTitle())
+                                } else {
+                                    item
+                                }
+                            cur.copy(
+                                pages = cur.effectivePages().map { p -> p.copy(items = p.items.map(::transform)) },
+                                dock = cur.dock.map(::transform)
+                            )
+                        }
+                    }
+                )
+            }
         }.show()
     }
 
@@ -524,6 +667,8 @@ internal class WorkspaceActionsCoordinator(
             preselectedKeys = currentPageApps,
             statusLabels = statusLabels,
             allowEmptyConfirm = true,
+            headerActionLabel = "+ Add Living Smart Folder (Inbox Zero)",
+            onHeaderAction = { showAddSmartFolderSheet(pageIndex) },
             confirmLabelProvider = { selected ->
                 val added = (selected - currentPageApps).size
                 val removed = (currentPageApps - selected).size

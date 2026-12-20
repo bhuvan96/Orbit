@@ -1,5 +1,6 @@
 package com.orbit.launcher.core
 
+import com.orbit.launcher.edge.EdgeSide
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -52,9 +53,11 @@ sealed interface WorkspaceItem {
         override val slot: Int = -1,
         val isCoverFolder: Boolean = false,
         val spanCols: Int = 1,
-        val spanRows: Int = 1
+        val spanRows: Int = 1,
+        val smartMode: SmartFolderMode? = null
     ) : WorkspaceItem {
         val isLargeFolder: Boolean get() = spanCols >= 2 && spanRows >= 2
+        val isSmartFolder: Boolean get() = smartMode != null
 
         override fun withSlot(newSlot: Int): WorkspaceItem = copy(slot = newSlot)
 
@@ -79,6 +82,34 @@ sealed interface WorkspaceItem {
         override fun withSlot(newSlot: Int): WorkspaceItem = copy(slot = newSlot)
     }
 }
+
+@Serializable
+enum class SmartFolderMode {
+    UNREAD_NOW,
+    AUDIO_MEDIA,
+    TOP_TODAY;
+
+    fun defaultTitle(): String = when (this) {
+        UNREAD_NOW -> "Inbox Zero"
+        AUDIO_MEDIA -> "Audio & Media"
+        TOP_TODAY -> "Today's Top"
+    }
+
+    fun subtitle(): String = when (this) {
+        UNREAD_NOW -> "Live unread notifications"
+        AUDIO_MEDIA -> "Music, podcasts & audio"
+        TOP_TODAY -> "Predicted for right now"
+    }
+}
+
+@Serializable
+data class ParkedCarSession(
+    val parkedAtMs: Long,
+    val deviceName: String,
+    val note: String = "",
+    val photoFileName: String? = null,
+    val meterEndsAtMs: Long = 0L
+)
 
 @Serializable
 enum class WidgetPlacement {
@@ -743,5 +774,20 @@ data class OrbitPrefs(
     val manualWeatherCity: String = "",
     val manualWeatherLat: Double? = null,
     val manualWeatherLon: Double? = null,
-    val weatherUseFahrenheit: Boolean = true
+    val weatherUseFahrenheit: Boolean = true,
+    // Universal Edge Flick Overlay (opt-in, zero polling)
+    val edgeFlickEnabled: Boolean = false,
+    val edgeFlickSide: EdgeSide = EdgeSide.RIGHT,
+    val edgeFlickVerticalPercent: Int = 32,
+    val edgeFlickHeightDp: Int = 78,
+    val edgeFlickOpacityPercent: Int = 52,
+    val edgeFlickHideInLandscape: Boolean = true,
+    val edgeFlickPinnedApps: List<String> = emptyList(),
+    val edgeFlickCmdTabEnabled: Boolean = true,
+    val edgeFlickSplitNudgeEnabled: Boolean = true,
+    // Wave 2 opt-in local features (zero polling, zero GPS)
+    val parkedCarEnabled: Boolean = false,
+    val parkedCarDeviceName: String = "",
+    val compulsiveCheckGuardEnabled: Boolean = false,
+    val compulsiveCheckThreshold: Int = 4
 )

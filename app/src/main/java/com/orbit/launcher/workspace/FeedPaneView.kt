@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.os.BatteryManager
@@ -39,6 +40,7 @@ import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.ParkedCarSession
 import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.core.ShareHelper
 import com.orbit.launcher.core.SpringPhysics
@@ -52,6 +54,7 @@ import com.orbit.launcher.smartspace.CalendarEventItem
 import com.orbit.launcher.smartspace.FocusTimerParser
 import com.orbit.launcher.smartspace.MediaInfo
 import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.smartspace.ParkedCarPolicy
 import com.orbit.launcher.core.PendingIntentHelper
 import com.orbit.launcher.widgets.OrbitWidgetHost
 import com.orbit.launcher.widgets.OrbitWidgetHostView
@@ -78,6 +81,15 @@ class FeedPaneView @JvmOverloads constructor(
     private val headerSettingsBtn = ImageView(context)
 
     private val statusStrip = WrapChipLayout(context)
+
+    private val parkedCarCard = LinearLayout(context)
+    private val parkedCarTitle = TextView(context)
+    private val parkedCarSubtitle = TextView(context)
+    private val parkedCarThumb = ImageView(context)
+    private val parkedCarChipRow = LinearLayout(context)
+    private var currentParkedCar: ParkedCarSession? = null
+    private var loadedParkedPhotoName: String? = null
+    private var loadedParkedPhotoBitmap: Bitmap? = null
 
     private val mediaCard = LinearLayout(context)
     private val mediaArt = ImageView(context)
@@ -187,6 +199,10 @@ class FeedPaneView @JvmOverloads constructor(
     var onExtendTimer: (() -> Unit)? = null
     var onStopTimer: (() -> Unit)? = null
     var onNextTimerPhase: (() -> Unit)? = null
+    var onOpenParkedCarDetails: (() -> Unit)? = null
+    var onParkedCarQuickMeter: ((Int) -> Unit)? = null
+    var onParkedCarClear: (() -> Unit)? = null
+    var parkedPhotoLoader: ((String) -> Bitmap?)? = null
 
     private val feedTimerTickRunnable = object : Runnable {
         override fun run() {
@@ -218,6 +234,7 @@ class FeedPaneView @JvmOverloads constructor(
 
         buildHeader()
         buildStatusStrip()
+        buildParkedCarCard()
         buildMediaCard()
         buildAudioOutputCard()
         buildFocusCard()
@@ -256,6 +273,7 @@ class FeedPaneView @JvmOverloads constructor(
         }.getOrNull()
         readBattery(sticky)
         renderDeviceStrip()
+        renderParkedCarCard()
         onRefreshAudioOutput?.invoke()
         renderTimerCard()
     }
@@ -321,7 +339,7 @@ class FeedPaneView @JvmOverloads constructor(
 
         val cardBg = (0xDA shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
         val stroke = (0x2A shl 24) or (palette.outlineVariant and 0x00FFFFFF)
-        listOf(focusCard, timerCard, agendaCard, digestCard, notesCard, widgetCard).forEach { card ->
+        listOf(parkedCarCard, focusCard, timerCard, agendaCard, digestCard, notesCard, widgetCard).forEach { card ->
             card.background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
                 setColor(cardBg)
@@ -394,6 +412,7 @@ class FeedPaneView @JvmOverloads constructor(
         widgetPlaceholder.setCompoundDrawablesRelative(widgetIcon, null, null, null)
 
         renderDeviceStrip()
+        renderParkedCarCard()
         renderAudioOutput()
         renderFocusChips()
         renderTimerCard()
@@ -402,6 +421,160 @@ class FeedPaneView @JvmOverloads constructor(
     fun updateFocusTimer(session: FocusTimerSession?) {
         currentFocusTimer = session
         renderTimerCard()
+    }
+
+    fun updateParkedCar(session: ParkedCarSession?) {
+        currentParkedCar = session
+        renderParkedCarCard()
+    }
+
+    private fun buildParkedCarCard() {
+        parkedCarCard.apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            visibility = GONE
+        }
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val icon = ImageView(context).apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_ride))
+            setColorFilter(palette.primary)
+        }
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        parkedCarTitle.apply {
+            textSize = 14f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        parkedCarSubtitle.apply {
+            textSize = 12f
+            setPadding(0, dp(2), 0, 0)
+        }
+        textCol.addView(parkedCarTitle)
+        textCol.addView(parkedCarSubtitle)
+
+        parkedCarThumb.apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = GONE
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(12).toFloat())
+                }
+            }
+            clipToOutline = true
+            setOnClickListener { onOpenParkedCarDetails?.invoke() }
+        }
+
+        topRow.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) })
+        topRow.addView(textCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        topRow.addView(parkedCarThumb, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(10) })
+
+        parkedCarCard.addView(topRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        parkedCarChipRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        parkedCarCard.addView(parkedCarChipRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        contentCol.addView(parkedCarCard, cardLp())
+    }
+
+    private fun renderParkedCarCard() {
+        val session = currentParkedCar
+        if (session == null) {
+            parkedCarCard.visibility = GONE
+            parkedCarThumb.setImageDrawable(null)
+            loadedParkedPhotoBitmap?.takeIf { !it.isRecycled }?.recycle()
+            loadedParkedPhotoBitmap = null
+            loadedParkedPhotoName = null
+            return
+        }
+        parkedCarCard.visibility = VISIBLE
+        val nowMs = System.currentTimeMillis()
+        val elapsed = ParkedCarPolicy.formatParkedElapsed(session.parkedAtMs, nowMs)
+        val meterLabel = ParkedCarPolicy.formatMeterRemaining(session.meterEndsAtMs, nowMs)
+
+        parkedCarTitle.text = if (session.note.isNotBlank()) {
+            "Parked • ${session.note}"
+        } else {
+            "Parked • $elapsed"
+        }
+        parkedCarTitle.setTextColor(palette.onSurface)
+
+        parkedCarSubtitle.text = listOfNotNull(
+            session.deviceName.takeIf { it.isNotBlank() },
+            if (session.note.isNotBlank()) elapsed else null,
+            meterLabel
+        ).joinToString(" • ").ifBlank { elapsed }
+        parkedCarSubtitle.setTextColor(
+            if (ParkedCarPolicy.isMeterUrgent(session.meterEndsAtMs, nowMs)) palette.error else palette.onSurfaceVariant
+        )
+
+        val photoName = session.photoFileName
+        if (photoName.isNullOrBlank()) {
+            parkedCarThumb.setImageDrawable(null)
+            parkedCarThumb.visibility = GONE
+            loadedParkedPhotoBitmap?.takeIf { !it.isRecycled }?.recycle()
+            loadedParkedPhotoBitmap = null
+            loadedParkedPhotoName = null
+        } else if (photoName == loadedParkedPhotoName && loadedParkedPhotoBitmap?.isRecycled == false) {
+            parkedCarThumb.setImageBitmap(loadedParkedPhotoBitmap)
+            parkedCarThumb.visibility = VISIBLE
+        } else {
+            val loader = parkedPhotoLoader
+            if (loader != null) {
+                loadedParkedPhotoName = photoName
+                thumbExecutor.execute {
+                    val bmp = loader(photoName)
+                    post {
+                        if (currentParkedCar?.photoFileName == photoName && bmp != null) {
+                            val prev = loadedParkedPhotoBitmap
+                            loadedParkedPhotoBitmap = bmp
+                            parkedCarThumb.setImageBitmap(bmp)
+                            parkedCarThumb.visibility = VISIBLE
+                            if (prev != null && prev != bmp && !prev.isRecycled) prev.recycle()
+                        } else if (bmp != null && !bmp.isRecycled) {
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+        }
+
+        parkedCarChipRow.removeAllViews()
+        fun addMeterChip(label: String, accent: Boolean, last: Boolean, onClick: () -> Unit) {
+            val chip = TextView(context).apply {
+                text = label
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+                background = OrbitUi.rippleCard(
+                    fillColor = if (accent) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette
+                )
+                setTextColor(if (accent) palette.onPrimaryContainer else palette.onSurface)
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                    onClick()
+                }
+            }
+            parkedCarChipRow.addView(
+                chip,
+                LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (!last) marginEnd = dp(6)
+                }
+            )
+        }
+        addMeterChip("30m", accent = false, last = false) { onParkedCarQuickMeter?.invoke(30) }
+        addMeterChip("1h", accent = false, last = false) { onParkedCarQuickMeter?.invoke(60) }
+        addMeterChip("Photo/Note", accent = true, last = false) { onOpenParkedCarDetails?.invoke() }
+        addMeterChip("I'm back", accent = false, last = true) { onParkedCarClear?.invoke() }
     }
 
     fun updateFocusMode(mode: FocusMode) {

@@ -99,10 +99,11 @@ class OrbitStore internal constructor(
         const val KEY_WEATHER_CACHE = "orbit_weather_cache_v1"
         const val KEY_FX_CACHE = "orbit_fx_cache_v1"
         const val KEY_FOCUS_TIMER = "orbit_focus_timer_v1"
+        const val KEY_PARKED_CAR = "orbit_parked_car_v1"
 
         val ALL_KEY_NAMES = listOf(
             KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS,
-            KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE, KEY_FOCUS_TIMER
+            KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE, KEY_FOCUS_TIMER, KEY_PARKED_CAR
         )
     }
 
@@ -146,6 +147,9 @@ class OrbitStore internal constructor(
 
     private val _focusTimer = MutableStateFlow<FocusTimerSession?>(null)
     val focusTimer: StateFlow<FocusTimerSession?> = _focusTimer.asStateFlow()
+
+    private val _parkedCar = MutableStateFlow<ParkedCarSession?>(null)
+    val parkedCar: StateFlow<ParkedCarSession?> = _parkedCar.asStateFlow()
 
     @Volatile
     private var isHydrated: Boolean = false
@@ -218,6 +222,10 @@ class OrbitStore internal constructor(
                     runCatching { json.decodeFromString<FocusTimerSession>(it) }.getOrNull()
                 }
 
+                val decodedParkedCar = snapshot[KEY_PARKED_CAR]?.takeIf { it.isNotBlank() }?.let {
+                    runCatching { json.decodeFromString<ParkedCarSession>(it) }.getOrNull()
+                }
+
                 synchronized(stateLock) {
                     _prefs.value = decodedPrefs
                     OrbitUi.hapticsEnabled = decodedPrefs.hapticsEnabled
@@ -231,6 +239,7 @@ class OrbitStore internal constructor(
                     _weatherCache.value = decodedWeather
                     _fxCache.value = decodedFx
                     _focusTimer.value = decodedFocusTimer
+                    _parkedCar.value = decodedParkedCar
                     isHydrated = true
                 }
             } finally {
@@ -561,6 +570,29 @@ class OrbitStore internal constructor(
             {
                 mapOf(
                     KEY_FOCUS_TIMER to if (session != null) json.encodeToString(session) else ""
+                )
+            }
+        }
+    }
+
+    fun setParkedCar(session: ParkedCarSession?) {
+        mutateAndPersist {
+            _parkedCar.value = session
+            {
+                mapOf(
+                    KEY_PARKED_CAR to if (session != null) json.encodeToString(session) else ""
+                )
+            }
+        }
+    }
+
+    fun updateParkedCar(transform: (ParkedCarSession?) -> ParkedCarSession?) {
+        mutateAndPersist {
+            val next = transform(_parkedCar.value)
+            _parkedCar.value = next
+            {
+                mapOf(
+                    KEY_PARKED_CAR to if (next != null) json.encodeToString(next) else ""
                 )
             }
         }

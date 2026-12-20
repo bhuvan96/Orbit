@@ -299,6 +299,9 @@ class IconTileView @JvmOverloads constructor(
         val px = dp(iconSizeDp)
         val innerPx = if (isSuggestedRecent) (px * 0.84f).roundToInt() else px
         contentDescription = if (isSuggestedRecent) "${entry.label} (Recent)" else entry.label
+        iconView.background = null
+        iconView.clearColorFilter()
+        iconView.setPadding(0, 0, 0, 0)
         applyIconFrameSizing(px, innerPx)
 
         if (isSuggestedRecent) {
@@ -352,21 +355,44 @@ class IconTileView @JvmOverloads constructor(
         prefs: OrbitPrefs,
         badgeCount: Int,
         showLabel: Boolean,
-        iconSizeDp: Int = 59
+        iconSizeDp: Int = 59,
+        overrideEntries: List<AppEntry>? = null,
+        smartEmptyLabel: String? = null
     ) {
         val px = dp(iconSizeDp)
         applyIconFrameSizing(px)
         recentRing.visibility = GONE
         contentDescription = folder.title
 
-        val entries = folder.apps.take(4).map { key -> catalog.find(key) }
+        val resolvedList = overrideEntries ?: folder.apps.mapNotNull { key -> catalog.find(key) }
+        val entries: List<AppEntry?> = resolvedList.take(4)
         val coverEntry = if (folder.isCoverFolder) entries.firstOrNull { it != null } else null
         if (coverEntry != null) {
+            iconView.background = null
+            iconView.clearColorFilter()
+            iconView.setPadding(0, 0, 0, 0)
             iconPipeline.bind(iconView, coverEntry, px)
             contentDescription = "${folder.title} (Cover: ${coverEntry.label})"
             popupCue.visibility = VISIBLE
             popupCue.setColorFilter(OrbitTheme.homeLabelColor(palette))
+        } else if (folder.isSmartFolder && overrideEntries != null && overrideEntries.isEmpty()) {
+            iconView.setTag(R.id.orbit_icon_tag, null)
+            val bg = OrbitUi.frostedSurfaceFill(palette, elevated = false, blurActive = prefs.blurEnabled)
+            val stroke = OrbitUi.frostedStrokeColor(palette)
+            val pad = (px * 0.26f).roundToInt()
+            iconView.setPadding(pad, pad, pad, pad)
+            iconView.background = GradientDrawable().apply {
+                cornerRadius = px * 0.315f
+                setColor(bg)
+                setStroke(dp(1), stroke)
+            }
+            iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_check))
+            iconView.setColorFilter(palette.primary)
+            popupCue.visibility = GONE
         } else {
+            iconView.background = null
+            iconView.clearColorFilter()
+            iconView.setPadding(0, 0, 0, 0)
             val folderTag = "folder_${folder.id}_${px}_${prefs.iconShape}_${prefs.themedIcons}_${prefs.autoMonochrome}_${palette.paletteHash}_${entries.joinToString(",") { it?.key?.storageKey.orEmpty() }}"
             iconView.setTag(R.id.orbit_icon_tag, folderTag)
 
@@ -390,7 +416,11 @@ class IconTileView @JvmOverloads constructor(
         gravity = if (showLabel) Gravity.CENTER_HORIZONTAL else Gravity.CENTER
         if (showLabel) {
             labelView.visibility = VISIBLE
-            labelView.text = folder.title
+            labelView.text = if (folder.isSmartFolder && overrideEntries != null && overrideEntries.isEmpty() && !smartEmptyLabel.isNullOrBlank()) {
+                smartEmptyLabel
+            } else {
+                folder.title
+            }
             labelView.setTextColor(OrbitTheme.homeLabelColor(palette))
             labelView.setShadowLayer(4f, 0f, 1.5f, OrbitTheme.homeLabelShadowColor(palette))
         } else {
@@ -414,6 +444,9 @@ class IconTileView @JvmOverloads constructor(
         applyIconFrameSizing(px)
         recentRing.visibility = GONE
         popupCue.visibility = GONE
+        iconView.background = null
+        iconView.clearColorFilter()
+        iconView.setPadding(0, 0, 0, 0)
         contentDescription = "${shortcut.label} shortcut"
 
         iconPipeline.bindShortcut(
