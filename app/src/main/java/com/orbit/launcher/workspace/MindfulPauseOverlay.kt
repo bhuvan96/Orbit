@@ -60,7 +60,9 @@ class MindfulPauseOverlay @JvmOverloads constructor(
     var onProceedLaunch: ((AppEntry, View?, Int) -> Unit)? = null
     var onClosed: (() -> Unit)? = null
 
-    val isOpen: Boolean get() = visibility == VISIBLE
+    private var closing = false
+
+    val isOpen: Boolean get() = visibility == VISIBLE && !closing
 
     init {
         visibility = GONE
@@ -273,6 +275,8 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         overlayHintBtn.visibility = if (Settings.canDrawOverlays(context)) GONE else VISIBLE
         iconPipeline.bind(iconView, entry, dp(58))
 
+        closing = false
+        scrim.isClickable = true
         breathFill.layoutParams = breathFill.layoutParams.apply { width = 0 }
         breathFill.requestLayout()
         visibility = VISIBLE
@@ -281,9 +285,14 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         card.scaleY = 0.88f
         card.translationX = 0f
         setActionsReady(false)
-        onBlurProgress?.invoke(1f)
 
-        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            1f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v -> if (!closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) }
+        )
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
         SpringPhysics.animate(
             card,
@@ -341,15 +350,22 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             iconView.visibility = GONE
         }
 
+        closing = false
+        scrim.isClickable = true
         visibility = VISIBLE
         alpha = 0f
         card.scaleX = 0.88f
         card.scaleY = 0.88f
         card.translationX = 0f
         setActionsReady(entry != null)
-        onBlurProgress?.invoke(1f)
 
-        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            1f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v -> if (!closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) }
+        )
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY)
         SpringPhysics.animate(
             card,
@@ -378,13 +394,14 @@ class MindfulPauseOverlay @JvmOverloads constructor(
     }
 
     fun close(afterClose: (() -> Unit)? = null) {
-        if (visibility != VISIBLE) return
+        if (visibility != VISIBLE || closing) return
+        closing = true
+        scrim.isClickable = false
         PlatformCapabilities.requestHighRefreshRate(this)
         breathAnimator?.cancel()
         breathAnimator = null
         pendingEntry = null
         pendingAnchor = null
-        onBlurProgress?.invoke(0f)
 
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 0.9f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 0.9f, stiffness = SpringForce.STIFFNESS_HIGH)
@@ -393,14 +410,17 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             DynamicAnimation.ALPHA,
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
+            onUpdate = { v -> if (closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) },
             onEnd = { canceled ->
                 PlatformCapabilities.clearRefreshRateHint(this)
-                if (!canceled) {
+                if (!canceled && closing) {
+                    closing = false
                     visibility = GONE
                     alpha = 1f
                     card.scaleX = 1f
                     card.scaleY = 1f
                     card.translationX = 0f
+                    onBlurProgress?.invoke(0f)
                     onClosed?.invoke()
                     afterClose?.invoke()
                 }
@@ -408,9 +428,27 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         )
     }
 
+    fun finishCloseImmediate() {
+        if (!closing) return
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
+        PlatformCapabilities.clearRefreshRateHint(this)
+        closing = false
+        visibility = GONE
+        alpha = 1f
+        card.scaleX = 1f
+        card.scaleY = 1f
+        card.translationX = 0f
+        onBlurProgress?.invoke(0f)
+        onClosed?.invoke()
+    }
+
     fun onPredictiveBackStart() {
         if (!isOpen) return
         PlatformCapabilities.requestHighRefreshRate(this)
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
         SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
@@ -424,14 +462,20 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         card.scaleX = scale
         card.scaleY = scale
         card.translationX = dir * dp(24) * p
-        alpha = (1f - 0.38f * p).coerceIn(0.4f, 1f)
-        onBlurProgress?.invoke((1f - 0.65f * p).coerceIn(0.25f, 1f))
+        val nextAlpha = (1f - 0.38f * p).coerceIn(0.4f, 1f)
+        alpha = nextAlpha
+        onBlurProgress?.invoke(nextAlpha)
     }
 
     fun onPredictiveBackCancel() {
         if (!isOpen) return
-        onBlurProgress?.invoke(1f)
-        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            1f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v -> if (!closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) }
+        )
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(

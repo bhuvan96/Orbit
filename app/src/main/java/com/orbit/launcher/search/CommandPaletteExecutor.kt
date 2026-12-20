@@ -179,6 +179,22 @@ internal class CommandPaletteExecutor(
                 GoogleSearchHelper.searchQuery(context, item.query)
                 onClose()
             }
+            is SearchResult.WebSuggestion -> {
+                when {
+                    item.isDirectAnswer -> {
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("Google Answer", item.query))
+                        Toast.makeText(context, "Copied ${item.query}", Toast.LENGTH_SHORT).show()
+                    }
+                    !item.url.isNullOrBlank() -> {
+                        appLauncher?.safeStartIntent(Intent(Intent.ACTION_VIEW, Uri.parse(item.url)))
+                    }
+                    else -> {
+                        GoogleSearchHelper.searchQuery(context, item.query)
+                    }
+                }
+                onClose()
+            }
         }
     }
 

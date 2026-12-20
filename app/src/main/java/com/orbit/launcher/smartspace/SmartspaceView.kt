@@ -53,6 +53,9 @@ class SmartspaceView @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : LinearLayout(context, attrs) {
 
+    private val weatherHeaderRow = LinearLayout(context)
+    private val weatherHeaderIcon = ImageView(context)
+    private val weatherHeaderText = TextView(context)
     private val dateLine = TextView(context)
     private val pillContainer = SwipeablePillLayout(context)
     private val iconView = ImageView(context)
@@ -68,6 +71,7 @@ class SmartspaceView @JvmOverloads constructor(
     private val dismissChip = TextView(context)
     private val dotsRow = LinearLayout(context)
 
+    private var weatherHeader: SmartspaceCard.WeatherCard? = null
     private var cards: List<SmartspaceCard> = emptyList()
     private var currentIndex = 0
     private var userSelectedCard = false
@@ -89,6 +93,44 @@ class SmartspaceView @JvmOverloads constructor(
     init {
         orientation = VERTICAL
         setPadding(dp(4), dp(6), dp(4), dp(6))
+
+        weatherHeaderRow.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = GONE
+            isClickable = true
+            isFocusable = true
+            setPadding(0, dp(2), dp(8), dp(2))
+            setOnClickListener {
+                OrbitUi.haptic(it, HapticPreset.TICK)
+                onRefreshWeather?.invoke()
+            }
+        }
+        weatherHeaderIcon.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_weather))
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            setColorFilter(OrbitTheme.homeLabelColor(palette))
+        }
+        weatherHeaderText.apply {
+            textSize = 14.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            letterSpacing = 0.005f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(OrbitTheme.homeLabelColor(palette))
+            setShadowLayer(4f, 0f, 1.5f, OrbitTheme.homeLabelShadowColor(palette))
+        }
+        weatherHeaderRow.addView(
+            weatherHeaderIcon,
+            LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(6) }
+        )
+        weatherHeaderRow.addView(
+            weatherHeaderText,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        )
+        addView(weatherHeaderRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(2)
+        })
 
         dateLine.apply {
             textSize = 18.5f
@@ -240,6 +282,9 @@ class SmartspaceView @JvmOverloads constructor(
         this.palette = palette
         val labelColor = OrbitTheme.homeLabelColor(palette)
         val shadowColor = OrbitTheme.homeLabelShadowColor(palette)
+        weatherHeaderIcon.setColorFilter(labelColor)
+        weatherHeaderText.setTextColor(labelColor)
+        weatherHeaderText.setShadowLayer(4f, 0f, 1.5f, shadowColor)
         dateLine.setTextColor(labelColor)
         dateLine.setShadowLayer(4f, 0f, 1.5f, shadowColor)
 
@@ -311,16 +356,23 @@ class SmartspaceView @JvmOverloads constructor(
     }
 
     fun submitCards(newCards: List<SmartspaceCard>) {
-        if (newCards == cards) return
+        val nextWeather = newCards.filterIsInstance<SmartspaceCard.WeatherCard>().firstOrNull()
+        val filteredCards = newCards.filterNot { it is SmartspaceCard.WeatherCard }
+        if (nextWeather == weatherHeader && filteredCards == cards) return
+
+        weatherHeader = nextWeather
+        renderWeatherHeader()
+
+        if (filteredCards == cards) return
         val prevCards = cards
         val prevIndex = currentIndex
         val prevCard = prevCards.getOrNull(prevIndex)
         val prevIds = prevCards.mapTo(HashSet(prevCards.size)) { it.id }
         val prevMediaPlaying = prevCards.any { it is SmartspaceCard.MediaCard && it.isPlaying }
-        cards = newCards
+        cards = filteredCards
         currentIndex = SmartspaceSelection.resolveIndex(
             previousCard = prevCard,
-            newCards = newCards,
+            newCards = filteredCards,
             userManuallySelected = userSelectedCard,
             previousCardIds = prevIds,
             previousMediaPlaying = prevMediaPlaying,
@@ -328,6 +380,25 @@ class SmartspaceView @JvmOverloads constructor(
         )
         if (currentIndex == 0) userSelectedCard = false
         renderCurrent()
+    }
+
+    private fun renderWeatherHeader() {
+        val weather = weatherHeader
+        if (weather == null) {
+            weatherHeaderRow.visibility = GONE
+            return
+        }
+        val line = buildList {
+            add(weather.temperatureLabel)
+            if (weather.conditionLabel.isNotBlank()) add(weather.conditionLabel)
+            if (weather.detailLabel.isNotBlank() && weather.detailLabel != "Tap to refresh") {
+                add(weather.detailLabel)
+            }
+        }.joinToString(" · ")
+        weatherHeaderText.text = line
+        weatherHeaderRow.contentDescription =
+            "${weather.temperatureLabel} ${weather.conditionLabel} in ${weather.locationLabel}. Tap to refresh weather."
+        weatherHeaderRow.visibility = VISIBLE
     }
 
     fun resetToTopPriority() {

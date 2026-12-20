@@ -17,8 +17,19 @@ import android.os.UserManager
 import java.util.Locale
 
 interface AsyncSearchProvider {
+    /**
+     * When true, runs in a second cancellable pass after local async providers finish
+     * so online providers know whether Google WebSearch is the only result so far.
+     */
+    val isDeferredOnline: Boolean get() = false
+
     suspend fun search(query: String): List<SearchResult>
     suspend fun search(query: String, matchedAppPackages: Set<String>): List<SearchResult> = search(query)
+    suspend fun searchDeferred(
+        query: String,
+        matchedAppPackages: Set<String>,
+        googleOnlyResult: Boolean
+    ): List<SearchResult> = search(query, matchedAppPackages)
 }
 
 data class ShortcutCandidate<T>(

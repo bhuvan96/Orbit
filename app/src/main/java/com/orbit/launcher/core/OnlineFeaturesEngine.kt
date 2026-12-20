@@ -101,13 +101,119 @@ data class GeocodedCity(
 )
 
 /**
+ * Pure Kotlin parser for Google Search autocomplete responses (`client=chrome`).
+ * Extracts standard query suggestions, rich entity annotations, direct navigation URLs,
+ * and calculator answers while deduplicating against the user's verbatim query.
+ */
+object GoogleSuggestParser {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun parse(
+        body: String,
+        originalQuery: String,
+        limit: Int = 5
+    ): List<SearchResult.WebSuggestion> {
+        if (body.isBlank() || limit <= 0) return emptyList()
+        return runCatching {
+            val root = json.parseToJsonElement(body).jsonArray
+            if (root.size < 2) return@runCatching emptyList()
+            val suggestions = root[1].jsonArray
+            val descriptions = root.getOrNull(2)?.let { runCatching { it.jsonArray }.getOrNull() }
+            val meta = root.getOrNull(4)?.let { runCatching { it.jsonObject }.getOrNull() }
+            val types = meta?.get("google:suggesttype")?.let { runCatching { it.jsonArray }.getOrNull() }
+            val details = meta?.get("google:suggestdetail")?.let { runCatching { it.jsonArray }.getOrNull() }
+
+            val normalizedOriginal = originalQuery.trim().lowercase(Locale.US)
+            val seen = HashSet<String>(limit * 2)
+            val out = ArrayList<SearchResult.WebSuggestion>(limit)
+
+            for (i in 0 until suggestions.size) {
+                if (out.size >= limit) break
+                val raw = runCatching { suggestions[i].jsonPrimitive.content }.getOrNull()?.trim().orEmpty()
+                if (raw.isEmpty()) continue
+                val type = types?.getOrNull(i)?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    ?.uppercase(Locale.US)
+                    ?: "QUERY"
+                val desc = descriptions?.getOrNull(i)?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    ?.trim()
+                    .orEmpty()
+                val detailObj = details?.getOrNull(i)?.let { runCatching { it.jsonObject }.getOrNull() }
+                val detailTitle = detailObj?.get("t")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    ?.trim()
+                    .orEmpty()
+                val detailAnnotation = detailObj?.get("a")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    ?.trim()
+                    .orEmpty()
+
+                val suggestion = when (type) {
+                    "CALCULATOR" -> {
+                        val answer = raw.removePrefix("=").trim()
+                        if (answer.isEmpty()) continue
+                        SearchResult.WebSuggestion(
+                            id = "gsug_calc_${answer.lowercase(Locale.US)}",
+                            query = answer,
+                            subtitle = "Google answer • Tap to copy",
+                            url = null,
+                            isDirectAnswer = true
+                        )
+                    }
+                    "NAVIGATION" -> {
+                        val isUrl = raw.startsWith("http://", ignoreCase = true) ||
+                            raw.startsWith("https://", ignoreCase = true)
+                        val host = runCatching { URL(if (isUrl) raw else "https://$raw").host.removePrefix("www.") }
+                            .getOrNull()
+                            .orEmpty()
+                        val displayTitle = desc.ifBlank { detailTitle.ifBlank { host.ifBlank { raw } } }
+                        val targetUrl = if (isUrl) raw else "https://$raw"
+                        SearchResult.WebSuggestion(
+                            id = "gsug_nav_${targetUrl.lowercase(Locale.US)}",
+                            query = displayTitle,
+                            subtitle = host.ifBlank { targetUrl },
+                            url = targetUrl,
+                            isDirectAnswer = false
+                        )
+                    }
+                    "ENTITY" -> {
+                        val label = detailTitle.ifBlank { raw }
+                        val sub = detailAnnotation.ifBlank { desc }.takeIf { it.isNotBlank() }
+                        SearchResult.WebSuggestion(
+                            id = "gsug_${label.lowercase(Locale.US)}",
+                            query = label,
+                            subtitle = sub ?: "Google suggestion",
+                            url = null,
+                            isDirectAnswer = false
+                        )
+                    }
+                    else -> {
+                        if (raw.lowercase(Locale.US) == normalizedOriginal && desc.isBlank()) continue
+                        SearchResult.WebSuggestion(
+                            id = "gsug_${raw.lowercase(Locale.US)}",
+                            query = raw,
+                            subtitle = desc.takeIf { it.isNotBlank() },
+                            url = null,
+                            isDirectAnswer = false
+                        )
+                    }
+                }
+
+                val dedupeKey = "${suggestion.query.lowercase(Locale.US)}|${suggestion.url.orEmpty().lowercase(Locale.US)}"
+                if (seen.add(dedupeKey)) {
+                    out += suggestion
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+}
+
+/**
  * Opt-in, keyless, zero-polling HTTPS engine for Weather/Rain/AQI (Open-Meteo),
- * Live Currency FX rates (Frankfurter), and explicit `? <topic>` Instant Answers (Wikipedia).
+ * Live Currency FX rates (Frankfurter), and live Google Search suggestions.
  *
  * Battery & Privacy invariants:
  * - Master switch [OrbitPrefs.onlineFeaturesEnabled] defaults to `false`: zero sockets opened when OFF.
  * - Zero background WorkManager/AlarmManager polling; network only runs on Home resume (if stale >45m)
- *   or explicit user action (`? <topic>`, currency query, manual refresh button).
+ *   or explicit user search (`? <prompt>`, `g <prompt>`, currency query, or 4+ char Google-only query).
  * - Location reads ONLY `LocationManager.PASSIVE_PROVIDER` / `NETWORK_PROVIDER` `getLastKnownLocation`
  *   — NEVER activates GPS radio, NEVER calls `requestLocationUpdates`, and rounds coordinates to ~1.1 km.
  * - Strict 3.5s connect/read timeouts and 10-minute failure backoff so flaky links never burn battery.
@@ -119,6 +225,12 @@ class OnlineFeaturesEngine(
     private val json = Json { ignoreUnknownKeys = true }
     private val weatherMutex = Mutex()
     private val fxMutex = Mutex()
+    private val suggestCacheLock = Any()
+    private val suggestCache = object : LinkedHashMap<String, Pair<Long, List<SearchResult.WebSuggestion>>>(24, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Pair<Long, List<SearchResult.WebSuggestion>>>?
+        ): Boolean = size > SUGGEST_CACHE_MAX_ENTRIES
+    }
 
     @Volatile
     private var lastWeatherFailureMs: Long = 0L
@@ -380,40 +492,41 @@ class OnlineFeaturesEngine(
     }
 
     /**
-     * Fetches a concise Wikipedia REST summary ONLY when explicitly prefixed with `? <topic>`
-     * and both `onlineFeaturesEnabled` and `onlineAnswersEnabled` are ON.
+     * Fetches live Google Search autocomplete suggestions (matching Google Search bar suggestions,
+     * including rich entity subtitles, navigation URLs, and calculator answers) when opt-in
+     * online features & answers are enabled.
      */
-    suspend fun fetchInstantAnswer(topic: String): SearchResult.InstantAnswer? = withContext(Dispatchers.IO) {
+    suspend fun fetchGoogleSuggestions(
+        query: String,
+        limit: Int = MAX_GOOGLE_SUGGESTIONS
+    ): List<SearchResult.WebSuggestion> = withContext(Dispatchers.IO) {
         val prefs = store.prefs.value
         if (!OnlineCachePolicy.canPerformNetworkCall(prefs, isNetworkAvailable(), prefs.onlineAnswersEnabled)) {
-            return@withContext null
+            return@withContext emptyList()
         }
-        val clean = topic.trim()
-        if (clean.length < 2) return@withContext null
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext emptyList()
 
-        val slug = URLEncoder.encode(clean.replace(' ', '_'), "UTF-8")
-        val body = httpGet("https://en.wikipedia.org/api/rest_v1/page/summary/$slug")
-            ?: return@withContext null
+        val cacheKey = clean.lowercase(Locale.US)
+        val now = System.currentTimeMillis()
+        synchronized(suggestCacheLock) {
+            val cached = suggestCache[cacheKey]
+            if (cached != null && (now - cached.first) < SUGGEST_CACHE_TTL_MS) {
+                return@withContext cached.second.take(limit)
+            }
+        }
 
-        runCatching {
-            val root = json.parseToJsonElement(body).jsonObject
-            val title = root["title"]?.jsonPrimitive?.content ?: clean
-            val extract = root["extract"]?.jsonPrimitive?.content?.trim().orEmpty()
-            if (extract.isEmpty()) return@runCatching null
-            val pageUrl = root["content_urls"]?.jsonObject
-                ?.get("mobile")?.jsonObject
-                ?.get("page")?.jsonPrimitive?.content
-                ?: root["content_urls"]?.jsonObject
-                    ?.get("desktop")?.jsonObject
-                    ?.get("page")?.jsonPrimitive?.content
-            SearchResult.InstantAnswer(
-                id = "wiki_${title.lowercase(Locale.US)}",
-                title = title,
-                summary = extract,
-                sourceLabel = "Wikipedia",
-                url = pageUrl
-            )
-        }.getOrNull()
+        val lang = Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "en"
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        val url = "https://suggestqueries.google.com/complete/search?client=chrome&hl=$lang&ie=utf-8&oe=utf-8&q=$encoded"
+        val body = httpGet(url) ?: return@withContext emptyList()
+        val parsed = GoogleSuggestParser.parse(body, originalQuery = clean, limit = limit)
+        if (parsed.isNotEmpty()) {
+            synchronized(suggestCacheLock) {
+                suggestCache[cacheKey] = System.currentTimeMillis() to parsed
+            }
+        }
+        parsed
     }
 
     private fun httpGet(urlString: String): String? {
@@ -425,7 +538,7 @@ class OnlineFeaturesEngine(
                 readTimeout = TIMEOUT_MS
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "OrbitLauncher/1.0 (Android; privacy-first)")
-                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept", "application/json, text/javascript, */*;q=0.8")
             }
             if (conn.responseCode !in 200..299) return null
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
@@ -451,36 +564,54 @@ class OnlineFeaturesEngine(
     companion object {
         private const val TIMEOUT_MS = 3_500
         private const val MAX_RESPONSE_CHARS = 128_000
+        private const val MAX_GOOGLE_SUGGESTIONS = 5
+        private const val SUGGEST_CACHE_MAX_ENTRIES = 24
+        private const val SUGGEST_CACHE_TTL_MS = 5L * 60L * 1000L
     }
 }
 
 /**
- * Async Command Palette provider for opt-in online queries:
- * - Explicit `? <topic>` -> Wikipedia instant summary card.
+ * Deferred async Command Palette provider for opt-in online queries:
+ * - Explicit `? <prompt>` or `g <prompt>` -> live Google Search suggestions & direct answers.
+ * - Automatic Google Search suggestions when the query is at least 4 characters and Google is the ONLY result.
  * - Live currency query (e.g. `100 usd to inr`) -> refreshes 6h FX cache on-demand if missing/stale.
- *
- * Normal searches NEVER trigger any network request.
  */
 class OnlinePaletteAsyncProvider(
     private val onlineEngine: OnlineFeaturesEngine,
     private val store: OrbitStore
 ) : AsyncSearchProvider {
 
-    override suspend fun search(query: String): List<SearchResult> {
+    override val isDeferredOnline: Boolean = true
+
+    override suspend fun search(query: String): List<SearchResult> =
+        searchDeferred(query, emptySet(), googleOnlyResult = false)
+
+    override suspend fun searchDeferred(
+        query: String,
+        matchedAppPackages: Set<String>,
+        googleOnlyResult: Boolean
+    ): List<SearchResult> {
         val prefs = store.prefs.value
         if (!prefs.onlineFeaturesEnabled || !prefs.onlineAnswersEnabled) return emptyList()
         val trimmed = query.trim()
 
-        // 1. Explicit `? <topic>` instant answer (extra cancellable debounce so live typing doesn't spam requests)
+        // 1. Explicit `? <prompt>` -> actual Google Search suggestions (no longer limited to Wikipedia)
         if (trimmed.startsWith("?")) {
-            val topic = trimmed.removePrefix("?").trim()
-            if (topic.length < 2) return emptyList()
-            delay(WIKI_EXTRA_DEBOUNCE_MS)
-            val answer = onlineEngine.fetchInstantAnswer(topic) ?: return emptyList()
-            return listOf(answer)
+            val prompt = trimmed.removePrefix("?").trim()
+            if (prompt.length < 2) return emptyList()
+            delay(SUGGEST_EXTRA_DEBOUNCE_MS)
+            return onlineEngine.fetchGoogleSuggestions(prompt)
         }
 
-        // 2. Live currency conversion when cache was missing or stale
+        // 2. Explicit `g <prompt>` -> live Google Search suggestions
+        if (trimmed.startsWith("g ", ignoreCase = true)) {
+            val prompt = trimmed.substring(2).trim()
+            if (prompt.length < 2) return emptyList()
+            delay(SUGGEST_EXTRA_DEBOUNCE_MS)
+            return onlineEngine.fetchGoogleSuggestions(prompt)
+        }
+
+        // 3. Live currency conversion when cache was missing or stale
         if (ExpressionEngine.isCurrencyQuery(trimmed)) {
             val before = store.fxCache.value
             val now = System.currentTimeMillis()
@@ -499,10 +630,17 @@ class OnlinePaletteAsyncProvider(
             }
         }
 
+        // 4. Automatic Google Search suggestions when >= 4 characters and Google is the ONLY result
+        if (googleOnlyResult && trimmed.length >= AUTO_SUGGEST_MIN_CHARS) {
+            delay(SUGGEST_EXTRA_DEBOUNCE_MS)
+            return onlineEngine.fetchGoogleSuggestions(trimmed)
+        }
+
         return emptyList()
     }
 
     companion object {
-        private const val WIKI_EXTRA_DEBOUNCE_MS = 300L
+        const val AUTO_SUGGEST_MIN_CHARS = 4
+        private const val SUGGEST_EXTRA_DEBOUNCE_MS = 180L
     }
 }

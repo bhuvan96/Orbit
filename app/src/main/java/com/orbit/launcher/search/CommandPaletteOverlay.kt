@@ -9,7 +9,6 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -60,7 +59,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     private val clipsRow = LinearLayout(context)
     private val inputBar = LinearLayout(context)
     private val searchIcon = ImageView(context)
-    private val inputField = EditText(context)
+    private val inputField = InlineGhostEditText(context)
     private val clearBtn = ImageView(context)
 
     private var engine: CommandPaletteEngine? = null
@@ -75,6 +74,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     private var currentResults: List<SearchResult> = emptyList()
     private val expandedNotifGroups = HashSet<String>()
     private var lastRenderedQuery: String = ""
+    private var lastInlineCompletion: String? = null
     private var closing = false
     private val stripTilePool = ArrayList<IconTileView>(4)
     var onBlurProgress: ((Float) -> Unit)? = null
@@ -92,7 +92,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     var onSaveClipToNote: ((String) -> Unit)? = null
     var onLaunchApp: ((AppEntry, View) -> Unit)? = null
 
-    val isOpen: Boolean get() = visibility == VISIBLE
+    val isOpen: Boolean get() = visibility == VISIBLE && !closing
 
     private val executor = CommandPaletteExecutor(
         context = context,
@@ -128,6 +128,13 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         onPinShortcutResult = { result ->
             onPinShortcut?.invoke(result.shortcut)
             close()
+        },
+        onFillSuggestion = { suggestion ->
+            val current = inputField.text?.toString().orEmpty()
+            val filled = if (current.trimStart().startsWith("?")) "? $suggestion" else suggestion
+            inputField.setText(filled)
+            inputField.setSelection(filled.length)
+            inputField.requestFocus()
         }
     )
 
@@ -380,6 +387,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         clearBtn.setColorFilter(palette.onSurfaceVariant)
         inputField.setTextColor(palette.onSurface)
         inputField.setHintTextColor(palette.onSurfaceVariant)
+        inputField.setGhostColor((0x84 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
         if (isOpen) {
             if (adapter.itemCount > 0) {
                 adapter.notifyDataSetChanged()
@@ -403,17 +411,29 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     fun open(initialQuery: String = "") {
         PlatformCapabilities.requestHighRefreshRate(this)
         SystemCommands.ensureTorchObserver(context)
+        val wasClosing = closing
         closing = false
+        scrim.isClickable = true
         expandedNotifGroups.clear()
         lastRenderedQuery = ""
-        if (visibility != VISIBLE) {
-            visibility = VISIBLE
-            alpha = 0f
-            container.scaleX = 1f
-            container.scaleY = 1f
-            container.translationX = 0f
-            container.translationY = dp(40).toFloat()
-            SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        lastInlineCompletion = null
+        inputField.setGhostSuffix(null)
+        if (visibility != VISIBLE || wasClosing) {
+            if (visibility != VISIBLE) {
+                visibility = VISIBLE
+                alpha = 0f
+                container.scaleX = 1f
+                container.scaleY = 1f
+                container.translationX = 0f
+                container.translationY = dp(40).toFloat()
+            }
+            SpringPhysics.animate(
+                this,
+                DynamicAnimation.ALPHA,
+                1f,
+                stiffness = SpringForce.STIFFNESS_MEDIUM,
+                onUpdate = { v -> if (!closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) }
+            )
             SpringPhysics.animate(
                 container,
                 DynamicAnimation.TRANSLATION_Y,
@@ -422,7 +442,6 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 stiffness = SpringForce.STIFFNESS_MEDIUM,
                 onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
             )
-            onBlurProgress?.invoke(1f)
         }
         inputField.setText(initialQuery)
         inputField.setSelection(initialQuery.length)
@@ -431,6 +450,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             renderResults(initialQuery, results)
         }
         post {
+            if (!isOpen) return@post
             context.getSystemService(InputMethodManager::class.java)
                 ?.showSoftInput(inputField, InputMethodManager.SHOW_IMPLICIT)
         }
@@ -444,12 +464,22 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         currentResults = results
         val pipeline = iconPipeline
         if (query.isBlank()) {
+            lastInlineCompletion = null
+            inputField.setGhostSuffix(null)
             val recentApps = results.filterIsInstance<SearchResult.AppResult>().take(4)
             adapter.submit(emptyList())
             resultsList.visibility = INVISIBLE
             bindAppsStripCard(title = "Recent Apps", apps = recentApps, pipeline = pipeline)
             renderClipsStrip(visible = true)
         } else {
+            val rawInput = inputField.text?.toString().orEmpty()
+            val suffix = InlineCompletionResolver.resolveSuffix(
+                rawInput = rawInput,
+                results = results,
+                previousFullCompletion = lastInlineCompletion
+            )
+            lastInlineCompletion = if (suffix != null) rawInput + suffix else null
+            inputField.setGhostSuffix(suffix)
             renderClipsStrip(visible = false)
             val appHits = results.filterIsInstance<SearchResult.AppResult>().take(4)
             val otherHits = results.filterNot { it is SearchResult.AppResult }
@@ -546,13 +576,16 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     fun close() {
         if (visibility != VISIBLE || closing) return
         closing = true
+        scrim.isClickable = false
         engine?.cancel()
         expandedNotifGroups.clear()
         lastRenderedQuery = ""
+        lastInlineCompletion = null
+        inputField.setGhostSuffix(null)
+        inputField.clearFocus()
         context.getSystemService(InputMethodManager::class.java)
             ?.hideSoftInputFromWindow(inputField.windowToken, 0)
         PlatformCapabilities.requestHighRefreshRate(this)
-        onBlurProgress?.invoke(0f)
         SpringPhysics.animate(
             container,
             DynamicAnimation.TRANSLATION_Y,
@@ -564,9 +597,10 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             DynamicAnimation.ALPHA,
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
-            onEnd = {
+            onUpdate = { v -> if (closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) },
+            onEnd = { canceled ->
                 PlatformCapabilities.clearRefreshRateHint(this)
-                if (!closing) return@animate
+                if (canceled || !closing) return@animate
                 closing = false
                 visibility = GONE
                 alpha = 1f
@@ -574,14 +608,35 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 container.scaleY = 1f
                 container.translationX = 0f
                 container.translationY = 0f
+                onBlurProgress?.invoke(0f)
                 onClosed?.invoke()
             }
         )
     }
 
+    fun finishCloseImmediate() {
+        if (!closing) return
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(container, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(container, DynamicAnimation.TRANSLATION_Y)
+        SpringPhysics.cancel(container, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(container, DynamicAnimation.SCALE_Y)
+        PlatformCapabilities.clearRefreshRateHint(this)
+        closing = false
+        visibility = GONE
+        alpha = 1f
+        container.scaleX = 1f
+        container.scaleY = 1f
+        container.translationX = 0f
+        container.translationY = 0f
+        onBlurProgress?.invoke(0f)
+        onClosed?.invoke()
+    }
+
     fun onPredictiveBackStart() {
         if (!isOpen) return
         PlatformCapabilities.requestHighRefreshRate(this)
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
         SpringPhysics.cancel(container, DynamicAnimation.TRANSLATION_X)
         SpringPhysics.cancel(container, DynamicAnimation.TRANSLATION_Y)
         SpringPhysics.cancel(container, DynamicAnimation.SCALE_X)
@@ -597,14 +652,20 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         container.scaleY = scale
         container.translationX = dir * dp(24) * p
         container.translationY = dp(24) * p
-        alpha = (1f - 0.42f * p).coerceIn(0.35f, 1f)
-        onBlurProgress?.invoke((1f - 0.65f * p).coerceIn(0.25f, 1f))
+        val nextAlpha = (1f - 0.38f * p).coerceIn(0.4f, 1f)
+        alpha = nextAlpha
+        onBlurProgress?.invoke(nextAlpha)
     }
 
     fun onPredictiveBackCancel() {
         if (!isOpen) return
-        onBlurProgress?.invoke(1f)
-        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            1f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v -> if (!closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) }
+        )
         SpringPhysics.animate(container, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(container, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(container, DynamicAnimation.TRANSLATION_X, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)

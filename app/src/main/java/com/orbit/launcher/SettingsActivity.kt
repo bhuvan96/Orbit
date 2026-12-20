@@ -1063,8 +1063,8 @@ class SettingsActivity : AppCompatActivity() {
         }
         ui.addSwitch(
             iconRes = R.drawable.ic_weather,
-            title = "Weather, Rain & AQI Card",
-            subtitle = "Open-Meteo 45m cache in Smartspace (refreshes only on Home resume)",
+            title = "Weather Above Day & Date",
+            subtitle = "Open-Meteo 45m cache shown directly above the date header (refreshes on Home resume)",
             checked = prefs.onlineWeatherEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE
         ) { on ->
@@ -1076,7 +1076,7 @@ class SettingsActivity : AppCompatActivity() {
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
             title = "Temperature Unit",
-            subtitle = "Display Smartspace weather in Fahrenheit or Celsius",
+            subtitle = "Display header weather in Fahrenheit or Celsius",
             chipText = if (prefs.weatherUseFahrenheit) "°F" else "°C",
             chipAccent = prefs.onlineFeaturesEnabled && prefs.onlineWeatherEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE
@@ -1115,8 +1115,8 @@ class SettingsActivity : AppCompatActivity() {
         }
         ui.addSwitch(
             iconRes = R.drawable.ic_sparkle,
-            title = "? Instant Answers & Live Currency",
-            subtitle = "Type ? <topic> for Wikipedia summaries & 6h cached ECB currency conversion",
+            title = "Google Suggestions & Live Currency",
+            subtitle = "Live Google search suggestions for ? <prompt> or when Google is the only result (4+ chars), plus 6h ECB FX",
             checked = prefs.onlineAnswersEnabled,
             pos = OrbitUi.SegmentPos.BOTTOM
         ) { on ->

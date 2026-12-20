@@ -74,7 +74,9 @@ class FolderOverlay @JvmOverloads constructor(
     var onAppInfo: ((AppEntry) -> Unit)? = null
     var onClosed: (() -> Unit)? = null
 
-    val isOpen: Boolean get() = visibility == VISIBLE
+    private var closing = false
+
+    val isOpen: Boolean get() = visibility == VISIBLE && !closing
 
     init {
         visibility = GONE
@@ -300,6 +302,8 @@ class FolderOverlay @JvmOverloads constructor(
             grid.addView(tile, lp)
         }
 
+        closing = false
+        scrim.isClickable = true
         visibility = VISIBLE
         OrbitUi.haptic(this, HapticPreset.GESTURE_START)
 
@@ -310,8 +314,13 @@ class FolderOverlay @JvmOverloads constructor(
         card.translationX = startDx
         card.translationY = startDy
 
-        onBlurProgress?.invoke(1f)
-        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            1f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v -> if (!closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) }
+        )
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_X, 0f, dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
@@ -326,10 +335,11 @@ class FolderOverlay @JvmOverloads constructor(
     }
 
     fun close() {
-        if (visibility != VISIBLE) return
+        if (visibility != VISIBLE || closing) return
+        closing = true
+        scrim.isClickable = false
         PlatformCapabilities.requestHighRefreshRate(this)
         commitRename()
-        onBlurProgress?.invoke(0f)
 
         val anchor = lastAnchorRect
         val (endDx, endDy) = computeAnchorDelta(anchor)
@@ -344,24 +354,47 @@ class FolderOverlay @JvmOverloads constructor(
             DynamicAnimation.ALPHA,
             0f,
             stiffness = SpringForce.STIFFNESS_HIGH,
+            onUpdate = { v -> if (closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) },
             onEnd = { canceled ->
                 PlatformCapabilities.clearRefreshRateHint(this)
-                if (!canceled) {
+                if (!canceled && closing) {
+                    closing = false
                     visibility = GONE
                     alpha = 1f
                     card.scaleX = 1f
                     card.scaleY = 1f
                     card.translationX = 0f
                     card.translationY = 0f
+                    onBlurProgress?.invoke(0f)
                     onClosed?.invoke()
                 }
             }
         )
     }
 
+    fun finishCloseImmediate() {
+        if (!closing) return
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_Y)
+        PlatformCapabilities.clearRefreshRateHint(this)
+        closing = false
+        visibility = GONE
+        alpha = 1f
+        card.scaleX = 1f
+        card.scaleY = 1f
+        card.translationX = 0f
+        card.translationY = 0f
+        onBlurProgress?.invoke(0f)
+        onClosed?.invoke()
+    }
+
     fun onPredictiveBackStart() {
         if (!isOpen) return
         PlatformCapabilities.requestHighRefreshRate(this)
+        SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
         SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
@@ -378,14 +411,20 @@ class FolderOverlay @JvmOverloads constructor(
         card.scaleY = scale
         card.translationX = anchorDx * 0.25f * p + dir * dp(18) * p
         card.translationY = anchorDy * 0.25f * p
-        alpha = (1f - 0.38f * p).coerceIn(0.4f, 1f)
-        onBlurProgress?.invoke((1f - 0.65f * p).coerceIn(0.25f, 1f))
+        val nextAlpha = (1f - 0.38f * p).coerceIn(0.4f, 1f)
+        alpha = nextAlpha
+        onBlurProgress?.invoke(nextAlpha)
     }
 
     fun onPredictiveBackCancel() {
         if (!isOpen) return
-        onBlurProgress?.invoke(1f)
-        SpringPhysics.animate(this, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(
+            this,
+            DynamicAnimation.ALPHA,
+            1f,
+            stiffness = SpringForce.STIFFNESS_MEDIUM,
+            onUpdate = { v -> if (!closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) }
+        )
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_X, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)

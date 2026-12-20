@@ -31,7 +31,8 @@ internal class CommandPaletteAdapter(
     private val onResultClick: (SearchResult, View) -> Unit,
     private val onToggleNotificationGroup: (String, Int) -> Unit,
     private val onExpandedNotificationClick: (NotificationEntry, List<String>) -> Unit,
-    private val onPinShortcutResult: (SearchResult.ShortcutResult) -> Unit = {}
+    private val onPinShortcutResult: (SearchResult.ShortcutResult) -> Unit = {},
+    private val onFillSuggestion: (String) -> Unit = {}
 ) : ListAdapter<SearchResult, CommandPaletteAdapter.PaletteVH>(SearchResultDiffCallback) {
 
     fun submit(newItems: List<SearchResult>) {
@@ -326,6 +327,22 @@ internal class CommandPaletteAdapter(
                     pill.text = "Google"
                     pill.visibility = View.VISIBLE
                 }
+                is SearchResult.WebSuggestion -> {
+                    val glyph = when {
+                        item.isDirectAnswer -> R.drawable.ic_sparkle
+                        !item.url.isNullOrBlank() -> R.drawable.ic_open_in_new
+                        else -> R.drawable.ic_search
+                    }
+                    setGlyph(glyph, palette)
+                    title.text = item.query
+                    subtitle.text = item.subtitle?.takeIf { it.isNotBlank() } ?: "Google suggestion"
+                    pill.text = when {
+                        item.isDirectAnswer -> "Copy"
+                        !item.url.isNullOrBlank() -> "Open"
+                        else -> "Search"
+                    }
+                    pill.visibility = View.VISIBLE
+                }
             }
 
             if (item !is SearchResult.ShortcutResult) {
@@ -340,13 +357,20 @@ internal class CommandPaletteAdapter(
                 headerRow.setOnLongClickListener(null)
             } else {
                 headerRow.setOnClickListener { onResultClick(item, card) }
-                if (item is SearchResult.ShortcutResult) {
-                    headerRow.setOnLongClickListener {
-                        onPinShortcutResult(item)
-                        true
+                when (item) {
+                    is SearchResult.ShortcutResult -> {
+                        headerRow.setOnLongClickListener {
+                            onPinShortcutResult(item)
+                            true
+                        }
                     }
-                } else {
-                    headerRow.setOnLongClickListener(null)
+                    is SearchResult.WebSuggestion -> {
+                        headerRow.setOnLongClickListener {
+                            onFillSuggestion(item.query)
+                            true
+                        }
+                    }
+                    else -> headerRow.setOnLongClickListener(null)
                 }
             }
         }

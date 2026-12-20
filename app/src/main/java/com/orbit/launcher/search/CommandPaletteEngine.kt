@@ -167,29 +167,65 @@ class CommandPaletteEngine(
             .mapTo(HashSet()) { it.entry.key.packageName }
 
         val hiddenPkgs = hiddenPackages()
+        val isExplicitQuestion = trimmed.startsWith("?")
+        val localProviders = if (isExplicitQuestion) {
+            emptyList()
+        } else {
+            asyncProviders.filter { !it.isDeferredOnline }
+        }
+        val onlineProviders = asyncProviders.filter { it.isDeferredOnline }
+        if (localProviders.isEmpty() && onlineProviders.isEmpty()) return
+
         asyncJob = scope.launch(backgroundDispatcher) {
             if (asyncDebounceMs > 0L) {
                 delay(asyncDebounceMs)
             }
             ensureActive()
-            val asyncItems = coroutineScope {
-                asyncProviders.map { provider ->
-                    async {
-                        runCatching { provider.search(trimmed, matchedAppPackages) }.getOrDefault(emptyList())
-                    }
-                }.awaitAll().flatten().filter { result ->
-                    if (hiddenPkgs.isEmpty()) true
-                    else when (result) {
-                        is SearchResult.ShortcutResult -> result.shortcut.`package` !in hiddenPkgs
-                        else -> true
+
+            val localAsyncItems = if (localProviders.isEmpty()) {
+                emptyList()
+            } else {
+                coroutineScope {
+                    localProviders.map { provider ->
+                        async {
+                            runCatching { provider.search(trimmed, matchedAppPackages) }.getOrDefault(emptyList())
+                        }
+                    }.awaitAll().flatten().filter { result ->
+                        if (hiddenPkgs.isEmpty()) true
+                        else when (result) {
+                            is SearchResult.ShortcutResult -> result.shortcut.`package` !in hiddenPkgs
+                            else -> true
+                        }
                     }
                 }
             }
             ensureActive()
-            if (asyncItems.isEmpty()) return@launch
+
+            val localCombined = if (localAsyncItems.isEmpty()) immediate else immediate + localAsyncItems
+            if (localAsyncItems.isNotEmpty()) {
+                withContext(mainDispatcher) {
+                    if (generation == activeGen) {
+                        onResults(sortAndBudget(localCombined))
+                    }
+                }
+            }
+
+            if (onlineProviders.isEmpty()) return@launch
+            val googleOnly = localCombined.isNotEmpty() && localCombined.all { it is SearchResult.WebSearch }
+            val onlineItems = coroutineScope {
+                onlineProviders.map { provider ->
+                    async {
+                        runCatching {
+                            provider.searchDeferred(trimmed, matchedAppPackages, googleOnly)
+                        }.getOrDefault(emptyList())
+                    }
+                }.awaitAll().flatten()
+            }
+            ensureActive()
+            if (onlineItems.isEmpty()) return@launch
             withContext(mainDispatcher) {
                 if (generation == activeGen) {
-                    onResults(sortAndBudget(immediate + asyncItems))
+                    onResults(sortAndBudget(localCombined + onlineItems))
                 }
             }
         }
@@ -246,6 +282,19 @@ class CommandPaletteEngine(
 
         // Quick-capture (`n ...` or `t ...`)
         val trimmedStart = query.trimStart()
+        // Explicit `? <prompt>` mode: direct Google Search + live Google suggestions (not limited to Wikipedia)
+        if (trimmedStart.startsWith("?")) {
+            val body = trimmedStart.substring(1).trim()
+            if (body.isNotEmpty()) {
+                out += SearchResult.WebSearch(
+                    id = "web_$body",
+                    query = body,
+                    prioritized = true
+                )
+            }
+            return out
+        }
+
         val isNote = trimmedStart.startsWith("n ", ignoreCase = true)
         val isTask = trimmedStart.startsWith("t ", ignoreCase = true)
         val isExplicitGoogle = trimmedStart.startsWith("g ", ignoreCase = true)
@@ -376,12 +425,14 @@ class CommandPaletteEngine(
         val apps = ArrayList<SearchResult.AppResult>()
         val content = ArrayList<SearchResult>()
         val fallbackWeb = ArrayList<SearchResult.WebSearch>()
+        val webSuggestions = ArrayList<SearchResult.WebSuggestion>()
 
         for (item in dedupedById.values) {
             when {
                 item.sectionRank == 0 -> instant += item
                 item is SearchResult.AppResult -> apps += item
                 item is SearchResult.WebSearch -> fallbackWeb += item
+                item is SearchResult.WebSuggestion -> webSuggestions += item
                 else -> content += item
             }
         }
@@ -397,7 +448,7 @@ class CommandPaletteEngine(
                 .thenByDescending { contentPostTimeMs(it) }
         ).take(contentBudget)
 
-        return instant + apps + prioritizedContent + fallbackWeb
+        return instant + apps + prioritizedContent + fallbackWeb + webSuggestions.take(MAX_WEB_SUGGESTIONS)
     }
 
     private fun contentBucket(item: SearchResult): Int = when (item) {
@@ -433,5 +484,6 @@ class CommandPaletteEngine(
     companion object {
         const val MAX_CONTENT_RESULTS = 2
         const val MAX_SHORTCUT_ONLY_RESULTS = 3
+        const val MAX_WEB_SUGGESTIONS = 5
     }
 }

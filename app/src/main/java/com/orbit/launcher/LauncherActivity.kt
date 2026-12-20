@@ -1080,6 +1080,9 @@ class LauncherActivity : AppCompatActivity() {
         if (::smartspaceNotifOverlay.isInitialized) smartspaceNotifOverlay.dismissImmediate()
         if (::privateVaultController.isInitialized) privateVaultController.lock()
         if (::widgetPickerOverlay.isInitialized) widgetPickerOverlay.dismissImmediate()
+        if (::paletteOverlay.isInitialized) paletteOverlay.finishCloseImmediate()
+        if (::folderOverlay.isInitialized) folderOverlay.finishCloseImmediate()
+        if (::mindfulPauseOverlay.isInitialized) mindfulPauseOverlay.finishCloseImmediate()
         if (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive) {
             tapToMoveOverlay.dismiss()
             pendingTapToMove = null
@@ -1190,14 +1193,8 @@ class LauncherActivity : AppCompatActivity() {
             updateHomeGestureExclusion()
         }
 
-        val onProgress: (Float) -> Unit = { p ->
-            setOverlaysOpenState(p > 0f)
-            if (p > 0f) blurEngine.setProgress(p) else updateBlur()
-            updateHomeGestureExclusion()
-        }
-
-        val onDrawerBlurProgress: (Float) -> Unit = { p ->
-            val otherOpen = hasAnyOverlayOpen(excludeDrawer = true)
+        fun makeOverlayBlurProgress(otherOpenProvider: () -> Boolean): (Float) -> Unit = { p ->
+            val otherOpen = otherOpenProvider()
             setOverlaysOpenState(p > 0f || otherOpen)
             val resolved = HomeDragMath.resolveOverlayBlurProgress(
                 requestedProgress = p,
@@ -1207,29 +1204,18 @@ class LauncherActivity : AppCompatActivity() {
             updateHomeGestureExclusion()
         }
 
-        val onPopupWidgetBlurProgress: (Float) -> Unit = { p ->
-            val otherOpen = hasAnyOverlayOpen(excludePopupWidget = true)
-            setOverlaysOpenState(p > 0f || otherOpen)
-            val resolved = HomeDragMath.resolveOverlayBlurProgress(
-                requestedProgress = p,
-                otherNonClosingOverlayOpen = otherOpen
-            )
-            blurEngine.setProgress(resolved)
-            updateHomeGestureExclusion()
-        }
-
-        drawerSheet.onBlurProgress = onDrawerBlurProgress
+        drawerSheet.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludeDrawer = true) }
         drawerSheet.onClosed = updateBlur
-        paletteOverlay.onBlurProgress = onProgress
+        paletteOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludePalette = true) }
         paletteOverlay.onClosed = updateBlur
-        folderOverlay.onBlurProgress = onProgress
+        folderOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludeFolder = true) }
         folderOverlay.onClosed = updateBlur
-        popupWidgetOverlay.onBlurProgress = onPopupWidgetBlurProgress
+        popupWidgetOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludePopupWidget = true) }
         popupWidgetOverlay.onClosed = updateBlur
-        mindfulPauseOverlay.onBlurProgress = onProgress
+        mindfulPauseOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludeMindful = true) }
         mindfulPauseOverlay.onClosed = updateBlur
         pageManagerOverlay.onDismissed = updateBlur
-        widgetPickerOverlay.onBlurProgress = onProgress
+        widgetPickerOverlay.onBlurProgress = makeOverlayBlurProgress { hasAnyOverlayOpen(excludeWidgetPicker = true) }
         widgetPickerOverlay.onClosed = updateBlur
         pageManagerOverlay.onSelectPage = { idx ->
             val homeStart = if (feedPageEnabled) 1 else 0
@@ -2533,13 +2519,20 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun hasAnyOverlayOpen(
         excludeDrawer: Boolean = false,
-        excludePopupWidget: Boolean = false
+        excludePopupWidget: Boolean = false,
+        excludePalette: Boolean = false,
+        excludeFolder: Boolean = false,
+        excludeMindful: Boolean = false,
+        excludeWidgetPicker: Boolean = false
     ): Boolean =
-        (!excludeDrawer && drawerSheet.isOpen) || paletteOverlay.isOpen || folderOverlay.isOpen ||
-            (!excludePopupWidget && popupWidgetOverlay.isOpen) || mindfulPauseOverlay.isOpen ||
+        (!excludeDrawer && drawerSheet.isOpen) ||
+            (!excludePalette && paletteOverlay.isOpen) ||
+            (!excludeFolder && folderOverlay.isOpen) ||
+            (!excludePopupWidget && popupWidgetOverlay.isOpen) ||
+            (!excludeMindful && mindfulPauseOverlay.isOpen) ||
             (::smartspaceNotifOverlay.isInitialized && smartspaceNotifOverlay.isOpen) ||
             (::pageManagerOverlay.isInitialized && pageManagerOverlay.isOpen) ||
-            (::widgetPickerOverlay.isInitialized && widgetPickerOverlay.isOpen) ||
+            (!excludeWidgetPicker && ::widgetPickerOverlay.isInitialized && widgetPickerOverlay.isOpen) ||
             (::tapToMoveOverlay.isInitialized && tapToMoveOverlay.isActive)
 
     private fun updateHomeGestureExclusion() {

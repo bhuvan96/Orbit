@@ -159,4 +159,14 @@ sealed interface SearchResult {
     ) : SearchResult {
         override val sectionRank: Int = if (prioritized) 0 else 7
     }
+
+    data class WebSuggestion(
+        override val id: String,
+        val query: String,
+        val subtitle: String? = null,
+        val url: String? = null,
+        val isDirectAnswer: Boolean = false
+    ) : SearchResult {
+        override val sectionRank: Int = 7
+    }
 }

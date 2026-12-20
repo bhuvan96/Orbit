@@ -6,6 +6,7 @@ import com.orbit.launcher.core.CachedFxRates
 import com.orbit.launcher.core.CachedWeatherSnapshot
 import com.orbit.launcher.core.ContextModeEngine
 import com.orbit.launcher.core.FocusMode
+import com.orbit.launcher.core.GoogleSuggestParser
 import com.orbit.launcher.core.OnlineCachePolicy
 import com.orbit.launcher.core.OrbitBackupManager
 import com.orbit.launcher.core.OrbitLayout
@@ -13,9 +14,21 @@ import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.core.TextSnippet
 import com.orbit.launcher.core.UsageAccessSource
+import android.content.ComponentName
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.ProfileKind
+import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.search.AppBangRegistry
+import com.orbit.launcher.search.AsyncSearchProvider
+import com.orbit.launcher.search.CommandPaletteEngine
 import com.orbit.launcher.search.ExpressionEngine
 import com.orbit.launcher.search.ExpressionMatch
+import com.orbit.launcher.search.InlineCompletionResolver
+import com.orbit.launcher.search.SearchResult
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import com.orbit.launcher.smartspace.ActiveNotificationItem
 import com.orbit.launcher.smartspace.CalendarEventItem
 import com.orbit.launcher.smartspace.NotificationPriority
@@ -548,5 +561,167 @@ class Phase9EnginesTest {
         val usage = acc.finish("com.app", nowMs = t0 + 400_000L)
         assertEquals(310_000L, usage.totalForegroundMs)
         assertEquals(1, usage.openCount)
+    }
+
+    // ---- 8. Google Search Suggestions & ? <Prompt> ----
+
+    @Test
+    fun googleSuggestParserExtractsQueriesEntitiesNavigationAndCalc() {
+        val sampleJson = """
+            [
+              "best pizza",
+              ["best pizza", "best pizza near me", "https://www.seriouseats.com/", "best pizza dough", "= 42", "best pizza nyc"],
+              ["", "", "Serious Eats", "", "", ""],
+              [],
+              {
+                "google:suggesttype": ["QUERY", "QUERY", "NAVIGATION", "ENTITY", "CALCULATOR", "QUERY"],
+                "google:suggestdetail": [{}, {}, {}, {"t": "Neapolitan Pizza", "a": "Italian dish"}, {}, {}]
+              }
+            ]
+        """.trimIndent()
+
+        val results = GoogleSuggestParser.parse(sampleJson, originalQuery = "best pizza", limit = 5)
+        // Verbatim "best pizza" is deduplicated; remaining 5 items are preserved cleanly
+        assertEquals(5, results.size)
+        assertEquals("best pizza near me", results[0].query)
+        assertNull(results[0].url)
+        assertEquals("Serious Eats", results[1].query)
+        assertEquals("https://www.seriouseats.com/", results[1].url)
+        assertEquals("seriouseats.com", results[1].subtitle)
+        assertEquals("Neapolitan Pizza", results[2].query)
+        assertEquals("Italian dish", results[2].subtitle)
+        assertEquals("42", results[3].query)
+        assertTrue(results[3].isDirectAnswer)
+        assertEquals("best pizza nyc", results[4].query)
+
+        // Malformed payload never throws
+        assertTrue(GoogleSuggestParser.parse("not-json", "test").isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun commandPaletteRoutesQuestionPrefixAndGoogleOnlySuggestions() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var lastGoogleOnlyFlag: Boolean? = null
+        val contactProvider = object : AsyncSearchProvider {
+            override suspend fun search(query: String): List<SearchResult> {
+                return if (query.equals("john", ignoreCase = true)) {
+                    listOf(SearchResult.ContactResult("c_john", "John Doe", "555-0100"))
+                } else {
+                    emptyList()
+                }
+            }
+        }
+        val deferredOnline = object : AsyncSearchProvider {
+            override val isDeferredOnline: Boolean = true
+            override suspend fun search(query: String): List<SearchResult> = emptyList()
+            override suspend fun searchDeferred(
+                query: String,
+                matchedAppPackages: Set<String>,
+                googleOnlyResult: Boolean
+            ): List<SearchResult> {
+                lastGoogleOnlyFlag = googleOnlyResult
+                val trimmed = query.trim()
+                return when {
+                    trimmed.startsWith("?") -> listOf(
+                        SearchResult.WebSuggestion("gsug_1", "tesla stock"),
+                        SearchResult.WebSuggestion("gsug_2", "tesla news")
+                    )
+                    googleOnlyResult && trimmed.length >= 4 -> (1..6).map { i ->
+                        SearchResult.WebSuggestion("gsug_$i", "$trimmed suggestion $i")
+                    }
+                    else -> emptyList()
+                }
+            }
+        }
+
+        val engine = CommandPaletteEngine(
+            scope = this,
+            asyncProviders = listOf(contactProvider, deferredOnline),
+            appsProvider = { emptyList() },
+            launchCountsProvider = { emptyMap() },
+            backgroundDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            asyncDebounceMs = 0L
+        )
+
+        // 1. `? tesla` strips `?`, prioritizes Google Search, and attaches Google suggestions
+        var latest: List<SearchResult> = emptyList()
+        engine.search("? tesla") { latest = it }
+        assertEquals(1, latest.size)
+        val primaryQ = latest.first() as SearchResult.WebSearch
+        assertEquals("tesla", primaryQ.query)
+        assertTrue(primaryQ.prioritized)
+        advanceUntilIdle()
+        assertEquals(3, latest.size)
+        assertEquals(2, latest.count { it is SearchResult.WebSuggestion })
+
+        // 2. Plain 4+ char query with NO local/contact hits -> googleOnlyResult = true, up to 5 suggestions
+        lastGoogleOnlyFlag = null
+        engine.search("sourdough") { latest = it }
+        advanceUntilIdle()
+        assertEquals(true, lastGoogleOnlyFlag)
+        assertEquals(1, latest.count { it is SearchResult.WebSearch })
+        assertEquals(CommandPaletteEngine.MAX_WEB_SUGGESTIONS, latest.count { it is SearchResult.WebSuggestion })
+
+        // 3. Plain 4+ char query where a local Contact matches -> googleOnlyResult = false, NO Google suggestions
+        lastGoogleOnlyFlag = null
+        engine.search("john") { latest = it }
+        advanceUntilIdle()
+        assertEquals(false, lastGoogleOnlyFlag)
+        assertEquals(1, latest.count { it is SearchResult.ContactResult })
+        assertEquals(0, latest.count { it is SearchResult.WebSuggestion })
+    }
+
+    @Test
+    fun inlineCompletionResolverMatchesAppPrefixGoogleSuggestionsAndCarryOver() {
+        val doorDash = AppEntry(
+            key = AppKey("com.dd.doordash", "MainActivity", 0L),
+            label = "DoorDash",
+            normalizedLabel = "doordash",
+            initials = "dd",
+            packageTokens = listOf("dd", "doordash"),
+            componentName = ComponentName("com.dd.doordash", "MainActivity"),
+            user = null,
+            profile = ProfileKind.PERSONAL
+        )
+        val appResults = listOf(SearchResult.AppResult("app_dd", doorDash, score = 100))
+
+        // Typing "doo" with DoorDash as first app -> greyed-out suffix "rDash"
+        assertEquals("rDash", InlineCompletionResolver.resolveSuffix("doo", appResults))
+        // Exact full match -> no suffix needed
+        assertNull(InlineCompletionResolver.resolveSuffix("doordash", appResults))
+        // Non-prefix initials match ("dd") -> no misleading ghost letters
+        assertNull(InlineCompletionResolver.resolveSuffix("dd", appResults))
+
+        // Google suggestions (both plain and `? ` prefix)
+        val suggestions = listOf(
+            SearchResult.WebSearch("web_best", "best piz"),
+            SearchResult.WebSuggestion("gsug_1", "best pizza near me")
+        )
+        assertEquals("za near me", InlineCompletionResolver.resolveSuffix("best piz", suggestions))
+        assertEquals("za near me", InlineCompletionResolver.resolveSuffix("? best piz", suggestions))
+
+        // Seamless carry-over while async refreshes after typing next letter
+        assertEquals(
+            "a near me",
+            InlineCompletionResolver.resolveSuffix(
+                rawInput = "best pizz",
+                results = listOf(SearchResult.WebSearch("web_best2", "best pizz")),
+                previousFullCompletion = "best pizza near me"
+            )
+        )
+        // Divergent keystroke clears carry-over immediately
+        assertNull(
+            InlineCompletionResolver.resolveSuffix(
+                rawInput = "best pix",
+                results = listOf(SearchResult.WebSearch("web_best3", "best pix")),
+                previousFullCompletion = "best pizza near me"
+            )
+        )
+
+        // Snippet prefix completion
+        val snippets = listOf(SearchResult.SnippetResult("snip_1", TextSnippet("1", "zoom", "Zoom", "https://zoom.us")))
+        assertEquals("om", InlineCompletionResolver.resolveSuffix(";zo", snippets))
     }
 }
