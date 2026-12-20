@@ -297,7 +297,12 @@ class OrbitNotificationListener : NotificationListenerService() {
                     title = title,
                     text = text
                 )
-                val preDetectedOngoingDomain = if (!isCallOrMeeting && (title.isNotEmpty() || text.isNotEmpty())) {
+                val preDetectedOngoingDomain = if (!isCallOrMeeting &&
+                    !template.contains("MediaStyle", ignoreCase = true) &&
+                    sbn.packageName !in systemNoisePackages &&
+                    !isOngoingNoiseChannel(channelId) &&
+                    (title.isNotEmpty() || text.isNotEmpty())
+                ) {
                     LiveActivityClassifier.detectDomainKind(
                         packageName = sbn.packageName,
                         channelId = channelId,
@@ -843,6 +848,21 @@ class OrbitNotificationListener : NotificationListenerService() {
         )
         private val scorePattern = Regex("""\b\d{1,3}/\d{1,2}\b|\b\d{1,3}-\d{1,2}\b""")
 
+        private fun isOngoingNoiseChannel(channelId: String): Boolean {
+            val chanLower = channelId.lowercase()
+            return chanLower.contains("vpn") ||
+                chanLower.contains("charging") ||
+                chanLower.contains("battery") ||
+                chanLower.contains("usb") ||
+                chanLower == "ime" ||
+                chanLower.startsWith("ime_") ||
+                chanLower.endsWith("_ime") ||
+                chanLower.contains("input_method") ||
+                chanLower.contains("keyboard") ||
+                chanLower.contains("foreground_service") ||
+                chanLower.contains("download")
+        }
+
         internal fun isConferencingPackage(packageName: String): Boolean {
             val lower = packageName.lowercase()
             return lower in conferencingPackages ||
@@ -950,21 +970,10 @@ class OrbitNotificationListener : NotificationListenerService() {
                 return true
             }
 
-            val chanLower = channelId.lowercase()
-            if (chanLower.contains("vpn") ||
-                chanLower.contains("charging") ||
-                chanLower.contains("battery") ||
-                chanLower.contains("usb") ||
-                chanLower == "ime" ||
-                chanLower.startsWith("ime_") ||
-                chanLower.endsWith("_ime") ||
-                chanLower.contains("input_method") ||
-                chanLower.contains("keyboard") ||
-                chanLower.contains("foreground_service") ||
-                chanLower.contains("download")
-            ) {
+            if (isOngoingNoiseChannel(channelId)) {
                 return false
             }
+            val chanLower = channelId.lowercase()
 
             if ((flags and FLAG_PROMOTED_ONGOING) != 0 ||
                 !shortCriticalText.isNullOrBlank() ||

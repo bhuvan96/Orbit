@@ -301,6 +301,11 @@ class SmartStacksAndLiveActivitiesTest {
         assertNull(
             LiveActivityClassifier.extractCopyableCode("Order 20m", "Pickup 15min • Order 2nd", LiveActivityKind.DELIVERY)
         )
+        // Earlier non-code words like "Order confirmed" must NOT shadow a real later code
+        assertEquals(
+            "A482",
+            LiveActivityClassifier.extractCopyableCode("Order confirmed", "Order #A482", LiveActivityKind.DELIVERY)?.code
+        )
         // "reminder" / "admin" must NOT match as ETA on ride/delivery apps
         assertNull(
             LiveActivityClassifier.detectDomainKind("com.ubercab", "general", "Account reminder", "Admin update")

@@ -901,6 +901,10 @@ class LauncherActivity : AppCompatActivity() {
                     gridRows = prefs.gridRows
                 )
             }
+            smartStackOverrides.recordManualSwipe(
+                stackId = dstWidgetId,
+                signals = currentSmartStackSignals()
+            )
             Toast.makeText(
                 this@LauncherActivity,
                 "Stacked widgets • swipe up or down to flip",
@@ -1118,6 +1122,10 @@ class LauncherActivity : AppCompatActivity() {
                     UsageAccessSource.clearCache()
                     if (usageRecentEntries.isNotEmpty()) {
                         usageRecentEntries = emptyList()
+                        latestRenderPayload?.let { payload ->
+                            renderDock(payload, filteredBadgesFor(payload))
+                            drawerDataDirty = true
+                        }
                     }
                 }
                 evaluateSmartStacks(animate = true, force = true)

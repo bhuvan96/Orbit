@@ -33,6 +33,7 @@ object UsageAccessSource {
     private const val RECENT_CACHE_TTL_MS = 3_000L
     private const val RECENT_EVENTS_LOOKBACK_MS = 2L * 60L * 60L * 1000L
     private const val RECENT_LOOKBACK_MS = 24L * 60L * 60L * 1000L
+    private const val RECENT_FALLBACK_THRESHOLD = 6
 
     @Volatile
     private var cachedRecentAtMs: Long = 0L
@@ -182,7 +183,7 @@ object UsageAccessSource {
                     }
                 }
             }
-            if (latestByPkg.size < limit) {
+            if (latestByPkg.size < minOf(limit, RECENT_FALLBACK_THRESHOLD)) {
                 val stats = usm.queryUsageStats(
                     UsageStatsManager.INTERVAL_DAILY,
                     (nowMs - RECENT_LOOKBACK_MS).coerceAtLeast(0L),

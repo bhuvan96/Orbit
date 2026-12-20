@@ -55,19 +55,26 @@ class OverlayAndBlurArchitectureTest {
         assertEquals(maxWs, BlurCurveMath.computeWorkspaceRadiusPx(0.995f, density), 0.0001f)
         assertEquals(maxWin, BlurCurveMath.computeWindowBlurPx(0.995f, density))
 
-        // Workspace quantization skips tiny deltas (< 1.5px) but always snaps to 0 and max.
+        // Workspace quantization skips tiny deltas (< 1.5px) but always snaps 0 -> active, active -> 0, and max.
+        assertTrue(BlurCurveMath.shouldUpdateWorkspaceRadius(0f, 0.5f, maxWs))
         assertFalse(BlurCurveMath.shouldUpdateWorkspaceRadius(10f, 11f, maxWs))
         assertTrue(BlurCurveMath.shouldUpdateWorkspaceRadius(10f, 11.6f, maxWs))
         assertTrue(BlurCurveMath.shouldUpdateWorkspaceRadius(1f, 0f, maxWs))
         assertFalse(BlurCurveMath.shouldUpdateWorkspaceRadius(0f, 0f, maxWs))
         assertTrue(BlurCurveMath.shouldUpdateWorkspaceRadius(maxWs - 0.5f, maxWs, maxWs))
 
-        // Window blur quantization skips < 6px steps to limit WMS binder IPCs, while snapping 0 and max.
+        // Window blur quantization skips < 6px steps to limit WMS binder IPCs, while snapping 0 -> active, 0, and max.
+        assertTrue(BlurCurveMath.shouldUpdateWindowBlur(0, 2, maxWin))
         assertFalse(BlurCurveMath.shouldUpdateWindowBlur(40, 44, maxWin))
         assertTrue(BlurCurveMath.shouldUpdateWindowBlur(40, 46, maxWin))
         assertTrue(BlurCurveMath.shouldUpdateWindowBlur(4, 0, maxWin))
         assertFalse(BlurCurveMath.shouldUpdateWindowBlur(0, 0, maxWin))
         assertTrue(BlurCurveMath.shouldUpdateWindowBlur(maxWin - 2, maxWin, maxWin))
+
+        // Window dim amount stays strictly non-zero while active so Dimmer/SurfaceFlinger composites wallpaper blur.
+        assertEquals(0f, BlurCurveMath.computeWindowDimAmount(0.009f), 0.0001f)
+        assertTrue(BlurCurveMath.computeWindowDimAmount(0.05f) >= 0.02f)
+        assertTrue(BlurCurveMath.computeWindowDimAmount(1f) in 0.06f..0.10f)
     }
 
     @Test

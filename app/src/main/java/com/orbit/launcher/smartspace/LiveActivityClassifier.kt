@@ -277,7 +277,8 @@ object LiveActivityClassifier {
             .let { TIME_LIKE_REGEX.replace(it, " ") }
             .let { CURRENCY_REGEX.replace(it, " ") }
 
-        PIN_CODE_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { token ->
+        for (match in PIN_CODE_REGEX.findAll(cleaned)) {
+            val token = match.groupValues.getOrNull(1) ?: continue
             val code = token.uppercase(Locale.US)
             if (isValidCodeToken(code, requireDigit = true, allowYear = true)) {
                 return CopyableLiveCode(code = code, chipLabel = "PIN $code", isSensitive = true)
@@ -285,7 +286,8 @@ object LiveActivityClassifier {
         }
 
         if (kind == LiveActivityKind.DELIVERY || kind == LiveActivityKind.FLIGHT || kind == LiveActivityKind.PACKAGE) {
-            ORDER_CODE_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { token ->
+            for (match in ORDER_CODE_REGEX.findAll(cleaned)) {
+                val token = match.groupValues.getOrNull(1) ?: continue
                 val code = token.uppercase(Locale.US)
                 if (isValidCodeToken(code, requireDigit = true, allowYear = false)) {
                     val label = if (code.length <= 6) "Code $code" else "Copy code"
@@ -295,7 +297,8 @@ object LiveActivityClassifier {
         }
 
         if (kind == LiveActivityKind.PACKAGE) {
-            TRACKING_CODE_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { token ->
+            for (match in TRACKING_CODE_REGEX.findAll(cleaned)) {
+                val token = match.groupValues.getOrNull(1) ?: continue
                 val code = token.uppercase(Locale.US)
                 if (isValidCodeToken(code, requireDigit = true, allowYear = false)) {
                     return CopyableLiveCode(code = code, chipLabel = "Copy track", isSensitive = false)

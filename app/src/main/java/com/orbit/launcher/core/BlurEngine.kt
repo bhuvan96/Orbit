@@ -25,6 +25,9 @@ object BlurCurveMath {
     private const val MAX_WINDOW_BLUR_PX = 112
     private const val WINDOW_STEP_PX = 6
 
+    private const val MIN_WINDOW_DIM_AMOUNT = 0.02f
+    private const val MAX_WINDOW_DIM_AMOUNT = 0.08f
+
     private const val CLEAR_THRESHOLD = 0.01f
     private const val FULL_SNAP_THRESHOLD = 0.99f
 
@@ -48,9 +51,24 @@ object BlurCurveMath {
         return if (p >= FULL_SNAP_THRESHOLD) maxW else (p * maxW).roundToInt().coerceIn(1, maxW)
     }
 
+    /**
+     * Subtle non-zero window dim amount paired with FLAG_BLUR_BEHIND so Android's Dimmer /
+     * SurfaceFlinger always keeps the behind-window blur layer visible over the system wallpaper
+     * (when FLAG_DIM_BEHIND is omitted on a wallpaper-backed launcher with backgroundDimEnabled=false,
+     * dimAmount resolves to 0f and SurfaceFlinger/SmoothDimmer can skip blurring the wallpaper).
+     */
+    fun computeWindowDimAmount(progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= CLEAR_THRESHOLD) return 0f
+        if (p >= FULL_SNAP_THRESHOLD) return MAX_WINDOW_DIM_AMOUNT
+        return (MIN_WINDOW_DIM_AMOUNT + (MAX_WINDOW_DIM_AMOUNT - MIN_WINDOW_DIM_AMOUNT) * p)
+            .coerceIn(MIN_WINDOW_DIM_AMOUNT, MAX_WINDOW_DIM_AMOUNT)
+    }
+
     fun shouldUpdateWorkspaceRadius(lastRadius: Float, nextRadius: Float, maxRadius: Float): Boolean {
         if (lastRadius < 0f) return true
         if (nextRadius <= 0f) return lastRadius != 0f
+        if (lastRadius <= 0f) return true
         if (nextRadius >= maxRadius - 0.1f && lastRadius < maxRadius) return true
         return abs(nextRadius - lastRadius) >= WORKSPACE_STEP_PX
     }
@@ -58,6 +76,7 @@ object BlurCurveMath {
     fun shouldUpdateWindowBlur(lastBlurPx: Int, nextBlurPx: Int, maxBlurPx: Int): Boolean {
         if (lastBlurPx < 0) return true
         if (nextBlurPx == 0) return lastBlurPx != 0
+        if (lastBlurPx == 0) return true
         if (nextBlurPx == maxBlurPx && lastBlurPx != maxBlurPx) return true
         return abs(nextBlurPx - lastBlurPx) >= WINDOW_STEP_PX
     }
@@ -66,9 +85,8 @@ object BlurCurveMath {
 /**
  * Hardware blur engine for Pixel overlays.
  * Synchronizes density-matched GPU RenderEffect blur on workspace views with SurfaceFlinger
- * FLAG_BLUR_BEHIND on the launcher window (never stacking FLAG_DIM_BEHIND or
- * window.setBackgroundBlurRadius, which cause SurfaceFlinger relayout flashes on
- * wallpaper-backed HOME windows).
+ * cross-window wallpaper blur (FLAG_BLUR_BEHIND + subtle FLAG_DIM_BEHIND + background blur radius)
+ * so both workspace icons and the underlying system wallpaper blur together smoothly.
  *
  * When the OS disables cross-window blur (e.g., Battery Saver or Developer Options), both
  * wallpaper blur and isolated workspace RenderEffect blur stand down together so overlays
@@ -223,31 +241,43 @@ class BlurEngine(
         val maxWinBlur = BlurCurveMath.maxWindowBlurPx(density)
         val nextWinBlur = BlurCurveMath.computeWindowBlurPx(clamped, density)
         if (force || BlurCurveMath.shouldUpdateWindowBlur(lastWindowBlurPx, nextWinBlur, maxWinBlur)) {
-            applyWindowBlurRadius(nextWinBlur)
+            val nextDimAmount = BlurCurveMath.computeWindowDimAmount(clamped)
+            applyWindowBlurRadius(nextWinBlur, nextDimAmount)
         }
     }
 
-    private fun applyWindowBlurRadius(winBlurPx: Int) {
+    private fun applyWindowBlurRadius(winBlurPx: Int, dimAmount: Float) {
         lastWindowBlurPx = winBlurPx
         if (winBlurPx > 0) {
             runCatching {
                 val window = activity.window
-                val lp = window.attributes
-                val needsFlag = (lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) == 0
-                if (needsFlag || lp.blurBehindRadius != winBlurPx) {
-                    lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                val requiredFlags =
+                    WindowManager.LayoutParams.FLAG_BLUR_BEHIND or
+                        WindowManager.LayoutParams.FLAG_DIM_BEHIND
+                val current = window.attributes
+                val needsFlags = (current.flags and requiredFlags) != requiredFlags
+                if (needsFlags || current.blurBehindRadius != winBlurPx || abs(current.dimAmount - dimAmount) >= 0.005f) {
+                    val lp = WindowManager.LayoutParams().apply { copyFrom(current) }
+                    lp.flags = lp.flags or requiredFlags
                     lp.blurBehindRadius = winBlurPx
+                    lp.dimAmount = dimAmount
                     window.attributes = lp
                 }
+                window.setBackgroundBlurRadius(winBlurPx)
                 blurFlagApplied = true
             }
         } else if (blurFlagApplied) {
             runCatching {
                 val window = activity.window
-                val lp = window.attributes
+                val clearMask =
+                    WindowManager.LayoutParams.FLAG_BLUR_BEHIND or
+                        WindowManager.LayoutParams.FLAG_DIM_BEHIND
+                val lp = WindowManager.LayoutParams().apply { copyFrom(window.attributes) }
                 lp.blurBehindRadius = 0
-                lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                lp.dimAmount = 0f
+                lp.flags = lp.flags and clearMask.inv()
                 window.attributes = lp
+                window.setBackgroundBlurRadius(0)
                 blurFlagApplied = false
             }
         }
@@ -258,7 +288,7 @@ class BlurEngine(
         if (lastRadius == 0f && lastWindowBlurPx == 0 && !blurFlagApplied) return
         lastRadius = 0f
         workspaceTargets.forEach { it.setRenderEffect(null) }
-        applyWindowBlurRadius(0)
+        applyWindowBlurRadius(0, 0f)
     }
 
     private fun queryCrossWindowBlurEnabled(): Boolean =

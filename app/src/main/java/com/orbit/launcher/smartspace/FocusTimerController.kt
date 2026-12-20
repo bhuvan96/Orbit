@@ -432,7 +432,12 @@ class FocusTimerController(
         store.setFocusTimer(null)
     }
 
-    fun onCompletionAlarmFired(expectedEndsAtMs: Long, modeName: String?, labelExtra: String?) {
+    fun onCompletionAlarmFired(
+        expectedEndsAtMs: Long,
+        modeName: String?,
+        labelExtra: String?,
+        breakDurationMsExtra: Long = FocusTimerParser.DEFAULT_POMO_BREAK_MS
+    ) {
         val cur = store.focusTimer.value
         val now = System.currentTimeMillis()
         // If store already hydrated and timer was paused, stopped, or extended, ignore stale alarm.
@@ -447,7 +452,8 @@ class FocusTimerController(
 
         val mode = cur?.mode ?: runCatching { modeName?.let { FocusTimerMode.valueOf(it) } }.getOrNull() ?: FocusTimerMode.COUNTDOWN
         val label = cur?.label?.ifBlank { null } ?: labelExtra?.ifBlank { null }
-        postCompletionNotification(mode, label, cur?.breakDurationMs ?: FocusTimerParser.DEFAULT_POMO_BREAK_MS)
+        val breakMs = cur?.breakDurationMs ?: breakDurationMsExtra.coerceAtLeast(FocusTimerParser.MIN_DURATION_MS)
+        postCompletionNotification(mode, label, breakMs)
     }
 
     fun cancelScheduledAlarm() {
@@ -482,6 +488,7 @@ class FocusTimerController(
             putExtra(EXTRA_ENDS_AT_MS, session.endsAtMs)
             putExtra(EXTRA_MODE, session.mode.name)
             putExtra(EXTRA_LABEL, session.label)
+            putExtra(EXTRA_BREAK_MS, session.breakDurationMs)
         }
         val pi = PendingIntent.getBroadcast(
             ctx,
@@ -646,5 +653,6 @@ class FocusTimerController(
         const val EXTRA_ENDS_AT_MS = "extra_focus_ends_at_ms"
         const val EXTRA_MODE = "extra_focus_mode"
         const val EXTRA_LABEL = "extra_focus_label"
+        const val EXTRA_BREAK_MS = "extra_focus_break_ms"
     }
 }
