@@ -301,12 +301,12 @@ class OrbitNotificationListener : NotificationListenerService() {
                     title = title,
                     text = text
                 )
-                val preDetectedOngoingDomain = if (!isCallOrMeeting &&
+                val canCheckOngoingDomain = !isCallOrMeeting &&
                     !template.contains("MediaStyle", ignoreCase = true) &&
                     sbn.packageName !in systemNoisePackages &&
                     !isOngoingNoiseChannel(channelId) &&
                     (title.isNotEmpty() || text.isNotEmpty())
-                ) {
+                val preDetectedOngoingDomain = if (canCheckOngoingDomain) {
                     LiveActivityClassifier.detectDomainKind(
                         packageName = sbn.packageName,
                         channelId = channelId,
@@ -325,7 +325,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                         title = title,
                         text = text,
                         flags = n.flags,
-                        shortCriticalText = shortCritical
+                        shortCriticalText = shortCritical,
+                        skipDomainCheck = canCheckOngoingDomain
                     ))
                 ) {
                     val isTimer = n.category == Notification.CATEGORY_STOPWATCH ||
@@ -449,15 +450,22 @@ class OrbitNotificationListener : NotificationListenerService() {
                 activeReplyKeys += sbn.key
             }
 
-            val otpCandidates = if (!osSummary.isNullOrBlank()) {
-                extracted.otpCandidates + osSummary
+            val isOtpEligiblePriority =
+                priority == NotificationPriority.COMMUNICATION || priority == NotificationPriority.NORMAL
+            val otpCode = if (isOtpEligiblePriority) {
+                val otpCandidates = if (!osSummary.isNullOrBlank()) {
+                    extracted.otpCandidates + osSummary
+                } else {
+                    extracted.otpCandidates
+                }
+                OtpAndMeetingParser.extractOtpFromCandidates(
+                    candidates = otpCandidates,
+                    isolatedLines = extracted.isolatedOtpLines,
+                    actionTitles = extracted.actionTitles
+                )
             } else {
-                extracted.otpCandidates
+                null
             }
-            val otpCode = OtpAndMeetingParser.extractOtpFromCandidates(
-                candidates = otpCandidates,
-                actionTitles = extracted.actionTitles
-            )
 
             items += ActiveNotificationItem(
                 key = sbn.key,
@@ -482,15 +490,13 @@ class OrbitNotificationListener : NotificationListenerService() {
 
         items.sortByDescending { it.postTimeMs }
         val sortedLiveItems = sortLiveActivities(liveItems)
-        val validOtp = latestOtp?.takeIf { now - it.capturedAtMs <= OTP_TTL_MS }
-        if (validOtp == null) latestOtp = null
 
         _snapshot.value = NotificationSnapshot(
             badgeCounts = counts,
             notifications = items,
             liveActivities = sortedLiveItems,
             packageSystemSummaries = pkgSummaries,
-            otpAlert = validOtp,
+            otpAlert = null,
             nowPlaying = ambientSong
         )
     }
@@ -522,16 +528,12 @@ class OrbitNotificationListener : NotificationListenerService() {
     }
 
     companion object {
-        const val OTP_TTL_MS = 3 * 60 * 1000L
         private const val RECENT_DISMISS_TTL_MS = 2500L
         private const val PIXEL_ASI_PACKAGE = "com.google.android.as"
 
         private val dismissScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
         private val _snapshot = MutableStateFlow(NotificationSnapshot())
         val snapshot: StateFlow<NotificationSnapshot> = _snapshot.asStateFlow()
-
-        @Volatile
-        private var latestOtp: OtpAlert? = null
 
         @Volatile
         private var ambientSong: NowPlayingSong? = null
@@ -732,11 +734,7 @@ class OrbitNotificationListener : NotificationListenerService() {
                 }
                 RemoteInput.addResultsToIntent(arrayOf(holder.remoteInput), fillIn, bundle)
                 val balOpts = com.orbit.launcher.core.PlatformCapabilities.createBalSenderOptionsBundle()
-                if (balOpts != null) {
-                    holder.actionIntent.send(context, 0, fillIn, null, null, null, balOpts)
-                } else {
-                    holder.actionIntent.send(context, 0, fillIn)
-                }
+                holder.actionIntent.send(context, 0, fillIn, null, null, null, balOpts)
                 true
             }.getOrDefault(false)
         }
@@ -966,7 +964,8 @@ class OrbitNotificationListener : NotificationListenerService() {
             title: String,
             text: String,
             flags: Int,
-            shortCriticalText: String?
+            shortCriticalText: String?,
+            skipDomainCheck: Boolean = false
         ): Boolean {
             if (title.isBlank() && text.isBlank() && shortCriticalText.isNullOrBlank()) return false
             if (template.contains("MediaStyle", ignoreCase = true)) return false
@@ -1001,7 +1000,7 @@ class OrbitNotificationListener : NotificationListenerService() {
                 return true
             }
 
-            if (LiveActivityClassifier.detectDomainKind(packageName, channelId, title, text) != null) {
+            if (!skipDomainCheck && LiveActivityClassifier.detectDomainKind(packageName, channelId, title, text) != null) {
                 return true
             }
 
@@ -1066,6 +1065,7 @@ class OrbitNotificationListener : NotificationListenerService() {
             val text: String,
             val expandedText: String? = null,
             val otpCandidates: List<String> = emptyList(),
+            val isolatedOtpLines: List<String> = emptyList(),
             val actionTitles: List<String> = emptyList()
         )
 
@@ -1083,7 +1083,7 @@ class OrbitNotificationListener : NotificationListenerService() {
                 ?.mapNotNull { it?.title?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }
                 .orEmpty()
             if (extras == null) {
-                return ExtractedNotificationContent("", "", null, emptyList(), actionTitles)
+                return ExtractedNotificationContent("", "", null, emptyList(), emptyList(), actionTitles)
             }
             val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
             val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
@@ -1170,21 +1170,24 @@ class OrbitNotificationListener : NotificationListenerService() {
                 else -> null
             }
 
-            val otpCandidates = ArrayList<String>(10)
+            val otpCandidates = ArrayList<String>(6)
             if (bigText.isNotEmpty()) otpCandidates += bigText
-            for (msg in recentMessages) otpCandidates += msg
             if (rawText.isNotEmpty()) otpCandidates += rawText
             if (convTitle.isNotEmpty()) otpCandidates += convTitle
             if (rawTitle.isNotEmpty()) otpCandidates += rawTitle
-            for (line in inboxLines) otpCandidates += line
             if (subText.isNotEmpty()) otpCandidates += subText
             if (summaryText.isNotEmpty()) otpCandidates += summaryText
+
+            val isolatedOtpLines = ArrayList<String>(recentMessages.size + inboxLines.size)
+            for (msg in recentMessages) isolatedOtpLines += msg
+            for (line in inboxLines) isolatedOtpLines += line
 
             return ExtractedNotificationContent(
                 title = title,
                 text = text,
                 expandedText = expandedText,
                 otpCandidates = otpCandidates,
+                isolatedOtpLines = isolatedOtpLines,
                 actionTitles = actionTitles
             )
         }
@@ -1292,11 +1295,6 @@ class OrbitNotificationListener : NotificationListenerService() {
                 return NotificationPriority.LOW
             }
             return NotificationPriority.NORMAL
-        }
-
-        fun dismissOtp() {
-            latestOtp = null
-            _snapshot.value = _snapshot.value.copy(otpAlert = null)
         }
 
         fun isEnabled(context: Context): Boolean {

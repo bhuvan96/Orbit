@@ -78,14 +78,18 @@ object SmartspaceBoundaryScheduler {
             }
         }
         if (prefs.smartspaceShowNotifications) {
+            val hiddenPackages = SmartspacePrioritizer.extractHiddenPackages(prefs.hiddenApps)
+            val digestSet = prefs.digestOnlyPackages
             for (live in notifSnapshot.liveActivities) {
+                if (live.packageName in hiddenPackages || live.packageName in digestSet) continue
                 if (live.expiresAtMs > nowMs) {
                     val liveExp = live.expiresAtMs + 1L
                     if (liveExp < earliest) earliest = liveExp
                 }
             }
             for (item in notifSnapshot.notifications) {
-                if (!item.otpCode.isNullOrBlank()) {
+                if (item.packageName in hiddenPackages || item.packageName in digestSet) continue
+                if (SmartspacePrioritizer.isFreshOtpCandidate(item, nowMs)) {
                     val otpExp = item.postTimeMs + SmartspacePrioritizer.OTP_URGENT_WINDOW_MS + 1L
                     if (otpExp > nowMs && otpExp < earliest) earliest = otpExp
                 }

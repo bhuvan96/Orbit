@@ -274,15 +274,20 @@ data class CuratedAppNotifications(
 
 object SmartspaceNotificationCurator {
 
-    private val itemComparator = compareBy<ActiveNotificationItem> { it.priority.curationRank }
-        .thenByDescending { it.postTimeMs }
-
-    fun sortItems(items: List<ActiveNotificationItem>): List<ActiveNotificationItem> =
-        items.sortedWith(itemComparator)
+    fun sortItems(
+        items: List<ActiveNotificationItem>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<ActiveNotificationItem> =
+        items.sortedWith(
+            compareByDescending<ActiveNotificationItem> { SmartspacePrioritizer.isFreshOtpCandidate(it, nowMs) }
+                .thenBy { it.priority.curationRank }
+                .thenByDescending { it.postTimeMs }
+        )
 
     fun curateForPackage(
         notifications: List<ActiveNotificationItem>,
-        packageName: String
+        packageName: String,
+        nowMs: Long = System.currentTimeMillis()
     ): CuratedAppNotifications? {
         val matching = if (packageName.isNotBlank()) {
             notifications.filter { it.packageName == packageName }
@@ -290,7 +295,7 @@ object SmartspaceNotificationCurator {
             notifications
         }
         if (matching.isEmpty()) return null
-        val sorted = sortItems(matching)
+        val sorted = sortItems(matching, nowMs)
         val bySection = LinkedHashMap<NotificationCurationSection, MutableList<ActiveNotificationItem>>()
         for (item in sorted) {
             val sec = NotificationCurationSection.fromPriority(item.priority)
@@ -324,12 +329,17 @@ object SmartspacePrioritizer {
     const val LOW_BATTERY_THRESHOLD = 15
     const val MAX_NOTIFICATION_APP_CARDS = 3
 
-    private fun extractHiddenPackages(hiddenApps: Set<String>): Set<String> {
+    internal fun extractHiddenPackages(hiddenApps: Set<String>): Set<String> {
         if (hiddenApps.isEmpty()) return emptySet()
         return hiddenApps.mapNotNullTo(HashSet(hiddenApps.size)) { key ->
             key.substringBefore('/').substringBefore('|').trim().takeIf { it.isNotEmpty() }
         }
     }
+
+    internal fun isFreshOtpCandidate(item: ActiveNotificationItem, nowMs: Long): Boolean =
+        !item.otpCode.isNullOrBlank() &&
+            (item.priority == NotificationPriority.COMMUNICATION || item.priority == NotificationPriority.NORMAL) &&
+            (nowMs - item.postTimeMs) <= OTP_URGENT_WINDOW_MS
 
     private data class RankedAppGroup(
         val lead: ActiveNotificationItem,
@@ -526,9 +536,9 @@ object SmartspacePrioritizer {
             }
             val rankedApps = groupedByApp.values
                 .map { appItems ->
-                    val sorted = SmartspaceNotificationCurator.sortItems(appItems)
+                    val sorted = SmartspaceNotificationCurator.sortItems(appItems, nowMs)
                     val freshOtpItem = sorted
-                        .filter { !it.otpCode.isNullOrBlank() && (nowMs - it.postTimeMs) <= OTP_URGENT_WINDOW_MS }
+                        .filter { isFreshOtpCandidate(it, nowMs) }
                         .maxByOrNull { it.postTimeMs }
                     val lead = freshOtpItem ?: sorted.first()
                     val newestMs = sorted.maxOf { it.postTimeMs }

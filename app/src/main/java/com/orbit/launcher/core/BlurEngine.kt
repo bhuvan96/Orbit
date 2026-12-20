@@ -84,8 +84,8 @@ object BlurCurveMath {
 
 /**
  * Hardware blur engine for Pixel overlays.
- * Synchronizes density-matched GPU RenderEffect blur on workspace views with SurfaceFlinger
- * cross-window wallpaper blur (FLAG_BLUR_BEHIND + subtle FLAG_DIM_BEHIND + background blur radius)
+ * Synchronizes density-matched GPU RenderEffect blur on workspace views with a single
+ * SurfaceFlinger cross-window wallpaper blur pass (FLAG_BLUR_BEHIND + subtle FLAG_DIM_BEHIND)
  * so both workspace icons and the underlying system wallpaper blur together smoothly.
  *
  * When the OS disables cross-window blur (e.g., Battery Saver or Developer Options), both
@@ -263,7 +263,6 @@ class BlurEngine(
                     lp.dimAmount = dimAmount
                     window.attributes = lp
                 }
-                window.setBackgroundBlurRadius(winBlurPx)
                 blurFlagApplied = true
             }
         } else if (blurFlagApplied) {
@@ -277,7 +276,6 @@ class BlurEngine(
                 lp.dimAmount = 0f
                 lp.flags = lp.flags and clearMask.inv()
                 window.attributes = lp
-                window.setBackgroundBlurRadius(0)
                 blurFlagApplied = false
             }
         }

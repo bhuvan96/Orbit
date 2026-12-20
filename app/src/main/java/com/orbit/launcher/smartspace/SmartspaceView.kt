@@ -941,20 +941,20 @@ class SmartspaceView @JvmOverloads constructor(
             }
 
             is SmartspaceCard.LiveNotificationCard -> {
-                val otp = card.otpCode?.takeIf { it.isNotBlank() }
+                val activeOtp = card.otpCode?.takeIf { card.isFreshOtp && it.isNotBlank() }
                 iconView.setImageDrawable(
                     ContextCompat.getDrawable(
                         context,
-                        if (otp != null) R.drawable.ic_lock else R.drawable.ic_sparkle
+                        if (activeOtp != null) R.drawable.ic_lock else R.drawable.ic_sparkle
                     )
                 )
                 titleView.text = card.title
                 val canExpand = card.extraCount > 0 && card.packageName.isNotBlank() && onExpandAppNotifications != null
                 subtitleView.text = when {
-                    otp != null && card.extraCount > 0 ->
-                        "Code $otp • ${card.appLabel} (+${card.extraCount})"
-                    otp != null ->
-                        "Code $otp • ${card.appLabel}"
+                    activeOtp != null && card.extraCount > 0 ->
+                        "Code $activeOtp • ${card.appLabel} (+${card.extraCount})"
+                    activeOtp != null ->
+                        "Code $activeOtp • ${card.appLabel}"
                     card.text.isNotBlank() ->
                         "${card.appLabel} • ${card.text}"
                     else -> card.appLabel
@@ -974,7 +974,7 @@ class SmartspaceView @JvmOverloads constructor(
                     onExpandAppNotifications?.invoke(card.packageName, rect)
                 }
 
-                if (otp != null) {
+                if (activeOtp != null) {
                     outputChipWrap.visibility = VISIBLE
                     outputChip.text = "Copy code"
                     outputChipWrap.contentDescription = "Copy sign-in code from ${card.appLabel}"
@@ -986,7 +986,7 @@ class SmartspaceView @JvmOverloads constructor(
                         if (!pillContainer.wasRecentHorizontalMotion()) {
                             OrbitUi.haptic(it, HapticPreset.CONFIRM)
                             val cm = context.getSystemService(ClipboardManager::class.java)
-                            val clip = ClipData.newPlainText("Sign-in code", otp).apply {
+                            val clip = ClipData.newPlainText("Sign-in code", activeOtp).apply {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                     description.extras = PersistableBundle().apply {
                                         putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)

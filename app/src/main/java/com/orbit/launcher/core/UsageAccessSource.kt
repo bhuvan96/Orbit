@@ -163,7 +163,8 @@ object UsageAccessSource {
         force: Boolean = false
     ): List<RecentForegroundPackage> {
         if (!hasPermission(context)) return emptyList()
-        if (!force && cachedRecentEntries.isNotEmpty() && (nowMs - cachedRecentAtMs) < RECENT_CACHE_TTL_MS) {
+        val cacheAgeMs = nowMs - cachedRecentAtMs
+        if (!force && cachedRecentEntries.isNotEmpty() && cacheAgeMs in 0L until RECENT_CACHE_TTL_MS) {
             return cachedRecentEntries.take(limit)
         }
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyList()

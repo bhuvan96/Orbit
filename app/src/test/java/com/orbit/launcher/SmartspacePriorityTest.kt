@@ -1006,5 +1006,93 @@ class SmartspacePriorityTest {
                 previousCardIds = setOf(otpCard.id, weather.id)
             )
         )
+
+        // Expansion overlay curator puts the fresh NORMAL OTP email at the top ahead of COMMUNICATION
+        val curatedFresh = com.orbit.launcher.smartspace.SmartspaceNotificationCurator.curateForPackage(
+            notifications = listOf(olderImportantEmail, freshOtpEmail),
+            packageName = "com.google.android.gm",
+            nowMs = now
+        )!!
+        assertEquals("gmail_otp", curatedFresh.groups.first().items.first().key)
+
+        // Once expired, expansion curator reverts to COMMUNICATION ahead of NORMAL
+        val curatedExpired = com.orbit.launcher.smartspace.SmartspaceNotificationCurator.curateForPackage(
+            notifications = listOf(olderImportantEmail, freshOtpEmail),
+            packageName = "com.google.android.gm",
+            nowMs = expectedExpiry
+        )!!
+        assertEquals("gmail_1", curatedExpired.groups.first().items.first().key)
+    }
+
+    @Test
+    fun promoOtpsDoNotPromoteAndBoundarySchedulerSkipsHiddenAndDigestPackages() {
+        val now = 1_800_000_000_000L
+        val promoWithCode = ActiveNotificationItem(
+            key = "promo_1",
+            packageName = "com.shop.deals",
+            appLabel = "Shop",
+            title = "Flash Sale",
+            text = "Use code 500000",
+            postTimeMs = now - 30_000L,
+            contentIntent = null,
+            priority = NotificationPriority.PROMO,
+            otpCode = "500000"
+        )
+        val hiddenOtp = ActiveNotificationItem(
+            key = "hidden_otp",
+            packageName = "com.vault.mail",
+            appLabel = "VaultMail",
+            title = "Sign in",
+            text = "Code 482910",
+            postTimeMs = now - 30_000L,
+            contentIntent = null,
+            priority = NotificationPriority.COMMUNICATION,
+            otpCode = "482910"
+        )
+        val digestLive = LiveActivityItem(
+            key = "digest_live",
+            packageName = "com.digest.rides",
+            appLabel = "Rides",
+            title = "Driver arriving",
+            text = "2 min away",
+            chipText = "2m",
+            postTimeMs = now - 30_000L,
+            contentIntent = null,
+            isOngoing = false,
+            isClearable = true,
+            expiresAtMs = now + 5 * 60_000L
+        )
+        val prefs = OrbitPrefs(
+            hiddenApps = setOf("com.vault.mail/com.vault.mail.MainActivity"),
+            digestOnlyPackages = setOf("com.digest.rides")
+        )
+        val snapshot = NotificationSnapshot(
+            notifications = listOf(promoWithCode, hiddenOtp),
+            liveActivities = listOf(digestLive)
+        )
+        val media = MediaInfo(title = "Track", artist = "Artist", isPlaying = true, packageName = "com.music")
+        val cards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = snapshot,
+            calendarEvents = emptyList(),
+            media = media,
+            btDevices = emptyList()
+        )
+        // Promo notification must stay at rank 3 below MediaCard (never promoted to rank 1)
+        assertTrue(cards.first() is SmartspaceCard.MediaCard)
+        val shopCard = cards.filterIsInstance<SmartspaceCard.LiveNotificationCard>().single()
+        assertFalse(shopCard.isFreshOtp)
+        assertEquals(3, shopCard.priorityRank)
+
+        // Boundary scheduler must ignore promo OTP, hidden OTP, and digest live activity (falling back to midnight)
+        val midnight = SmartspaceBoundaryScheduler.nextMidnightMs(now)
+        val wakeup = SmartspaceBoundaryScheduler.nextWakeupMs(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = snapshot,
+            calendarEvents = emptyList()
+        )
+        assertEquals(midnight, wakeup)
     }
 }

@@ -91,12 +91,54 @@ class OtpAndMeetingParserTest {
             )
         )
 
-        // Duration / order number false positives remain suppressed
+        // Duration / order / promo / zip / error / social false positives remain suppressed
         assertNull(
             OtpAndMeetingParser.extractOtp("Security", "Your verification link expires in 1000 seconds.")
         )
         assertNull(
             OtpAndMeetingParser.extractOtp("Security", "Your login code is valid for 10MIN.")
+        )
+        assertNull(
+            OtpAndMeetingParser.extractOtp("Flash Sale", "Use code SAVE20 for $10 off your order!")
+        )
+        assertNull(
+            OtpAndMeetingParser.extractOtp("Deals", "Promo code: 5000 at checkout")
+        )
+        assertNull(
+            OtpAndMeetingParser.extractOtp("Shipping", "Enter zip code 94107 to see delivery times")
+        )
+        assertNull(
+            OtpAndMeetingParser.extractOtp("CI Bot", "Build failed with error code 5002")
+        )
+        assertNull(
+            OtpAndMeetingParser.extractOtp("Pinterest", "New pin from Sarah: 1000 ideas for spring")
+        )
+
+        // Error/zip code earlier in an auth message must not shadow the real verification code
+        assertEquals(
+            "482910",
+            OtpAndMeetingParser.extractOtp("Auth", "Error code 5002 resolved. Your verification code is 482910.")
+        )
+
+        // InboxStyle lines must be scanned individually so one email's keyword never grabs another email's number
+        assertNull(
+            OtpAndMeetingParser.extractOtpFromCandidates(
+                candidates = listOf("Gmail", "2 new messages"),
+                isolatedLines = listOf(
+                    "Google: Security alert on your account",
+                    "Shop: Your package 482910 shipped"
+                )
+            )
+        )
+        assertEquals(
+            "482910",
+            OtpAndMeetingParser.extractOtpFromCandidates(
+                candidates = listOf("Gmail", "2 new messages"),
+                isolatedLines = listOf(
+                    "Shop: Your package 111222 shipped",
+                    "Notion: Your sign-in code is 482910"
+                )
+            )
         )
     }
 

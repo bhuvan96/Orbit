@@ -434,26 +434,24 @@ class FocusTimerController(
 
     fun onCompletionAlarmFired(
         expectedEndsAtMs: Long,
-        modeName: String?,
-        labelExtra: String?,
+        modeName: String? = null,
+        labelExtra: String? = null,
         breakDurationMsExtra: Long = FocusTimerParser.DEFAULT_POMO_BREAK_MS
     ) {
-        val cur = store.focusTimer.value
+        // FocusTimerReceiver always awaits store hydration before calling this method, so a null
+        // session means the timer was explicitly stopped or cleared and this alarm is stale.
+        val cur = store.focusTimer.value ?: return
         val now = System.currentTimeMillis()
-        // If store already hydrated and timer was paused, stopped, or extended, ignore stale alarm.
-        if (cur != null) {
-            if (cur.isPaused || cur.endsAtMs > now + 2_000L) return
-            if (expectedEndsAtMs > 0L && cur.endsAtMs != expectedEndsAtMs && cur.endsAtMs > now) return
-        } else if (expectedEndsAtMs <= 0L) {
-            return
-        }
+        if (cur.isPaused || cur.endsAtMs > now + 2_000L) return
+        if (expectedEndsAtMs > 0L && cur.endsAtMs != expectedEndsAtMs) return
         // When user is already viewing Orbit Home, Smartspace handles completion with live card + confirm haptic.
         if (homeVisible) return
 
-        val mode = cur?.mode ?: runCatching { modeName?.let { FocusTimerMode.valueOf(it) } }.getOrNull() ?: FocusTimerMode.COUNTDOWN
-        val label = cur?.label?.ifBlank { null } ?: labelExtra?.ifBlank { null }
-        val breakMs = cur?.breakDurationMs ?: breakDurationMsExtra.coerceAtLeast(FocusTimerParser.MIN_DURATION_MS)
-        postCompletionNotification(mode, label, breakMs)
+        postCompletionNotification(
+            mode = cur.mode,
+            label = cur.label.ifBlank { null },
+            breakDurationMs = cur.breakDurationMs.coerceAtLeast(FocusTimerParser.MIN_DURATION_MS)
+        )
     }
 
     fun cancelScheduledAlarm() {
