@@ -17,7 +17,8 @@ enum class LiveActivityKind {
 
 data class CopyableLiveCode(
     val code: String,
-    val chipLabel: String
+    val chipLabel: String,
+    val isSensitive: Boolean = false
 )
 
 data class LiveActivityClassification(
@@ -105,6 +106,9 @@ object LiveActivityClassifier {
     private val PHONE_LIKE_REGEX = Regex("""\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b""")
     private val TIME_LIKE_REGEX = Regex("""\b\d{1,2}:\d{2}\b""")
     private val CURRENCY_REGEX = Regex("""[$€£¥₹]\s*\d+(?:\.\d{1,2})?""")
+    private val DURATION_OR_ORDINAL_REGEX = Regex(
+        """(?i)^\d+(?:st|nd|rd|th|m|min|mins|h|hr|hrs|s|sec|secs|am|pm)$"""
+    )
 
     private val PIN_CODE_REGEX = Regex(
         """(?i)\b(?:ride\s+pin|delivery\s+pin|pickup\s+code|locker\s+code|drop[- ]?off\s+code|one[- ]time\s+(?:password|passcode|code)|pin|passcode|otp)\s*(?:is|:|#|=|-|\s)*\b([A-Z0-9]{4,8})\b"""
@@ -148,7 +152,8 @@ object LiveActivityClassifier {
             lower.contains("dropoff in") ||
             lower.contains("finding your driver") ||
             lower.contains("confirming your ride")
-        if (packageName in RIDE_PACKAGES && (hasRideSignals || lower.contains("min") || lower.contains("arriving") || lower.contains("pickup") || lower.contains("trip"))) {
+        val hasEta = ETA_REGEX.containsMatchIn(combined)
+        if (packageName in RIDE_PACKAGES && (hasRideSignals || hasEta || lower.contains("arriving") || lower.contains("pickup") || lower.contains("trip"))) {
             return LiveActivityKind.RIDE
         }
         if (hasRideSignals) return LiveActivityKind.RIDE
@@ -166,7 +171,7 @@ object LiveActivityClassifier {
             lower.contains("order confirmed") ||
             lower.contains("order received") ||
             (lower.contains("arriving") && (lower.contains("order") || lower.contains("food") || lower.contains("delivery")))
-        if (packageName in DELIVERY_PACKAGES && (hasDeliverySignals || lower.contains("min") || lower.contains("order") || lower.contains("arriving") || lower.contains("picked up"))) {
+        if (packageName in DELIVERY_PACKAGES && (hasDeliverySignals || hasEta || lower.contains("order") || lower.contains("arriving") || lower.contains("picked up"))) {
             return LiveActivityKind.DELIVERY
         }
         if (hasDeliverySignals) return LiveActivityKind.DELIVERY
@@ -211,12 +216,13 @@ object LiveActivityClassifier {
         isTimer: Boolean,
         isSports: Boolean,
         shortCriticalText: String?,
-        nativeProgress: LiveProgressInfo?
+        nativeProgress: LiveProgressInfo?,
+        preDetectedKind: LiveActivityKind? = null
     ): LiveActivityClassification {
         val domainKind = if (isCallOrMeeting) {
             LiveActivityKind.CALL_OR_MEETING
         } else {
-            detectDomainKind(packageName, channelId, title, text) ?: when {
+            preDetectedKind ?: detectDomainKind(packageName, channelId, title, text) ?: when {
                 isTimer -> LiveActivityKind.TIMER
                 isSports -> LiveActivityKind.SPORTS
                 else -> LiveActivityKind.GENERIC
@@ -273,17 +279,17 @@ object LiveActivityClassifier {
 
         PIN_CODE_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { token ->
             val code = token.uppercase(Locale.US)
-            if (isValidCodeToken(code, requireDigit = true)) {
-                return CopyableLiveCode(code = code, chipLabel = "PIN $code")
+            if (isValidCodeToken(code, requireDigit = true, allowYear = true)) {
+                return CopyableLiveCode(code = code, chipLabel = "PIN $code", isSensitive = true)
             }
         }
 
         if (kind == LiveActivityKind.DELIVERY || kind == LiveActivityKind.FLIGHT || kind == LiveActivityKind.PACKAGE) {
             ORDER_CODE_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { token ->
                 val code = token.uppercase(Locale.US)
-                if (isValidCodeToken(code, requireDigit = true)) {
+                if (isValidCodeToken(code, requireDigit = true, allowYear = false)) {
                     val label = if (code.length <= 6) "Code $code" else "Copy code"
-                    return CopyableLiveCode(code = code, chipLabel = label)
+                    return CopyableLiveCode(code = code, chipLabel = label, isSensitive = false)
                 }
             }
         }
@@ -291,8 +297,8 @@ object LiveActivityClassifier {
         if (kind == LiveActivityKind.PACKAGE) {
             TRACKING_CODE_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { token ->
                 val code = token.uppercase(Locale.US)
-                if (isValidCodeToken(code, requireDigit = true)) {
-                    return CopyableLiveCode(code = code, chipLabel = "Copy track")
+                if (isValidCodeToken(code, requireDigit = true, allowYear = false)) {
+                    return CopyableLiveCode(code = code, chipLabel = "Copy track", isSensitive = false)
                 }
             }
         }
@@ -300,10 +306,15 @@ object LiveActivityClassifier {
         return null
     }
 
-    private fun isValidCodeToken(token: String, requireDigit: Boolean): Boolean {
+    private fun isValidCodeToken(
+        token: String,
+        requireDigit: Boolean,
+        allowYear: Boolean
+    ): Boolean {
         if (token.length < 3) return false
         if (requireDigit && token.none { it.isDigit() }) return false
-        if (token.length == 4 && token.all { it.isDigit() }) {
+        if (DURATION_OR_ORDINAL_REGEX.matches(token)) return false
+        if (!allowYear && token.length == 4 && token.all { it.isDigit() }) {
             val num = token.toIntOrNull() ?: return false
             if (num in 1900..2099) return false
         }

@@ -2,6 +2,7 @@ package com.orbit.launcher.widgets
 
 import com.orbit.launcher.core.FocusMode
 import java.util.Calendar
+import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
@@ -21,7 +22,8 @@ enum class SmartWidgetRole {
 
 data class SmartStackWidgetDescriptor(
     val appWidgetId: Int,
-    val role: SmartWidgetRole
+    val role: SmartWidgetRole,
+    val packageName: String = ""
 )
 
 data class SmartStackContextSignals(
@@ -55,7 +57,6 @@ data class SmartStackDecision(
 )
 
 data class StackManualOverride(
-    val pinnedIndex: Int,
     val pinnedAtMs: Long,
     val suppressedUrgentKeys: Set<String> = emptySet()
 )
@@ -69,27 +70,42 @@ object SmartWidgetStackEngine {
     const val MEETING_PRE_LEAD_MS = 30L * 60L * 1000L
     private const val MIN_SWITCH_MARGIN = 15
 
-    private val CALENDAR_TOKENS = listOf(
-        "calendar", "agenda", "caldav", "acalendar", "businesscalendar", "fantastical", "event"
+    private val CALENDAR_TOKENS = setOf(
+        "calendar", "agenda", "caldav", "acalendar", "businesscalendar", "fantastical", "event", "events", "schedule"
     )
-    private val WEATHER_TOKENS = listOf(
-        "weather", "forecast", "breezy", "overdrop", "carrot", "accuweather", "metoffice", "rain"
+    private val WEATHER_TOKENS = setOf(
+        "weather", "forecast", "breezy", "breezyweather", "overdrop", "carrot", "accuweather", "metoffice", "rain", "radar"
     )
-    private val CLOCK_TOKENS = listOf(
-        "clock", "alarm", "timer", "stopwatch", "deskclock", "worldclock"
+    private val CLOCK_TOKENS = setOf(
+        "clock", "alarm", "alarms", "timer", "stopwatch", "deskclock", "worldclock"
     )
-    private val MEDIA_TOKENS = listOf(
-        "music", "spotify", "youtube", "podcast", "audio", "radio", "soundcloud", "audible",
-        "tidal", "applemusic", "pocketcasts", "antenna", "player", "media"
+    private val MEDIA_TOKENS = setOf(
+        "music", "spotify", "youtube", "podcast", "podcasts", "audio", "radio", "soundcloud", "audible",
+        "tidal", "applemusic", "pocketcasts", "antennapod", "player", "media"
     )
-    private val PRODUCTIVITY_TOKENS = listOf(
-        "keep", "note", "task", "todo", "ticktick", "todoist", "notion", "obsidian", "gmail",
-        "mail", "outlook", "slack", "teams", "docs", "drive", "sheets", "habit", "reminder"
+    private val PRODUCTIVITY_TOKENS = setOf(
+        "keep", "note", "notes", "task", "tasks", "todo", "ticktick", "todoist", "notion", "obsidian",
+        "gmail", "mail", "outlook", "slack", "teams", "docs", "drive", "sheets", "habit", "habits", "reminder", "reminders"
     )
-    private val FITNESS_TOKENS = listOf(
-        "fit", "fitness", "health", "step", "garmin", "strava", "whoop", "oura", "samsunghealth",
-        "workout", "run", "sleep"
+    private val FITNESS_TOKENS = setOf(
+        "fit", "fitness", "health", "step", "steps", "garmin", "strava", "whoop", "oura", "samsunghealth",
+        "workout", "workouts", "run", "running", "sleep"
     )
+
+    private val CAMEL_BOUNDARY_REGEX = Regex("""(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])""")
+    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
+
+    private fun tokenize(vararg inputs: String): Set<String> {
+        val out = HashSet<String>(16)
+        for (input in inputs) {
+            if (input.isBlank()) continue
+            val splitCamel = CAMEL_BOUNDARY_REGEX.replace(input, " ")
+            for (part in NON_ALNUM_REGEX.split(splitCamel.lowercase(Locale.US))) {
+                if (part.isNotEmpty()) out += part
+            }
+        }
+        return out
+    }
 
     fun classifyRole(
         packageName: String,
@@ -97,17 +113,17 @@ object SmartWidgetStackEngine {
         widgetLabel: String,
         appCategory: Int = -1
     ): SmartWidgetRole {
-        val hay = "${packageName.lowercase()} ${appName.lowercase()} ${widgetLabel.lowercase()}"
+        val tokens = tokenize(packageName, appName, widgetLabel)
         return when {
-            CALENDAR_TOKENS.any { it in hay } -> SmartWidgetRole.CALENDAR
-            WEATHER_TOKENS.any { it in hay } -> SmartWidgetRole.WEATHER
+            tokens.any { it in CALENDAR_TOKENS } -> SmartWidgetRole.CALENDAR
+            tokens.any { it in WEATHER_TOKENS } -> SmartWidgetRole.WEATHER
             appCategory == WidgetCategoryClassifier.APP_CAT_AUDIO ||
                 appCategory == WidgetCategoryClassifier.APP_CAT_VIDEO ||
-                MEDIA_TOKENS.any { it in hay } -> SmartWidgetRole.MEDIA
-            FITNESS_TOKENS.any { it in hay } -> SmartWidgetRole.FITNESS
+                tokens.any { it in MEDIA_TOKENS } -> SmartWidgetRole.MEDIA
+            tokens.any { it in FITNESS_TOKENS } -> SmartWidgetRole.FITNESS
             appCategory == WidgetCategoryClassifier.APP_CAT_PRODUCTIVITY ||
-                PRODUCTIVITY_TOKENS.any { it in hay } -> SmartWidgetRole.PRODUCTIVITY
-            CLOCK_TOKENS.any { it in hay } -> SmartWidgetRole.CLOCK
+                tokens.any { it in PRODUCTIVITY_TOKENS } -> SmartWidgetRole.PRODUCTIVITY
+            tokens.any { it in CLOCK_TOKENS } -> SmartWidgetRole.CLOCK
             else -> SmartWidgetRole.ESSENTIALS
         }
     }
@@ -124,8 +140,11 @@ object SmartWidgetStackEngine {
 
         val cal = Calendar.getInstance(signals.timeZone).apply { timeInMillis = signals.nowMs }
         val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val inCooldown = manualOverride != null &&
+            (signals.nowMs - manualOverride.pinnedAtMs) in 0L until MANUAL_OVERRIDE_COOLDOWN_MS
+        val suppressed = if (inCooldown) manualOverride!!.suppressedUrgentKeys else emptySet()
 
-        var bestIdx = safeCur
+        var bestIdx = -1
         var bestScore = Int.MIN_VALUE
         var bestUrgent = false
         var bestTriggerKey: String? = null
@@ -133,9 +152,15 @@ object SmartWidgetStackEngine {
         var currentScore = Int.MIN_VALUE
 
         widgets.forEachIndexed { idx, descriptor ->
-            val scored = scoreRole(descriptor.role, hour, signals)
+            val scored = scoreRole(descriptor, hour, signals)
             if (idx == safeCur) {
                 currentScore = scored.score
+            }
+            // During 30-minute manual swipe cooldown, only brand-new (non-suppressed) urgent triggers may win
+            if (inCooldown) {
+                val triggerKey = scored.urgentTriggerKey
+                val isNewUrgent = scored.isUrgent && triggerKey != null && triggerKey !in suppressed
+                if (!isNewUrgent) return@forEachIndexed
             }
             if (scored.score > bestScore) {
                 bestScore = scored.score
@@ -146,23 +171,9 @@ object SmartWidgetStackEngine {
             }
         }
 
-        if (bestIdx == safeCur) return null
+        if (bestIdx < 0 || bestIdx == safeCur) return null
+        if (bestScore <= currentScore) return null
         if (!bestUrgent && (bestScore - currentScore) < MIN_SWITCH_MARGIN) return null
-
-        // Respect 30-minute manual swipe lock unless a NEW urgent trigger has arrived
-        if (manualOverride != null) {
-            val elapsed = signals.nowMs - manualOverride.pinnedAtMs
-            val inCooldown = elapsed in 0L until MANUAL_OVERRIDE_COOLDOWN_MS
-            if (inCooldown) {
-                val triggerKey = bestTriggerKey
-                val isNewUrgentTrigger = bestUrgent &&
-                    triggerKey != null &&
-                    triggerKey !in manualOverride.suppressedUrgentKeys
-                if (!isNewUrgentTrigger) {
-                    return null
-                }
-            }
-        }
 
         return SmartStackDecision(
             targetIndex = bestIdx,
@@ -180,10 +191,11 @@ object SmartWidgetStackEngine {
     )
 
     private fun scoreRole(
-        role: SmartWidgetRole,
+        descriptor: SmartStackWidgetDescriptor,
         hourOfDay: Int,
         signals: SmartStackContextSignals
     ): RoleScore {
+        val role = descriptor.role
         // Tier 1: Urgent live triggers (override 30m manual lock when newly triggered)
         if (role == SmartWidgetRole.CALENDAR && signals.hasUrgentMeeting) {
             return RoleScore(
@@ -194,17 +206,25 @@ object SmartWidgetStackEngine {
             )
         }
         if (role == SmartWidgetRole.MEDIA && signals.hasUrgentAudio) {
-            val isPlaying = !signals.mediaPlayingPackage.isNullOrBlank()
+            val playingPkg = signals.mediaPlayingPackage
+            val isPlaying = !playingPkg.isNullOrBlank()
+            val matchesActivePlayer = isPlaying &&
+                descriptor.packageName.isNotEmpty() &&
+                descriptor.packageName == playingPkg
             return RoleScore(
-                score = if (isPlaying) 110 else 102,
+                score = when {
+                    matchesActivePlayer -> 114
+                    isPlaying -> 110
+                    else -> 102
+                },
                 isUrgent = true,
                 urgentTriggerKey = signals.urgentTriggerKeyFor(SmartWidgetRole.MEDIA),
                 reason = if (isPlaying) "Media playing" else "Audio connected"
             )
         }
 
-        // Tier 2: Contextual time-of-day, weather & focus mode relevance
-        val isMorning = hourOfDay in 5..10
+        // Tier 2: Non-overlapping time-of-day, weather & focus mode relevance
+        val isMorning = hourOfDay in 5..9
         val isWorkday = hourOfDay in 10..17
         val isEvening = hourOfDay in 18..23
         val isLateNight = hourOfDay in 0..4
@@ -268,7 +288,6 @@ class SmartStackOverrideTracker {
 
     fun recordManualSwipe(
         stackId: String,
-        pinnedIndex: Int,
         signals: SmartStackContextSignals,
         nowMs: Long = System.currentTimeMillis()
     ) {
@@ -276,7 +295,6 @@ class SmartStackOverrideTracker {
         signals.urgentTriggerKeyFor(SmartWidgetRole.CALENDAR)?.let { activeUrgent += it }
         signals.urgentTriggerKeyFor(SmartWidgetRole.MEDIA)?.let { activeUrgent += it }
         overrides[stackId] = StackManualOverride(
-            pinnedIndex = pinnedIndex,
             pinnedAtMs = nowMs,
             suppressedUrgentKeys = activeUrgent
         )
@@ -284,6 +302,10 @@ class SmartStackOverrideTracker {
 
     fun clearOverride(stackId: String) {
         overrides.remove(stackId)
+    }
+
+    fun pruneRetaining(activeStackIds: Set<String>) {
+        overrides.keys.removeIf { it !in activeStackIds }
     }
 
     fun getOverride(stackId: String, nowMs: Long = System.currentTimeMillis()): StackManualOverride? {

@@ -77,9 +77,10 @@ internal class LauncherWidgetCoordinator(
         onPicked: (AppWidgetProviderInfo) -> Unit
     ) -> Unit,
     private val onBeginWidgetDragOut: ((AppWidgetProviderInfo, Bitmap?, Int, Int, Float, Float) -> Boolean)? = null,
-    private val onWidgetDeletedPermanently: (() -> Unit)? = null,
+    private val onWidgetDeletedPermanently: ((deletedWidgetId: Int) -> Unit)? = null,
     private val onManualCycleStack: ((widgetItemId: String, nextIndex: Int) -> Unit)? = null,
-    private val onSmartRotateToggled: ((widgetItemId: String, enabled: Boolean) -> Unit)? = null
+    private val onSmartRotateToggled: ((widgetItemId: String, enabled: Boolean) -> Unit)? = null,
+    private val onStackWidgetAdded: ((widgetItemId: String) -> Unit)? = null
 ) {
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingWidgetProvider: AppWidgetProviderInfo? = null
@@ -260,6 +261,7 @@ internal class LauncherWidgetCoordinator(
                                 p.addWidgetToExistingItem(stackTargetId, widgetId, cols, rows)
                             }
                         }
+                        onStackWidgetAdded?.invoke(stackTargetId)
                     } else if (explicitDrop != null) {
                         val cs = explicitDrop.colSpan.coerceIn(1, cols)
                         val rs = explicitDrop.rowSpan.coerceIn(1, rows)
@@ -387,9 +389,9 @@ internal class LauncherWidgetCoordinator(
                 nextPage
             }
         }
-        removedId?.let {
-            runCatching { graph.widgetHost.deleteAppWidgetId(it) }
-            onWidgetDeletedPermanently?.invoke()
+        removedId?.let { deletedId ->
+            runCatching { graph.widgetHost.deleteAppWidgetId(deletedId) }
+            onWidgetDeletedPermanently?.invoke(deletedId)
         }
     }
 

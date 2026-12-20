@@ -64,7 +64,11 @@ sealed interface SmartspaceCard {
         val breakDurationMs: Long,
         val completedPomodoros: Int
     ) : SmartspaceCard {
-        override val priorityRank: Int = 0
+        override val priorityRank: Int = when {
+            isCompleted -> 1
+            isPaused -> 2
+            else -> 0
+        }
         override val id: String = "focus_timer_card"
     }
 
@@ -79,7 +83,9 @@ sealed interface SmartspaceCard {
         val progress: LiveProgressInfo? = null,
         val isCallOrMeeting: Boolean = false,
         val kind: LiveActivityKind = LiveActivityKind.GENERIC,
-        val copyableCode: CopyableLiveCode? = null
+        val copyableCode: CopyableLiveCode? = null,
+        val isOngoing: Boolean = true,
+        val isClearable: Boolean = false
     ) : SmartspaceCard {
         override val priorityRank: Int = 1
         override val id: String = "live_$key"
@@ -307,8 +313,16 @@ object SmartspacePrioritizer {
     const val AMBIENT_SONG_TTL_MS = 10 * 60 * 1000L
     const val NEXT_ALARM_WINDOW_MS = 12L * 60L * 60L * 1000L
     const val WEATHER_MAX_AGE_MS = 6L * 60L * 60L * 1000L
+    const val COMPLETED_FOCUS_TIMER_MAX_AGE_MS = 60L * 60L * 1000L
     const val LOW_BATTERY_THRESHOLD = 15
     const val MAX_NOTIFICATION_APP_CARDS = 3
+
+    private fun extractHiddenPackages(hiddenApps: Set<String>): Set<String> {
+        if (hiddenApps.isEmpty()) return emptySet()
+        return hiddenApps.mapNotNullTo(HashSet(hiddenApps.size)) { key ->
+            key.substringBefore('/').substringBefore('|').trim().takeIf { it.isNotEmpty() }
+        }
+    }
 
     private data class RankedAppGroup(
         val lead: ActiveNotificationItem,
@@ -398,24 +412,41 @@ object SmartspacePrioritizer {
             )
         }
 
-        // 0c. Built-in Smartspace Pomodoro & Countdown Timer
+        // 0c. Built-in Smartspace Pomodoro & Countdown Timer (suppress stale completed timers > 60m)
         if (focusTimerSession != null && focusTimerSession.durationMs > 0L) {
-            cards += SmartspaceCard.FocusTimerCard(
-                mode = focusTimerSession.mode,
-                label = focusTimerSession.label,
-                durationMs = focusTimerSession.durationMs,
-                endsAtMs = focusTimerSession.endsAtMs,
-                pausedRemainingMs = focusTimerSession.pausedRemainingMs,
-                isPaused = focusTimerSession.isPaused,
-                isCompleted = focusTimerSession.isCompleted(nowMs),
-                breakDurationMs = focusTimerSession.breakDurationMs,
-                completedPomodoros = focusTimerSession.completedPomodoros
-            )
+            val completed = focusTimerSession.isCompleted(nowMs)
+            val isStaleCompleted = completed &&
+                (nowMs - focusTimerSession.endsAtMs) > COMPLETED_FOCUS_TIMER_MAX_AGE_MS
+            if (!isStaleCompleted) {
+                cards += SmartspaceCard.FocusTimerCard(
+                    mode = focusTimerSession.mode,
+                    label = focusTimerSession.label,
+                    durationMs = focusTimerSession.durationMs,
+                    endsAtMs = focusTimerSession.endsAtMs,
+                    pausedRemainingMs = focusTimerSession.pausedRemainingMs,
+                    isPaused = focusTimerSession.isPaused,
+                    isCompleted = completed,
+                    breakDurationMs = focusTimerSession.breakDurationMs,
+                    completedPomodoros = focusTimerSession.completedPomodoros
+                )
+            }
         }
 
+        val hiddenPackages = extractHiddenPackages(prefs.hiddenApps)
+        val digestSet = prefs.digestOnlyPackages
+
         // 1a. Live Activities: Rides, Deliveries, Flights, Packages, Sports Scores, Timers & Calls
+        //     Respect Private Vault (hiddenApps), Quiet Digest, and non-ongoing TTL expiration.
         if (prefs.smartspaceShowNotifications && notifSnapshot.liveActivities.isNotEmpty()) {
-            for (live in notifSnapshot.liveActivities.take(3)) {
+            val eligibleLive = notifSnapshot.liveActivities
+                .asSequence()
+                .filter { live ->
+                    live.packageName !in hiddenPackages &&
+                        live.packageName !in digestSet &&
+                        (live.expiresAtMs <= 0L || nowMs <= live.expiresAtMs)
+                }
+                .take(3)
+            for (live in eligibleLive) {
                 cards += SmartspaceCard.LiveActivityCard(
                     key = live.key,
                     packageName = live.packageName,
@@ -427,7 +458,9 @@ object SmartspacePrioritizer {
                     progress = live.progress,
                     isCallOrMeeting = live.isCallOrMeeting,
                     kind = live.kind,
-                    copyableCode = live.copyableCode
+                    copyableCode = live.copyableCode,
+                    isOngoing = live.isOngoing,
+                    isClearable = live.isClearable
                 )
             }
         }
@@ -477,10 +510,9 @@ object SmartspacePrioritizer {
         // 3a. Up to 3 distinct apps as swipeable notification cards, excluding Quiet Digest packages,
         //     curated strictly by Important (Communication -> Normal) -> News -> Suggested -> Promotions -> Other.
         if (prefs.smartspaceShowNotifications && notifSnapshot.notifications.isNotEmpty()) {
-            val digestSet = prefs.digestOnlyPackages
             val groupedByApp = LinkedHashMap<String, MutableList<ActiveNotificationItem>>()
             for (item in notifSnapshot.notifications) {
-                if (item.packageName in digestSet) continue
+                if (item.packageName in digestSet || item.packageName in hiddenPackages) continue
                 val bucket = item.packageName.ifBlank { item.key }
                 groupedByApp.getOrPut(bucket) { ArrayList() }.add(item)
             }

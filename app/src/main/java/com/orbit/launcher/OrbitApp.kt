@@ -57,7 +57,7 @@ class AppGraph(app: Application) {
         audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
     }
     val quickCapture = QuickCaptureStore(store)
-    val focusTimer = FocusTimerController(store)
+    val focusTimer = FocusTimerController(store, app)
     val smartspace = SmartspaceEngine(
         store = store,
         calendarSource = calendarSource,
@@ -106,10 +106,20 @@ class OrbitApp : Application() {
             g.catalog.start()
             g.processScope.launch {
                 g.store.awaitLoaded()
-                g.store.prefs
-                    .map { it.screenshotActionsEnabled }
-                    .distinctUntilChanged()
-                    .collect { g.screenshotWatcher.syncRegistration() }
+                launch {
+                    g.store.prefs
+                        .map { it.screenshotActionsEnabled }
+                        .distinctUntilChanged()
+                        .collect { g.screenshotWatcher.syncRegistration() }
+                }
+                launch {
+                    g.store.focusTimer.collect { session ->
+                        if (session == null) {
+                            g.focusTimer.cancelScheduledAlarm()
+                            g.focusTimer.dismissCompletionNotification()
+                        }
+                    }
+                }
             }
         }
     }

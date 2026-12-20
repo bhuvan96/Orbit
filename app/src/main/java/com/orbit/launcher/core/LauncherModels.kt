@@ -196,9 +196,11 @@ data class FocusTimerSession(
     val breakDurationMs: Long = 5L * 60L * 1000L,
     val completedPomodoros: Int = 0
 ) {
-    fun remainingMs(nowMs: Long): Long =
-        if (isPaused) pausedRemainingMs.coerceAtLeast(0L)
-        else (endsAtMs - nowMs).coerceAtLeast(0L)
+    fun remainingMs(nowMs: Long): Long {
+        val cap = durationMs.coerceAtLeast(0L)
+        return if (isPaused) pausedRemainingMs.coerceIn(0L, cap)
+        else (endsAtMs - nowMs).coerceIn(0L, cap)
+    }
 
     fun isCompleted(nowMs: Long): Boolean = !isPaused && durationMs > 0L && nowMs >= endsAtMs
 

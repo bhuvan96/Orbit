@@ -96,7 +96,10 @@ data class LiveActivityItem(
     val progress: LiveProgressInfo? = null,
     val isCallOrMeeting: Boolean = false,
     val kind: LiveActivityKind = LiveActivityKind.GENERIC,
-    val copyableCode: CopyableLiveCode? = null
+    val copyableCode: CopyableLiveCode? = null,
+    val isOngoing: Boolean = true,
+    val isClearable: Boolean = false,
+    val expiresAtMs: Long = 0L
 )
 
 data class OtpAlert(
@@ -294,8 +297,18 @@ class OrbitNotificationListener : NotificationListenerService() {
                     title = title,
                     text = text
                 )
+                val preDetectedOngoingDomain = if (!isCallOrMeeting && (title.isNotEmpty() || text.isNotEmpty())) {
+                    LiveActivityClassifier.detectDomainKind(
+                        packageName = sbn.packageName,
+                        channelId = channelId,
+                        title = title,
+                        text = text
+                    )
+                } else {
+                    null
+                }
                 if ((title.isNotEmpty() || text.isNotEmpty()) &&
-                    (isCallOrMeeting || isLiveActivityNotification(
+                    (isCallOrMeeting || preDetectedOngoingDomain != null || isLiveActivityNotification(
                         packageName = sbn.packageName,
                         category = n.category.orEmpty(),
                         channelId = channelId,
@@ -319,7 +332,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                         isTimer = isTimer,
                         isSports = isSports,
                         shortCriticalText = shortCritical,
-                        nativeProgress = LiveUpdatesParser.extract(n)
+                        nativeProgress = LiveUpdatesParser.extract(n),
+                        preDetectedKind = preDetectedOngoingDomain
                     )
                     liveItems += LiveActivityItem(
                         key = sbn.key,
@@ -333,7 +347,10 @@ class OrbitNotificationListener : NotificationListenerService() {
                         progress = classified.inferredProgress,
                         isCallOrMeeting = isCallOrMeeting,
                         kind = classified.kind,
-                        copyableCode = classified.copyableCode
+                        copyableCode = classified.copyableCode,
+                        isOngoing = true,
+                        isClearable = false,
+                        expiresAtMs = 0L
                     )
                 }
                 continue
@@ -342,9 +359,22 @@ class OrbitNotificationListener : NotificationListenerService() {
             counts[sbn.packageName] = (counts[sbn.packageName] ?: 0) + 1
             if (title.isEmpty() && text.isEmpty() && osSummary.isNullOrEmpty()) continue
 
-            // Elevate fresh non-ongoing ride, delivery, flight, and package status alerts into Live Activities
-            val nonOngoingDomain = if (!template.contains("MediaStyle", ignoreCase = true) &&
-                (title.isNotEmpty() || text.isNotEmpty())
+            val importance = if (hasRanking) reusableRanking.importance else NotificationManager.IMPORTANCE_DEFAULT
+            val isMessagingStyle = template.contains("MessagingStyle", ignoreCase = true) ||
+                extras?.containsKey(Notification.EXTRA_MESSAGES) == true
+            val replyHolder = extractReplyAction(n)
+
+            // Elevate fresh non-ongoing ride, delivery, flight, and package status alerts into Live Activities,
+            // strictly excluding chat/email/social/messaging/low-importance notifications so Quick Reply & grouping stay intact.
+            val nonOngoingDomain = if ((title.isNotEmpty() || text.isNotEmpty()) &&
+                isEligibleForNonOngoingLiveActivity(
+                    packageName = sbn.packageName,
+                    category = n.category.orEmpty(),
+                    template = template,
+                    importance = importance,
+                    isMessagingStyle = isMessagingStyle,
+                    hasReplyAction = replyHolder != null
+                )
             ) {
                 LiveActivityClassifier.detectDomainKind(
                     packageName = sbn.packageName,
@@ -360,7 +390,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                     LiveActivityKind.RIDE, LiveActivityKind.DELIVERY -> 3L * 60L * 60L * 1000L
                     else -> 6L * 60L * 60L * 1000L
                 }
-                if (now - sbn.postTime <= maxAgeMs) {
+                val expiresAtMs = sbn.postTime + maxAgeMs
+                if (now <= expiresAtMs) {
                     val classified = LiveActivityClassifier.classify(
                         packageName = sbn.packageName,
                         channelId = channelId,
@@ -370,7 +401,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                         isTimer = false,
                         isSports = false,
                         shortCriticalText = shortCritical,
-                        nativeProgress = LiveUpdatesParser.extract(n)
+                        nativeProgress = LiveUpdatesParser.extract(n),
+                        preDetectedKind = nonOngoingDomain
                     )
                     liveItems += LiveActivityItem(
                         key = sbn.key,
@@ -384,15 +416,15 @@ class OrbitNotificationListener : NotificationListenerService() {
                         progress = classified.inferredProgress,
                         isCallOrMeeting = false,
                         kind = classified.kind,
-                        copyableCode = classified.copyableCode
+                        copyableCode = classified.copyableCode,
+                        isOngoing = false,
+                        isClearable = sbn.isClearable,
+                        expiresAtMs = expiresAtMs
                     )
                     continue
                 }
             }
 
-            val importance = if (hasRanking) reusableRanking.importance else NotificationManager.IMPORTANCE_DEFAULT
-            val isMessagingStyle = template.contains("MessagingStyle", ignoreCase = true) ||
-                extras?.containsKey(Notification.EXTRA_MESSAGES) == true
             val priority = classifyPriority(
                 category = n.category.orEmpty(),
                 channelId = channelId,
@@ -403,7 +435,6 @@ class OrbitNotificationListener : NotificationListenerService() {
                 packageName = sbn.packageName
             )
 
-            val replyHolder = extractReplyAction(n)
             if (replyHolder != null) {
                 replyActionCache[sbn.key] = replyHolder
                 activeReplyKeys += sbn.key
@@ -429,14 +460,14 @@ class OrbitNotificationListener : NotificationListenerService() {
         replyActionCache.keys.removeIf { it !in activeReplyKeys }
 
         items.sortByDescending { it.postTimeMs }
-        liveItems.sortByDescending { it.postTimeMs }
+        val sortedLiveItems = sortLiveActivities(liveItems)
         val validOtp = latestOtp?.takeIf { now - it.capturedAtMs <= OTP_TTL_MS }
         if (validOtp == null) latestOtp = null
 
         _snapshot.value = NotificationSnapshot(
             badgeCounts = counts,
             notifications = items,
-            liveActivities = liveItems,
+            liveActivities = sortedLiveItems,
             packageSystemSummaries = pkgSummaries,
             otpAlert = validOtp,
             nowPlaying = ambientSong
@@ -549,7 +580,12 @@ class OrbitNotificationListener : NotificationListenerService() {
             for (item in current.notifications) {
                 if (item.key in keys) removed += item else remaining += item
             }
-            if (removed.isEmpty()) return current
+            val removedLive = ArrayList<LiveActivityItem>()
+            val remainingLive = ArrayList<LiveActivityItem>(current.liveActivities.size)
+            for (live in current.liveActivities) {
+                if (live.key in keys) removedLive += live else remainingLive += live
+            }
+            if (removed.isEmpty() && removedLive.isEmpty()) return current
 
             val updatedCounts = HashMap(current.badgeCounts)
             for (item in removed) {
@@ -560,6 +596,16 @@ class OrbitNotificationListener : NotificationListenerService() {
                     updatedCounts[item.packageName] = prevCount - 1
                 }
             }
+            for (live in removedLive) {
+                if (!live.isOngoing) {
+                    val prevCount = updatedCounts[live.packageName] ?: 0
+                    if (prevCount <= 1) {
+                        updatedCounts.remove(live.packageName)
+                    } else {
+                        updatedCounts[live.packageName] = prevCount - 1
+                    }
+                }
+            }
 
             val remainingPackages = remaining.mapTo(HashSet()) { it.packageName }
             val updatedSummaries = current.packageSystemSummaries.filterKeys { it in remainingPackages }
@@ -567,6 +613,7 @@ class OrbitNotificationListener : NotificationListenerService() {
             return current.copy(
                 badgeCounts = updatedCounts,
                 notifications = remaining,
+                liveActivities = remainingLive,
                 packageSystemSummaries = updatedSummaries
             )
         }
@@ -1090,6 +1137,34 @@ class OrbitNotificationListener : NotificationListenerService() {
             val lower = pkg.lowercase()
             return communicationPackagePrefixes.any { lower == it || lower.startsWith("$it.") }
         }
+
+        internal fun isEligibleForNonOngoingLiveActivity(
+            packageName: String,
+            category: String,
+            template: String,
+            importance: Int,
+            isMessagingStyle: Boolean,
+            hasReplyAction: Boolean
+        ): Boolean {
+            if (isMessagingStyle || hasReplyAction) return false
+            if (template.contains("MediaStyle", ignoreCase = true)) return false
+            if (importance <= NotificationManager.IMPORTANCE_MIN) return false
+            val catLower = category.lowercase()
+            if (catLower == Notification.CATEGORY_MESSAGE ||
+                catLower == Notification.CATEGORY_EMAIL ||
+                catLower == Notification.CATEGORY_SOCIAL
+            ) {
+                return false
+            }
+            if (isKnownCommunicationPackage(packageName)) return false
+            return true
+        }
+
+        internal fun sortLiveActivities(items: List<LiveActivityItem>): List<LiveActivityItem> =
+            items.sortedWith(
+                compareByDescending<LiveActivityItem> { it.isCallOrMeeting }
+                    .thenByDescending { it.postTimeMs }
+            )
 
         internal fun classifyPriority(
             category: String,

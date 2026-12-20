@@ -249,6 +249,11 @@ object SlashCommandRegistry {
         }
 
         for (spec in specs) {
+            if (parsedTimer != null &&
+                (spec.commandId == CMD_TIMER_DEFAULT || spec.commandId == CMD_POMO_DEFAULT)
+            ) {
+                continue
+            }
             val score = scoreSpec(spec, body)
             if (score > 0) {
                 out += score to spec.toResult()

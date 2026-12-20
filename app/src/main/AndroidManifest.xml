@@ -205,6 +205,10 @@
             android:name=".mindful.MindfulTimerReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".smartspace.FocusTimerReceiver"
+            android:exported="false" />
+
         <service
             android:name=".keepactive.KeepActiveService"
             android:exported="false"

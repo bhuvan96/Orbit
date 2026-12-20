@@ -1,6 +1,7 @@
 package com.orbit.launcher.smartspace
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.text.TextUtils
@@ -125,29 +128,56 @@ class SmartspaceView @JvmOverloads constructor(
     var onStopFocusTimer: (() -> Unit)? = null
     var onNextFocusTimerPhase: (() -> Unit)? = null
 
+    private var hostActive = true
     private var timerTickScheduled = false
     private var lastCompletedTimerEndMs = 0L
     private val focusTimerTickRunnable = object : Runnable {
         override fun run() {
             timerTickScheduled = false
             val card = cards.getOrNull(currentIndex) as? SmartspaceCard.FocusTimerCard ?: return
-            if (!isAttachedToWindow || windowVisibility != VISIBLE) return
+            if (!hostActive || !isAttachedToWindow || windowVisibility != VISIBLE) return
             val nowMs = System.currentTimeMillis()
             if (!card.isPaused && nowMs >= card.endsAtMs) {
                 renderFocusTimerCard(card)
             } else {
                 updateFocusTimerVisuals(card)
                 if (!card.isPaused) {
-                    scheduleFocusTimerTick()
+                    scheduleFocusTimerTick(card)
                 }
             }
         }
     }
 
-    private fun scheduleFocusTimerTick() {
-        if (timerTickScheduled || !isAttachedToWindow || windowVisibility != VISIBLE) return
+    fun setHostActive(active: Boolean) {
+        if (hostActive == active) return
+        hostActive = active
+        if (active) {
+            syncFocusTimerTickOnVisible()
+        } else {
+            cancelFocusTimerTick()
+        }
+    }
+
+    private fun syncFocusTimerTickOnVisible() {
+        val card = cards.getOrNull(currentIndex) as? SmartspaceCard.FocusTimerCard ?: return
+        if (!hostActive || !isAttachedToWindow || windowVisibility != VISIBLE) return
+        val nowMs = System.currentTimeMillis()
+        if (!card.isPaused && nowMs >= card.endsAtMs) {
+            renderFocusTimerCard(card)
+        } else {
+            updateFocusTimerVisuals(card)
+            if (!card.isPaused) {
+                scheduleFocusTimerTick(card)
+            }
+        }
+    }
+
+    private fun scheduleFocusTimerTick(card: SmartspaceCard.FocusTimerCard) {
+        if (timerTickScheduled || !hostActive || !isAttachedToWindow || windowVisibility != VISIBLE) return
+        val remMs = (card.endsAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        val delayMs = (remMs % 1000L).let { if (it == 0L) 1000L else it }.coerceIn(50L, 1000L)
         timerTickScheduled = true
-        postDelayed(focusTimerTickRunnable, 1000L)
+        postDelayed(focusTimerTickRunnable, delayMs)
     }
 
     private fun cancelFocusTimerTick() {
@@ -158,21 +188,13 @@ class SmartspaceView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        val card = cards.getOrNull(currentIndex) as? SmartspaceCard.FocusTimerCard
-        if (card != null && !card.isPaused && System.currentTimeMillis() < card.endsAtMs) {
-            updateFocusTimerVisuals(card)
-            scheduleFocusTimerTick()
-        }
+        syncFocusTimerTickOnVisible()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == VISIBLE) {
-            val card = cards.getOrNull(currentIndex) as? SmartspaceCard.FocusTimerCard
-            if (card != null && !card.isPaused && System.currentTimeMillis() < card.endsAtMs) {
-                updateFocusTimerVisuals(card)
-                scheduleFocusTimerTick()
-            }
+            syncFocusTimerTickOnVisible()
         } else {
             cancelFocusTimerTick()
         }
@@ -585,11 +607,14 @@ class SmartspaceView @JvmOverloads constructor(
         val done = card.isCompleted || (!card.isPaused && nowMs >= card.endsAtMs)
         if (done) {
             cancelFocusTimerTick()
+            dismissChipWrap.visibility = GONE
+            dismissChipWrap.setOnClickListener(null)
             if (lastCompletedTimerEndMs != card.endsAtMs) {
                 lastCompletedTimerEndMs = card.endsAtMs
                 OrbitUi.haptic(this, HapticPreset.CONFIRM)
             }
             outputChipWrap.visibility = VISIBLE
+            outputChip.setCompoundDrawablesRelative(null, null, null, null)
             outputChip.text = when (card.mode) {
                 FocusTimerMode.POMODORO_FOCUS -> "${(card.breakDurationMs / 60_000L).coerceAtLeast(1)}m Break"
                 FocusTimerMode.POMODORO_BREAK -> "Next Focus"
@@ -609,13 +634,10 @@ class SmartspaceView @JvmOverloads constructor(
             }
             pillContainer.setOnClickListener { onNextFocusTimerPhase?.invoke() }
         } else {
-            outputChipWrap.visibility = VISIBLE
-            outputChip.text = if (card.isPaused) "Resume" else "Pause"
-            outputChipWrap.contentDescription = if (card.isPaused) "Resume timer" else "Pause timer"
-            outputChipWrap.setOnClickListener {
-                OrbitUi.haptic(it, HapticPreset.TICK)
-                onToggleFocusTimerPause?.invoke()
-            }
+            // Keep at most 2 right-side controls (+5m and Stop) so countdown/label never crowd on narrow screens;
+            // tapping the pill toggles Pause/Resume directly.
+            outputChipWrap.visibility = GONE
+            outputChipWrap.setOnClickListener(null)
             actionChipWrap.visibility = VISIBLE
             actionChip.text = "+5m"
             actionChipWrap.contentDescription = "Add 5 minutes to timer"
@@ -629,12 +651,13 @@ class SmartspaceView @JvmOverloads constructor(
                 OrbitUi.haptic(it, HapticPreset.CONFIRM)
                 onStopFocusTimer?.invoke()
             }
+            pillContainer.contentDescription = if (card.isPaused) "Resume timer" else "Pause timer"
             pillContainer.setOnClickListener {
                 OrbitUi.haptic(it, HapticPreset.TICK)
                 onToggleFocusTimerPause?.invoke()
             }
             if (!card.isPaused) {
-                scheduleFocusTimerTick()
+                scheduleFocusTimerTick(card)
             } else {
                 cancelFocusTimerTick()
             }
@@ -643,7 +666,12 @@ class SmartspaceView @JvmOverloads constructor(
 
     private fun updateFocusTimerVisuals(card: SmartspaceCard.FocusTimerCard) {
         val nowMs = System.currentTimeMillis()
-        val remMs = if (card.isPaused) card.pausedRemainingMs.coerceAtLeast(0L) else (card.endsAtMs - nowMs).coerceAtLeast(0L)
+        val cap = card.durationMs.coerceAtLeast(0L)
+        val remMs = if (card.isPaused) {
+            card.pausedRemainingMs.coerceIn(0L, cap)
+        } else {
+            (card.endsAtMs - nowMs).coerceIn(0L, cap)
+        }
         val done = card.isCompleted || (!card.isPaused && nowMs >= card.endsAtMs)
         val modeTitle = when (card.mode) {
             FocusTimerMode.POMODORO_FOCUS -> if (card.label.isNotBlank()) card.label else "Focus"
@@ -663,9 +691,9 @@ class SmartspaceView @JvmOverloads constructor(
             done -> "Countdown finished"
             card.isPaused -> "Paused • Tap to resume"
             card.mode == FocusTimerMode.POMODORO_FOCUS ->
-                if (card.completedPomodoros > 0) "Pomodoro #${card.completedPomodoros + 1}" else "Pomodoro focus"
-            card.mode == FocusTimerMode.POMODORO_BREAK -> "Pomodoro break"
-            else -> "Running • ${FocusTimerParser.formatDurationCompact(card.durationMs)} total"
+                if (card.completedPomodoros > 0) "Pomodoro #${card.completedPomodoros + 1} • Tap to pause" else "Pomodoro • Tap to pause"
+            card.mode == FocusTimerMode.POMODORO_BREAK -> "Break • Tap to pause"
+            else -> "${FocusTimerParser.formatDurationCompact(card.durationMs)} • Tap to pause"
         }
         val pct = if (card.durationMs > 0L) {
             ((1f - (remMs.toFloat() / card.durationMs.toFloat())).coerceIn(0f, 1f) * 100f).roundToInt()
@@ -798,6 +826,7 @@ class SmartspaceView @JvmOverloads constructor(
                 subtitleView.visibility = VISIBLE
 
                 val copyCode = card.copyableCode
+                val canDismissLive = !card.isOngoing && card.isClearable
                 if (copyCode != null) {
                     outputChipWrap.visibility = VISIBLE
                     outputChip.text = copyCode.chipLabel
@@ -809,18 +838,46 @@ class SmartspaceView @JvmOverloads constructor(
                     outputChipWrap.setOnClickListener {
                         OrbitUi.haptic(it, HapticPreset.CONFIRM)
                         val cm = context.getSystemService(ClipboardManager::class.java)
-                        cm?.setPrimaryClip(ClipData.newPlainText("Orbit Code", copyCode.code))
-                        Toast.makeText(context, "Copied ${copyCode.code}", Toast.LENGTH_SHORT).show()
+                        val clip = ClipData.newPlainText("Orbit Code", copyCode.code).apply {
+                            if (copyCode.isSensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                description.extras = PersistableBundle().apply {
+                                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                }
+                            }
+                        }
+                        cm?.setPrimaryClip(clip)
+                        val msg = if (copyCode.isSensitive) "PIN copied" else "Code copied"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
                 }
 
-                actionChipWrap.visibility = VISIBLE
-                actionChip.maxLines = 1
-                actionChip.ellipsize = TextUtils.TruncateAt.END
-                actionChip.maxWidth = dp(104)
-                val liveChipLabel = card.chipText.ifBlank { if (card.isCallOrMeeting) "Return" else "LIVE" }
-                actionChip.text = liveChipLabel
-                actionChipWrap.contentDescription = "$liveChipLabel ${card.appLabel}"
+                val openLive = {
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    PendingIntentHelper.sendOrLaunchPackage(context, card.contentIntent, card.packageName)
+                    Unit
+                }
+
+                // Keep at most 2 right-side controls so narrow screens stay readable
+                if (!(copyCode != null && canDismissLive)) {
+                    actionChipWrap.visibility = VISIBLE
+                    actionChip.maxLines = 1
+                    actionChip.ellipsize = TextUtils.TruncateAt.END
+                    actionChip.maxWidth = dp(96)
+                    val liveChipLabel = card.chipText.ifBlank { if (card.isCallOrMeeting) "Return" else "LIVE" }
+                    actionChip.text = liveChipLabel
+                    actionChipWrap.contentDescription = "$liveChipLabel ${card.appLabel}"
+                    actionChipWrap.setOnClickListener { openLive() }
+                }
+
+                if (canDismissLive) {
+                    dismissChipWrap.visibility = VISIBLE
+                    dismissChipWrap.contentDescription = "Dismiss ${card.appLabel} alert"
+                    dismissChipWrap.setOnClickListener {
+                        OrbitUi.haptic(it, HapticPreset.CONFIRM)
+                        OrbitNotificationListener.dismissNotification(card.key)
+                    }
+                }
+
                 val prog = card.progress
                 if (prog != null && prog.isVisible) {
                     liveProgressBar.setProgressInfo(prog)
@@ -828,12 +885,6 @@ class SmartspaceView @JvmOverloads constructor(
                 } else {
                     liveProgressBar.visibility = GONE
                 }
-                val openLive = {
-                    OrbitUi.haptic(this, HapticPreset.TAP)
-                    PendingIntentHelper.sendOrLaunchPackage(context, card.contentIntent, card.packageName)
-                    Unit
-                }
-                actionChipWrap.setOnClickListener { openLive() }
                 pillContainer.setOnClickListener { openLive() }
             }
 

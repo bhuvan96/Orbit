@@ -589,6 +589,7 @@ class OrbitStore internal constructor(
             _snippets.value = payload.snippets
             _weatherCache.value = null
             _fxCache.value = null
+            _focusTimer.value = null
             {
                 mapOf(
                     KEY_PREFS to json.encodeToString(mergedPrefs),
@@ -596,7 +597,8 @@ class OrbitStore internal constructor(
                     KEY_NOTES to json.encodeToString(mergedNotes),
                     KEY_SNIPPETS to json.encodeToString(payload.snippets),
                     KEY_WEATHER_CACHE to "",
-                    KEY_FX_CACHE to ""
+                    KEY_FX_CACHE to "",
+                    KEY_FOCUS_TIMER to ""
                 )
             }
         }

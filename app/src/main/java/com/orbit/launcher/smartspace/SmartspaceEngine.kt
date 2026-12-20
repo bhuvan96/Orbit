@@ -68,9 +68,22 @@ object SmartspaceBoundaryScheduler {
             val exp = keepActiveSession.expiresAtMs + 1L
             if (exp < earliest) earliest = exp
         }
-        if (focusTimerSession != null && !focusTimerSession.isPaused && focusTimerSession.endsAtMs > nowMs) {
-            val exp = focusTimerSession.endsAtMs + 1L
-            if (exp < earliest) earliest = exp
+        if (focusTimerSession != null && !focusTimerSession.isPaused && focusTimerSession.durationMs > 0L) {
+            if (focusTimerSession.endsAtMs > nowMs) {
+                val exp = focusTimerSession.endsAtMs + 1L
+                if (exp < earliest) earliest = exp
+            } else {
+                val staleAt = focusTimerSession.endsAtMs + SmartspacePrioritizer.COMPLETED_FOCUS_TIMER_MAX_AGE_MS + 1L
+                if (staleAt > nowMs && staleAt < earliest) earliest = staleAt
+            }
+        }
+        if (prefs.smartspaceShowNotifications) {
+            for (live in notifSnapshot.liveActivities) {
+                if (live.expiresAtMs > nowMs) {
+                    val liveExp = live.expiresAtMs + 1L
+                    if (liveExp < earliest) earliest = liveExp
+                }
+            }
         }
         if (prefs.smartspaceShowCalendar) {
             for (ev in calendarEvents) {

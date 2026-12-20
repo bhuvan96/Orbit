@@ -30,8 +30,8 @@ data class RecentForegroundPackage(
  */
 object UsageAccessSource {
 
-    private const val RECENT_CACHE_TTL_MS = 500L
-    private const val RECENT_EVENTS_LOOKBACK_MS = 6L * 60L * 60L * 1000L
+    private const val RECENT_CACHE_TTL_MS = 3_000L
+    private const val RECENT_EVENTS_LOOKBACK_MS = 2L * 60L * 60L * 1000L
     private const val RECENT_LOOKBACK_MS = 24L * 60L * 60L * 1000L
 
     @Volatile
@@ -39,6 +39,11 @@ object UsageAccessSource {
 
     @Volatile
     private var cachedRecentEntries: List<RecentForegroundPackage> = emptyList()
+
+    fun clearCache() {
+        cachedRecentAtMs = 0L
+        cachedRecentEntries = emptyList()
+    }
 
     fun hasPermission(context: Context): Boolean {
         return runCatching {
@@ -177,18 +182,20 @@ object UsageAccessSource {
                     }
                 }
             }
-            val stats = usm.queryUsageStats(
-                UsageStatsManager.INTERVAL_DAILY,
-                (nowMs - RECENT_LOOKBACK_MS).coerceAtLeast(0L),
-                nowMs
-            ).orEmpty()
-            for (stat in stats) {
-                val pkg = stat.packageName
-                if (pkg.isNullOrBlank() || pkg == ownPackage) continue
-                if (stat.lastTimeUsed <= 0L || stat.totalTimeInForeground <= 0L) continue
-                val prev = latestByPkg[pkg] ?: 0L
-                if (stat.lastTimeUsed > prev) {
-                    latestByPkg[pkg] = stat.lastTimeUsed
+            if (latestByPkg.size < limit) {
+                val stats = usm.queryUsageStats(
+                    UsageStatsManager.INTERVAL_DAILY,
+                    (nowMs - RECENT_LOOKBACK_MS).coerceAtLeast(0L),
+                    nowMs
+                ).orEmpty()
+                for (stat in stats) {
+                    val pkg = stat.packageName
+                    if (pkg.isNullOrBlank() || pkg == ownPackage) continue
+                    if (stat.lastTimeUsed <= 0L || stat.totalTimeInForeground <= 0L) continue
+                    val prev = latestByPkg[pkg] ?: 0L
+                    if (stat.lastTimeUsed > prev) {
+                        latestByPkg[pkg] = stat.lastTimeUsed
+                    }
                 }
             }
             latestByPkg.entries

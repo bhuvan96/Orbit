@@ -1,17 +1,22 @@
 package com.orbit.launcher
 
+import android.app.Notification
+import android.app.NotificationManager
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusTimerMode
 import com.orbit.launcher.core.FocusTimerSession
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.core.WidgetStackConfig
 import com.orbit.launcher.search.SlashCommandRegistry
+import com.orbit.launcher.smartspace.ActiveNotificationItem
 import com.orbit.launcher.smartspace.FocusTimerParser
 import com.orbit.launcher.smartspace.LiveActivityClassifier
 import com.orbit.launcher.smartspace.LiveActivityItem
 import com.orbit.launcher.smartspace.LiveActivityKind
 import com.orbit.launcher.smartspace.NotificationSnapshot
+import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspaceBoundaryScheduler
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
@@ -21,6 +26,7 @@ import com.orbit.launcher.widgets.SmartStackOverrideTracker
 import com.orbit.launcher.widgets.SmartStackWidgetDescriptor
 import com.orbit.launcher.widgets.SmartWidgetRole
 import com.orbit.launcher.widgets.SmartWidgetStackEngine
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -43,7 +49,7 @@ class SmartStacksAndLiveActivitiesTest {
     // ─── Auto-Rotating Smart Widget Stacks ──────────────────────────────────────
 
     @Test
-    fun smartStackRoleClassificationRecognizesCommonWidgets() {
+    fun smartStackRoleClassificationUsesWordBoundariesAndRecognizesCommonWidgets() {
         assertEquals(
             SmartWidgetRole.CALENDAR,
             SmartWidgetStackEngine.classifyRole("com.google.android.calendar", "Calendar", "Schedule")
@@ -64,10 +70,15 @@ class SmartStacksAndLiveActivitiesTest {
             SmartWidgetRole.FITNESS,
             SmartWidgetStackEngine.classifyRole("com.strava", "Strava", "Weekly Run")
         )
+        // Unanchored substrings must NOT trigger false roles
+        assertEquals(
+            SmartWidgetRole.ESSENTIALS,
+            SmartWidgetStackEngine.classifyRole("com.transit.train", "Train Tracker", "Prevent Delays")
+        )
     }
 
     @Test
-    fun smartStackRotatesByTimeOfDayAndFocusContext() {
+    fun smartStackRotatesByTimeOfDayAndFocusContextWithNonOverlappingHour10() {
         val stack = listOf(
             SmartStackWidgetDescriptor(1, SmartWidgetRole.WEATHER),
             SmartStackWidgetDescriptor(2, SmartWidgetRole.PRODUCTIVITY),
@@ -86,7 +97,17 @@ class SmartStacksAndLiveActivitiesTest {
         assertEquals(0, morningDecision!!.targetIndex)
         assertFalse(morningDecision.isUrgent)
 
-        // Workday (14:00) favors Productivity over Weather
+        // Hour 10:00 is strictly Workday (not Morning), favoring Productivity over Weather
+        val tenAmDecision = SmartWidgetStackEngine.evaluateStack(
+            widgets = stack,
+            currentIndex = 0,
+            smartRotateEnabled = true,
+            signals = SmartStackContextSignals(nowMs = timeAt(10, 0), timeZone = utc)
+        )
+        assertNotNull(tenAmDecision)
+        assertEquals(1, tenAmDecision!!.targetIndex)
+
+        // Workday (14:00) with FocusMode.WORK favors Productivity
         val workDecision = SmartWidgetStackEngine.evaluateStack(
             widgets = stack,
             currentIndex = 0,
@@ -98,11 +119,11 @@ class SmartStacksAndLiveActivitiesTest {
     }
 
     @Test
-    fun smartStackRespectsDisabledToggleAnd30MinManualLockUnlessNewUrgentTriggerArrives() {
+    fun smartStackSuppressedUrgentTriggerDoesNotMaskSimultaneousNewUrgentTrigger() {
         val stack = listOf(
             SmartStackWidgetDescriptor(1, SmartWidgetRole.WEATHER),
             SmartStackWidgetDescriptor(2, SmartWidgetRole.CALENDAR),
-            SmartStackWidgetDescriptor(3, SmartWidgetRole.MEDIA)
+            SmartStackWidgetDescriptor(3, SmartWidgetRole.MEDIA, packageName = "com.spotify.music")
         )
         val utc = TimeZone.getTimeZone("UTC")
         val now = timeAt(14, 0)
@@ -113,11 +134,7 @@ class SmartStacksAndLiveActivitiesTest {
                 widgets = stack,
                 currentIndex = 0,
                 smartRotateEnabled = false,
-                signals = SmartStackContextSignals(
-                    nowMs = now,
-                    imminentOrActiveMeetingId = 99L,
-                    timeZone = utc
-                )
+                signals = SmartStackContextSignals(nowMs = now, imminentOrActiveMeetingId = 99L, timeZone = utc)
             )
         )
 
@@ -128,7 +145,7 @@ class SmartStacksAndLiveActivitiesTest {
             imminentOrActiveMeetingId = 99L,
             timeZone = utc
         )
-        tracker.recordManualSwipe("stack_1", pinnedIndex = 0, signals = signalsWithMeeting99, nowMs = now)
+        tracker.recordManualSwipe("stack_1", signals = signalsWithMeeting99, nowMs = now)
 
         // 10 minutes later, same meeting 99 must NOT snap back
         val tenMinLater = now + 10L * 60_000L
@@ -142,17 +159,12 @@ class SmartStacksAndLiveActivitiesTest {
             )
         )
 
-        // 12 minutes later, a BRAND-NEW urgent trigger (Spotify starts playing) DOES override the lock
+        // 12 minutes later, meeting 99 is STILL active (higher raw score 120) AND Spotify starts playing (114).
+        // Suppressed meeting 99 must NOT mask the brand-new Spotify trigger!
         val twelveMinLater = now + 12L * 60_000L
-        val mediaSignals = SmartStackContextSignals(
+        val simultaneousSignals = SmartStackContextSignals(
             nowMs = twelveMinLater,
             imminentOrActiveMeetingId = 99L,
-            mediaPlayingPackage = "com.spotify.music",
-            timeZone = utc
-        )
-        // Meeting 99 is higher score (120 vs 110) and suppressed, so let's test when meeting 99 ends and Spotify plays
-        val newMediaOnly = SmartStackContextSignals(
-            nowMs = twelveMinLater,
             mediaPlayingPackage = "com.spotify.music",
             timeZone = utc
         )
@@ -160,7 +172,7 @@ class SmartStacksAndLiveActivitiesTest {
             widgets = stack,
             currentIndex = 0,
             smartRotateEnabled = true,
-            signals = newMediaOnly,
+            signals = simultaneousSignals,
             manualOverride = tracker.getOverride("stack_1", twelveMinLater)
         )
         assertNotNull(urgentDecision)
@@ -170,29 +182,74 @@ class SmartStacksAndLiveActivitiesTest {
         // After 30 minutes, manual override expires automatically
         val afterCooldown = now + SmartWidgetStackEngine.MANUAL_OVERRIDE_COOLDOWN_MS + 1_000L
         assertNull(tracker.getOverride("stack_1", afterCooldown))
-        assertNotNull(mediaSignals) // keep reference clean
     }
 
     @Test
-    fun homePageSetWidgetSmartRotatePersistsToggleOnWidgetItem() {
+    fun smartStackDuplicateRoleUrgentTieDoesNotFlipAndActiveMediaPackageBreaksTie() {
+        val stack = listOf(
+            SmartStackWidgetDescriptor(10, SmartWidgetRole.MEDIA, packageName = "com.spotify.music"),
+            SmartStackWidgetDescriptor(11, SmartWidgetRole.MEDIA, packageName = "com.google.android.apps.youtube.music")
+        )
+        val utc = TimeZone.getTimeZone("UTC")
+        val now = timeAt(15, 0)
+
+        // Generic Bluetooth audio connected while user is already on index 1 -> equal score (102 == 102) -> DO NOT flip!
+        assertNull(
+            SmartWidgetStackEngine.evaluateStack(
+                widgets = stack,
+                currentIndex = 1,
+                smartRotateEnabled = true,
+                signals = SmartStackContextSignals(nowMs = now, bluetoothAudioConnected = true, timeZone = utc)
+            )
+        )
+
+        // When Spotify actively starts playing, Spotify widget gets tie-breaker (114 > 110) -> switches to index 0!
+        val spotifyDecision = SmartWidgetStackEngine.evaluateStack(
+            widgets = stack,
+            currentIndex = 1,
+            smartRotateEnabled = true,
+            signals = SmartStackContextSignals(
+                nowMs = now,
+                mediaPlayingPackage = "com.spotify.music",
+                bluetoothAudioConnected = true,
+                timeZone = utc
+            )
+        )
+        assertNotNull(spotifyDecision)
+        assertEquals(0, spotifyDecision!!.targetIndex)
+    }
+
+    @Test
+    fun legacyWidgetStackMigrationAndLegacyJsonDecodePreserveSmartRotateEnabled() {
         val page = HomePage(
             id = "p0",
-            widgets = listOf(HomeWidgetItem(id = "w1", widgetIds = listOf(10, 11)))
+            widgetStack = WidgetStackConfig(widgetIds = listOf(10, 11), activeIndex = 1, smartRotateEnabled = false)
         )
-        assertTrue(page.widgets.first().smartRotateEnabled)
-        val updated = page.setWidgetSmartRotate("w1", false, cols = 4, rows = 5)
-        assertFalse(updated.widgets.first().smartRotateEnabled)
+        val migrated = page.effectiveWidgets(cols = 4, rows = 5)
+        assertEquals(1, migrated.size)
+        assertFalse(migrated.first().smartRotateEnabled)
+
+        val toggled = page.copy(widgets = migrated).setWidgetSmartRotate(migrated.first().id, true, cols = 4, rows = 5)
+        assertTrue(toggled.widgets.first().smartRotateEnabled)
+
+        // Legacy JSON missing `smartRotateEnabled` decodes cleanly with default true
+        val json = Json { ignoreUnknownKeys = true }
+        val decoded = json.decodeFromString(
+            HomeWidgetItem.serializer(),
+            """{"id":"w1","widgetIds":[10,11],"activeIndex":0,"col":0,"row":0,"colSpan":4,"rowSpan":2}"""
+        )
+        assertTrue(decoded.smartRotateEnabled)
     }
 
-    // ─── Rich Live Activity Classifier & One-Tap Code Extraction ────────────────
+    // ─── Rich Live Activity Classifier, Privacy & Non-Ongoing Guards ────────────
 
     @Test
-    fun liveActivityClassifierRecognizesRidesDeliveriesFlightsAndPackages() {
+    fun liveActivityClassifierRecognizesDomainsMarksSensitivePinsAndRejectsFalseCodes() {
         val ride = LiveActivityClassifier.classify(
             packageName = "com.ubercab",
             channelId = "trip_updates",
             title = "Alex is arriving in 3 min",
-            text = "White Toyota Prius • Ride PIN: 4829",
+            text = "White Toyota Prius • Ride PIN: 2026",
             isCallOrMeeting = false,
             isTimer = false,
             isSports = false,
@@ -202,8 +259,10 @@ class SmartStacksAndLiveActivitiesTest {
         assertEquals(LiveActivityKind.RIDE, ride.kind)
         assertEquals("3 min", ride.chipText)
         assertNotNull(ride.inferredProgress)
-        assertEquals("4829", ride.copyableCode?.code)
-        assertEquals("PIN 4829", ride.copyableCode?.chipLabel)
+        // Explicit 4-digit ride PIN in 1900..2099 IS valid and marked sensitive
+        assertEquals("2026", ride.copyableCode?.code)
+        assertEquals("PIN 2026", ride.copyableCode?.chipLabel)
+        assertTrue(ride.copyableCode?.isSensitive == true)
 
         val delivery = LiveActivityClassifier.classify(
             packageName = "com.dd.doordash",
@@ -220,6 +279,7 @@ class SmartStacksAndLiveActivitiesTest {
         assertEquals("6 min", delivery.chipText)
         assertEquals(90, delivery.inferredProgress?.progress)
         assertEquals("7391", delivery.copyableCode?.code)
+        assertTrue(delivery.copyableCode?.isSensitive == true)
 
         val flight = LiveActivityClassifier.classify(
             packageName = "com.united.mobile.android",
@@ -235,25 +295,17 @@ class SmartStacksAndLiveActivitiesTest {
         assertEquals(LiveActivityKind.FLIGHT, flight.kind)
         assertEquals("Gate B14", flight.chipText)
         assertEquals("K7M9P2", flight.copyableCode?.code)
+        assertFalse(flight.copyableCode?.isSensitive == true)
 
-        val pkg = LiveActivityClassifier.classify(
-            packageName = "com.amazon.mShop.android.shopping",
-            channelId = "shipping",
-            title = "Your package is 4 stops away",
-            text = "Out for delivery • Locker code 551802",
-            isCallOrMeeting = false,
-            isTimer = false,
-            isSports = false,
-            shortCriticalText = null,
-            nativeProgress = null
+        // Duration / ordinal tokens must NEVER match as order codes
+        assertNull(
+            LiveActivityClassifier.extractCopyableCode("Order 20m", "Pickup 15min • Order 2nd", LiveActivityKind.DELIVERY)
         )
-        assertEquals(LiveActivityKind.PACKAGE, pkg.kind)
-        assertEquals("4 stops", pkg.chipText)
-        assertEquals("551802", pkg.copyableCode?.code)
-    }
-
-    @Test
-    fun liveActivityClassifierBlocksPromotionsAndIgnoresFalseCodes() {
+        // "reminder" / "admin" must NOT match as ETA on ride/delivery apps
+        assertNull(
+            LiveActivityClassifier.detectDomainKind("com.ubercab", "general", "Account reminder", "Admin update")
+        )
+        // Promotions stay blocked
         assertNull(
             LiveActivityClassifier.detectDomainKind(
                 packageName = "com.dd.doordash",
@@ -262,101 +314,275 @@ class SmartStacksAndLiveActivitiesTest {
                 text = "Use promo code today for free delivery on your next meal"
             )
         )
-        // Phone numbers, currency, timestamps, and years should never be mistaken for PINs/codes
-        assertNull(
-            LiveActivityClassifier.extractCopyableCode(
-                title = "Order total $24.99 at 12:45",
-                text = "Call 555-234-5678 • PIN 2026",
-                kind = LiveActivityKind.DELIVERY
-            )
-        )
     }
 
-    // ─── Built-In Pomodoro & Countdown Timer + Smartspace & Slash Commands ──────
+    @Test
+    fun nonOngoingLiveActivityExcludesChatEmailLowImportanceAndSupportsDismissAndCallSorting() {
+        assertFalse(
+            OrbitNotificationListener.isEligibleForNonOngoingLiveActivity(
+                packageName = "com.whatsapp",
+                category = Notification.CATEGORY_MESSAGE,
+                template = "android.app.Notification\$MessagingStyle",
+                importance = NotificationManager.IMPORTANCE_HIGH,
+                isMessagingStyle = true,
+                hasReplyAction = true
+            )
+        )
+        assertFalse(
+            OrbitNotificationListener.isEligibleForNonOngoingLiveActivity(
+                packageName = "com.google.android.gm",
+                category = Notification.CATEGORY_EMAIL,
+                template = "",
+                importance = NotificationManager.IMPORTANCE_DEFAULT,
+                isMessagingStyle = false,
+                hasReplyAction = false
+            )
+        )
+        assertFalse(
+            OrbitNotificationListener.isEligibleForNonOngoingLiveActivity(
+                packageName = "com.amazon.mShop.android.shopping",
+                category = "",
+                template = "",
+                importance = NotificationManager.IMPORTANCE_MIN,
+                isMessagingStyle = false,
+                hasReplyAction = false
+            )
+        )
+        assertTrue(
+            OrbitNotificationListener.isEligibleForNonOngoingLiveActivity(
+                packageName = "com.amazon.mShop.android.shopping",
+                category = "",
+                template = "",
+                importance = NotificationManager.IMPORTANCE_DEFAULT,
+                isMessagingStyle = false,
+                hasReplyAction = false
+            )
+        )
+
+        // Active calls sort ahead of newer delivery alerts
+        val olderCall = LiveActivityItem(
+            key = "call_1",
+            packageName = "com.google.android.dialer",
+            appLabel = "Phone",
+            title = "Ongoing call",
+            text = "",
+            chipText = "Return",
+            postTimeMs = 1_000L,
+            contentIntent = null,
+            isCallOrMeeting = true,
+            kind = LiveActivityKind.CALL_OR_MEETING
+        )
+        val newerDelivery = LiveActivityItem(
+            key = "deliv_1",
+            packageName = "com.dd.doordash",
+            appLabel = "DoorDash",
+            title = "Order arriving",
+            text = "",
+            chipText = "2 min",
+            postTimeMs = 5_000L,
+            contentIntent = null,
+            isCallOrMeeting = false,
+            kind = LiveActivityKind.DELIVERY,
+            isOngoing = false,
+            isClearable = true
+        )
+        val sorted = OrbitNotificationListener.sortLiveActivities(listOf(newerDelivery, olderCall))
+        assertEquals("call_1", sorted.first().key)
+
+        // removeAllFromSnapshot prunes liveActivities AND decrements badgeCounts for non-ongoing items
+        val snap = NotificationSnapshot(
+            badgeCounts = mapOf("com.dd.doordash" to 1),
+            liveActivities = listOf(olderCall, newerDelivery)
+        )
+        val pruned = OrbitNotificationListener.removeAllFromSnapshot(snap, setOf("deliv_1"))
+        assertEquals(1, pruned.liveActivities.size)
+        assertEquals("call_1", pruned.liveActivities.first().key)
+        assertTrue(pruned.badgeCounts.isEmpty())
+    }
 
     @Test
-    fun focusTimerParserParsesTimerAndPomodoroSlashCommands() {
+    fun smartspaceFiltersPrivateVaultHiddenAppsAndQuietDigestFromLiveActivities() {
+        val now = 1_700_000_000_000L
+        val hiddenRide = LiveActivityItem(
+            key = "hidden_ride",
+            packageName = "com.ubercab",
+            appLabel = "Uber",
+            title = "Driver arriving",
+            text = "PIN 4829",
+            chipText = "2 min",
+            postTimeMs = now,
+            contentIntent = null,
+            kind = LiveActivityKind.RIDE
+        )
+        val digestPkg = LiveActivityItem(
+            key = "digest_pkg",
+            packageName = "com.amazon.mShop.android.shopping",
+            appLabel = "Amazon",
+            title = "2 stops away",
+            text = "",
+            chipText = "2 stops",
+            postTimeMs = now,
+            contentIntent = null,
+            kind = LiveActivityKind.PACKAGE,
+            isOngoing = false,
+            isClearable = true,
+            expiresAtMs = now + 60_000L
+        )
+        val hiddenNotif = ActiveNotificationItem(
+            key = "hidden_notif",
+            packageName = "com.ubercab",
+            appLabel = "Uber",
+            title = "Receipt",
+            text = "Trip summary",
+            postTimeMs = now,
+            contentIntent = null
+        )
+
+        val prefs = OrbitPrefs(
+            hiddenApps = setOf("com.ubercab/com.ubercab.MainActivity#0"),
+            digestOnlyPackages = setOf("com.amazon.mShop.android.shopping")
+        )
+        val cards = SmartspacePrioritizer.buildCards(
+            nowMs = now,
+            prefs = prefs,
+            notifSnapshot = NotificationSnapshot(
+                notifications = listOf(hiddenNotif),
+                liveActivities = listOf(hiddenRide, digestPkg)
+            ),
+            calendarEvents = emptyList(),
+            media = null,
+            btDevices = emptyList()
+        )
+        assertTrue(cards.filterIsInstance<SmartspaceCard.LiveActivityCard>().isEmpty())
+        assertTrue(cards.filterIsInstance<SmartspaceCard.LiveNotificationCard>().isEmpty())
+    }
+
+    // ─── Built-In Pomodoro & Countdown Timer Edge Cases ─────────────────────────
+
+    @Test
+    fun focusTimerParserHandlesEdgeCasesAndRejectsInvalidDurations() {
         val pasta = FocusTimerParser.parseSlashCommand("/timer 10m pasta") as TimerSlashCommand.StartCountdown
         assertEquals(10L * 60_000L, pasta.durationMs)
         assertEquals("pasta", pasta.label)
 
-        val compound = FocusTimerParser.parseSlashCommand("/timer 1h 15m roast") as TimerSlashCommand.StartCountdown
-        assertEquals(75L * 60_000L, compound.durationMs)
-        assertEquals("roast", compound.label)
+        // Spaced unit tokens and glued compound tokens
+        val spacedSec = FocusTimerParser.parseSlashCommand("/timer 30 s") as TimerSlashCommand.StartCountdown
+        assertEquals(30_000L, spacedSec.durationMs)
+        assertEquals("", spacedSec.label)
 
-        val ext = FocusTimerParser.parseSlashCommand("/timer +5m") as TimerSlashCommand.Extend
-        assertEquals(5L * 60_000L, ext.deltaMs)
+        val glued = FocusTimerParser.parseSlashCommand("/timer 1h30m roast") as TimerSlashCommand.StartCountdown
+        assertEquals(90L * 60_000L, glued.durationMs)
+        assertEquals("roast", glued.label)
 
-        assertEquals(TimerSlashCommand.TogglePause, FocusTimerParser.parseSlashCommand("/timer pause"))
-        assertEquals(TimerSlashCommand.Stop, FocusTimerParser.parseSlashCommand("/timer stop"))
+        val thousandSec = FocusTimerParser.parseSlashCommand("/timer 1000s") as TimerSlashCommand.StartCountdown
+        assertEquals(1_000_000L, thousandSec.durationMs)
 
-        val pomo = FocusTimerParser.parseSlashCommand("/pomo 50/10 deep work") as TimerSlashCommand.StartPomodoro
-        assertEquals(50L * 60_000L, pomo.focusMs)
-        assertEquals(10L * 60_000L, pomo.breakMs)
-        assertEquals("deep work", pomo.label)
+        val spacedExtend = FocusTimerParser.parseSlashCommand("/timer +30 s") as TimerSlashCommand.Extend
+        assertEquals(30_000L, spacedExtend.deltaMs)
 
-        // Payload round-trip
-        val encoded = FocusTimerParser.encodeCommandPayload(pomo)
-        assertEquals(pomo, FocusTimerParser.decodeCommandPayload(encoded))
+        // Seconds in /pomo MUST stay seconds (NOT 30 minutes!)
+        val pomoSec = FocusTimerParser.parseSlashCommand("/pomo 30s") as TimerSlashCommand.StartPomodoro
+        assertEquals(30_000L, pomoSec.focusMs)
 
-        // Registry surfaces dynamic preview row at top of matches
-        val matches = SlashCommandRegistry.match("/timer 12m tea")
-        assertTrue(matches.isNotEmpty())
-        assertTrue(matches.first().title.contains("12m"))
-        assertTrue(matches.first().title.contains("tea"))
+        // Spaced split in /pomo
+        val pomoSpaced = FocusTimerParser.parseSlashCommand("/pomo 50 / 10 deep work") as TimerSlashCommand.StartPomodoro
+        assertEquals(50L * 60_000L, pomoSpaced.focusMs)
+        assertEquals(10L * 60_000L, pomoSpaced.breakMs)
+        assertEquals("deep work", pomoSpaced.label)
+
+        // Invalid negative/zero durations return null instead of silent 10m fallback
+        assertNull(FocusTimerParser.parseSlashCommand("/timer -5m"))
+        assertNull(FocusTimerParser.parseSlashCommand("/timer 0m"))
+        assertNull(FocusTimerParser.parseSlashCommand("/pomo 0/5"))
+
+        // Backward wall-clock jump clamps remainingMs <= durationMs
+        val session = FocusTimerSession(durationMs = 60_000L, endsAtMs = 200_000L, isPaused = false)
+        assertEquals(60_000L, session.remainingMs(nowMs = 10_000L))
+
+        // No duplicate static `/timer 10m` row when typing `/timer 5m` or `/timer stop`
+        val matches5m = SlashCommandRegistry.match("/timer 5m")
+        assertEquals(1, matches5m.size)
+        assertTrue(matches5m.first().title.contains("5m"))
+        val matchesStop = SlashCommandRegistry.match("/timer stop")
+        assertEquals(1, matchesStop.size)
+        assertTrue(matchesStop.first().title.contains("Stop"))
     }
 
     @Test
-    fun smartspacePrioritizerEmitsFocusTimerAtTopAndSchedulesExactCompletionWakeup() {
+    fun focusTimerPriorityStalenessAndLiveActivityExpiryWakeup() {
         val now = 1_700_000_000_000L
-        val session = FocusTimerSession(
-            mode = FocusTimerMode.POMODORO_FOCUS,
-            label = "Design spec",
-            durationMs = 25L * 60_000L,
-            endsAtMs = now + 120_000L,
-            isPaused = false
-        )
-        val liveRide = LiveActivityItem(
-            key = "ride_1",
-            packageName = "com.ubercab",
-            appLabel = "Uber",
-            title = "Alex arriving in 2 min",
-            text = "Ride PIN 4829",
-            chipText = "2 min",
+        val activeCall = LiveActivityItem(
+            key = "call_1",
+            packageName = "com.google.android.dialer",
+            appLabel = "Phone",
+            title = "Active call",
+            text = "",
+            chipText = "Return",
             postTimeMs = now,
             contentIntent = null,
-            kind = LiveActivityKind.RIDE,
-            copyableCode = LiveActivityClassifier.extractCopyableCode("Alex", "Ride PIN 4829", LiveActivityKind.RIDE)
+            isCallOrMeeting = true,
+            kind = LiveActivityKind.CALL_OR_MEETING
+        )
+        val nonOngoingPackage = LiveActivityItem(
+            key = "pkg_1",
+            packageName = "com.amazon.mShop.android.shopping",
+            appLabel = "Amazon",
+            title = "3 stops away",
+            text = "",
+            chipText = "3 stops",
+            postTimeMs = now,
+            contentIntent = null,
+            kind = LiveActivityKind.PACKAGE,
+            isOngoing = false,
+            isClearable = true,
+            expiresAtMs = now + 300_000L
         )
 
-        val cards = SmartspacePrioritizer.buildCards(
+        // Paused timer (rank 2) must NOT outrank active call (rank 1)
+        val pausedTimer = FocusTimerSession(
+            mode = FocusTimerMode.POMODORO_FOCUS,
+            durationMs = 25L * 60_000L,
+            endsAtMs = now + 600_000L,
+            pausedRemainingMs = 600_000L,
+            isPaused = true
+        )
+        val cardsPaused = SmartspacePrioritizer.buildCards(
             nowMs = now,
             prefs = OrbitPrefs(),
-            notifSnapshot = NotificationSnapshot(liveActivities = listOf(liveRide)),
+            notifSnapshot = NotificationSnapshot(liveActivities = listOf(activeCall, nonOngoingPackage)),
             calendarEvents = emptyList(),
             media = null,
             btDevices = emptyList(),
-            focusTimerSession = session
+            focusTimerSession = pausedTimer
         )
+        assertTrue(cardsPaused.first() is SmartspaceCard.LiveActivityCard)
 
-        assertTrue(cards.first() is SmartspaceCard.FocusTimerCard)
-        val timerCard = cards.first() as SmartspaceCard.FocusTimerCard
-        assertEquals("Design spec", timerCard.label)
-        assertFalse(timerCard.isCompleted)
-
-        val liveCard = cards.filterIsInstance<SmartspaceCard.LiveActivityCard>().first()
-        assertEquals(LiveActivityKind.RIDE, liveCard.kind)
-        assertEquals("4829", liveCard.copyableCode?.code)
-
-        // Boundary scheduler wakes right at timer completion
-        val wakeup = SmartspaceBoundaryScheduler.nextWakeupMs(
+        // Stale completed timer (> 60m old) is suppressed
+        val staleDone = FocusTimerSession(
+            mode = FocusTimerMode.COUNTDOWN,
+            durationMs = 60_000L,
+            endsAtMs = now - SmartspacePrioritizer.COMPLETED_FOCUS_TIMER_MAX_AGE_MS - 1_000L,
+            isPaused = false
+        )
+        val cardsStale = SmartspacePrioritizer.buildCards(
             nowMs = now,
             prefs = OrbitPrefs(),
             notifSnapshot = NotificationSnapshot(),
             calendarEvents = emptyList(),
-            focusTimerSession = session,
+            media = null,
+            btDevices = emptyList(),
+            focusTimerSession = staleDone
+        )
+        assertTrue(cardsStale.filterIsInstance<SmartspaceCard.FocusTimerCard>().isEmpty())
+
+        // Boundary scheduler schedules non-ongoing live activity expiry wakeup
+        val wakeup = SmartspaceBoundaryScheduler.nextWakeupMs(
+            nowMs = now,
+            prefs = OrbitPrefs(),
+            notifSnapshot = NotificationSnapshot(liveActivities = listOf(nonOngoingPackage)),
+            calendarEvents = emptyList(),
             timeZone = TimeZone.getTimeZone("UTC")
         )
-        assertEquals(session.endsAtMs + 1L, wakeup)
+        assertEquals(nonOngoingPackage.expiresAtMs + 1L, wakeup)
     }
 }

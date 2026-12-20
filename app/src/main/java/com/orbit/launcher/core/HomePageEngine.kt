@@ -637,7 +637,8 @@ internal object HomePageEngine {
                 col = 0,
                 row = legacyRow,
                 colSpan = cols,
-                rowSpan = spanH
+                rowSpan = spanH,
+                smartRotateEnabled = widgetStack.smartRotateEnabled
             )
         )
     }

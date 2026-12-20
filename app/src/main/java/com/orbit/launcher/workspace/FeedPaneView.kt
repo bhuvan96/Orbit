@@ -142,6 +142,9 @@ class FeedPaneView @JvmOverloads constructor(
     private var currentFocusMode: FocusMode = FocusMode.ALL
     private var currentFocusTimer: FocusTimerSession? = null
     private var timerTickScheduled = false
+    private val timerStatusBadgeBg = GradientDrawable().apply {
+        cornerRadius = dp(12).toFloat()
+    }
     private var currentNotes: List<QuickNote> = emptyList()
     private var notesSelectionMode = false
     private val selectedNoteIds = LinkedHashSet<String>()
@@ -264,15 +267,35 @@ class FeedPaneView @JvmOverloads constructor(
         runCatching { context.unregisterReceiver(batteryReceiver) }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (feedVisible && windowVisibility == VISIBLE) {
+            renderTimerCard()
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE && feedVisible) {
+            renderTimerCard()
+        } else {
+            cancelFeedTimerTick()
+        }
+    }
+
     override fun onDetachedFromWindow() {
         cancelFeedTimerTick()
         super.onDetachedFromWindow()
     }
 
     private fun scheduleFeedTimerTick() {
-        if (timerTickScheduled || !feedVisible || !isAttachedToWindow) return
+        if (timerTickScheduled || !feedVisible || !isAttachedToWindow || windowVisibility != VISIBLE) return
+        val session = currentFocusTimer ?: return
+        if (session.isPaused) return
+        val remMs = session.remainingMs(System.currentTimeMillis())
+        val delayMs = (remMs % 1000L).let { if (it == 0L) 1000L else it }.coerceIn(50L, 1000L)
         timerTickScheduled = true
-        postDelayed(feedTimerTickRunnable, 1000L)
+        postDelayed(feedTimerTickRunnable, delayMs)
     }
 
     private fun cancelFeedTimerTick() {
@@ -1254,9 +1277,11 @@ class FeedPaneView @JvmOverloads constructor(
         }
         timerStatusBadge.visibility = VISIBLE
         timerStatusBadge.text = if (done) "Done" else FocusTimerParser.formatMmSs(remMs)
-        timerStatusBadge.background = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat()
-            setColor(if (done || !session.isPaused) palette.primaryContainer else palette.surfaceContainerHighest)
+        timerStatusBadgeBg.setColor(
+            if (done || !session.isPaused) palette.primaryContainer else palette.surfaceContainerHighest
+        )
+        if (timerStatusBadge.background !== timerStatusBadgeBg) {
+            timerStatusBadge.background = timerStatusBadgeBg
         }
         timerStatusBadge.setTextColor(
             if (done || !session.isPaused) palette.onPrimaryContainer else palette.onSurfaceVariant

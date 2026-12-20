@@ -94,6 +94,7 @@ import com.orbit.launcher.workspace.TapToMoveOverlay
 import com.orbit.launcher.workspace.WorkspaceActionsCoordinator
 import com.orbit.launcher.workspace.WorkspaceDragController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -125,7 +126,9 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var blurEngine: BlurEngine
     private lateinit var overlayCoordinator: OverlayCoordinator
     private val smartStackOverrides = SmartStackOverrideTracker()
-    private val widgetRoleCache = HashMap<Int, SmartWidgetRole>()
+    private val widgetRoleCache = java.util.concurrent.ConcurrentHashMap<Int, Pair<SmartWidgetRole, String>>()
+    private var lastSmartStackEvalSignature: String = ""
+    private var smartStackEvalJob: Job? = null
     private lateinit var wallpaperDepthEngine: WallpaperDepthEngine
     private lateinit var dragController: WorkspaceDragController
     private lateinit var widgetCoordinator: LauncherWidgetCoordinator
@@ -365,23 +368,29 @@ class LauncherActivity : AppCompatActivity() {
                     touchWindowY = rawY
                 )
             },
-            onWidgetDeletedPermanently = {
+            onWidgetDeletedPermanently = { deletedWidgetId ->
+                widgetRoleCache.remove(deletedWidgetId)
                 // Destroyed AppWidgetIds cannot be resurrected via Undo; clear Edit Mode history.
                 editModeUndoStack.clear()
                 refreshUndoButtons()
             },
-            onManualCycleStack = { widgetItemId, nextIndex ->
+            onManualCycleStack = { widgetItemId, _ ->
                 smartStackOverrides.recordManualSwipe(
                     stackId = widgetItemId,
-                    pinnedIndex = nextIndex,
                     signals = currentSmartStackSignals()
                 )
             },
             onSmartRotateToggled = { widgetItemId, enabled ->
                 if (enabled) {
                     smartStackOverrides.clearOverride(widgetItemId)
-                    rootFrame.post { evaluateSmartStacks(animate = true) }
+                    rootFrame.post { evaluateSmartStacks(animate = true, force = true) }
                 }
+            },
+            onStackWidgetAdded = { widgetItemId ->
+                smartStackOverrides.recordManualSwipe(
+                    stackId = widgetItemId,
+                    signals = currentSmartStackSignals()
+                )
             }
         )
 
@@ -1061,17 +1070,41 @@ class LauncherActivity : AppCompatActivity() {
                 }
                 if (currentPrefs.usageAccessEnabled && UsageAccessSource.hasPermission(this@LauncherActivity)) {
                     lifecycleScope.launch {
+                        val recentLaunchesOrder = graph.store.recentLaunches.value
                         val recentEntries = withContext(Dispatchers.IO) {
                             val entries = UsageAccessSource.getRecentForegroundEntries(this@LauncherActivity, limit = 24)
+                            val launchRank = HashMap<String, Int>(recentLaunchesOrder.size)
+                            recentLaunchesOrder.forEachIndexed { idx, key -> launchRank.putIfAbsent(key, idx) }
                             val byPkg = HashMap<String, AppEntry>()
                             for (app in graph.catalog.snapshot.value.apps) {
-                                if (app.profile == ProfileKind.PERSONAL || app.key.packageName !in byPkg) {
-                                    byPkg[app.key.packageName] = app
+                                val pkg = app.key.packageName
+                                val existing = byPkg[pkg]
+                                if (existing == null) {
+                                    byPkg[pkg] = app
+                                } else {
+                                    val newRank = launchRank[app.key.storageKey] ?: Int.MAX_VALUE
+                                    val oldRank = launchRank[existing.key.storageKey] ?: Int.MAX_VALUE
+                                    val preferNew = when {
+                                        newRank != oldRank -> newRank < oldRank
+                                        else -> app.profile == ProfileKind.PERSONAL && existing.profile != ProfileKind.PERSONAL
+                                    }
+                                    if (preferNew) byPkg[pkg] = app
                                 }
                             }
                             entries.mapNotNull { item ->
                                 byPkg[item.packageName]?.key?.storageKey?.let { key -> key to item.lastForegroundMs }
                             }
+                        }
+                        if (!graph.store.prefs.value.usageAccessEnabled) {
+                            UsageAccessSource.clearCache()
+                            if (usageRecentEntries.isNotEmpty()) {
+                                usageRecentEntries = emptyList()
+                                latestRenderPayload?.let { payload ->
+                                    renderDock(payload, filteredBadgesFor(payload))
+                                    drawerDataDirty = true
+                                }
+                            }
+                            return@launch
                         }
                         if (recentEntries != usageRecentEntries) {
                             usageRecentEntries = recentEntries
@@ -1081,10 +1114,13 @@ class LauncherActivity : AppCompatActivity() {
                             }
                         }
                     }
-                } else if (usageRecentEntries.isNotEmpty()) {
-                    usageRecentEntries = emptyList()
+                } else {
+                    UsageAccessSource.clearCache()
+                    if (usageRecentEntries.isNotEmpty()) {
+                        usageRecentEntries = emptyList()
+                    }
                 }
-                evaluateSmartStacks(animate = true)
+                evaluateSmartStacks(animate = true, force = true)
             }
             pendingPostFrameStartRunnable = startRunnable
             rootFrame.post(startRunnable)
@@ -1116,6 +1152,8 @@ class LauncherActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         graph.mindfulTimer.setHomeVisible(true)
+        graph.focusTimer.setHomeVisible(true)
+        syncSmartspaceTimerHostActive()
         if (isFeedVisibleNow()) {
             flushFeedDataIfNeeded()
             feedPane.onFeedVisible()
@@ -1128,6 +1166,9 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onStop() {
         cancelPendingPostFrameActivation()
+        smartStackEvalJob?.cancel()
+        smartStackEvalJob = null
+        homePageViews.values.forEach { it.smartspaceView.setHostActive(false) }
         if (::dragController.isInitialized) dragController.cancelDrag()
         if (::privateVaultController.isInitialized) privateVaultController.lock()
         if (::overlayCoordinator.isInitialized) {
@@ -1146,6 +1187,7 @@ class LauncherActivity : AppCompatActivity() {
             graph.smartspace.onInactive()
         }
         graph.mindfulTimer.setHomeVisible(false)
+        graph.focusTimer.setHomeVisible(false)
         if (notifUiActivated) {
             notifUiActivated = false
             OrbitNotificationListener.setUiActive(false)
@@ -1669,6 +1711,7 @@ class LauncherActivity : AppCompatActivity() {
                     pageIndicatorView.setState(currentHomePageCount, indicatorIdx)
                 }
                 syncEditCardMetadata()
+                syncSmartspaceTimerHostActive()
                 updateHomeGestureExclusion()
             }
 
@@ -1744,7 +1787,6 @@ class LauncherActivity : AppCompatActivity() {
         view.onCycleWidgetItem = { widgetItemId, nextIndex ->
             smartStackOverrides.recordManualSwipe(
                 stackId = widgetItemId,
-                pinnedIndex = nextIndex,
                 signals = currentSmartStackSignals()
             )
             val prefs = graph.store.prefs.value
@@ -2484,11 +2526,23 @@ class LauncherActivity : AppCompatActivity() {
         )
     }
 
-    private fun resolveWidgetRole(appWidgetId: Int): SmartWidgetRole {
+    private fun syncSmartspaceTimerHostActive() {
+        val started = !isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        val hasOverlay = ::overlayCoordinator.isInitialized && hasAnyOverlayOpen()
+        val onFeed = ::pager.isInitialized && isFeedVisibleNow()
+        val curHomeIdx = if (::pager.isInitialized) currentHomePageIndex() else 0
+        val activePageId = currentPagerPageIds.getOrNull(curHomeIdx)
+        homePageViews.forEach { (pageId, pageView) ->
+            pageView.smartspaceView.setHostActive(started && !hasOverlay && !onFeed && pageId == activePageId)
+        }
+    }
+
+    private fun resolveWidgetRoleIo(appWidgetId: Int): Pair<SmartWidgetRole, String> {
         widgetRoleCache[appWidgetId]?.let { return it }
         val info = runCatching { graph.widgetManager.getAppWidgetInfo(appWidgetId) }.getOrNull()
-        val pkg = info?.provider?.packageName.orEmpty()
-        val label = runCatching { info?.loadLabel(packageManager).orEmpty() }.getOrDefault("")
+            ?: return SmartWidgetRole.ESSENTIALS to "" // Do not permanently cache transient null provider info
+        val pkg = info.provider?.packageName.orEmpty()
+        val label = runCatching { info.loadLabel(packageManager).orEmpty() }.getOrDefault("")
         var appName = ""
         var appCategory = -1
         if (pkg.isNotEmpty()) {
@@ -2504,11 +2558,77 @@ class LauncherActivity : AppCompatActivity() {
             widgetLabel = label,
             appCategory = appCategory
         )
-        widgetRoleCache[appWidgetId] = role
-        return role
+        val resolved = role to pkg
+        widgetRoleCache[appWidgetId] = resolved
+        return resolved
     }
 
-    private fun evaluateSmartStacks(animate: Boolean) {
+    private fun evaluateSmartStacks(animate: Boolean, force: Boolean = false) {
+        if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (hasActiveEditMode() || (::dragController.isInitialized && dragController.isDragging)) return
+
+        val prefs = graph.store.prefs.value
+        val layout = graph.store.layout.value
+        val pages = layout.effectivePages()
+        if (pages.isEmpty()) return
+
+        val cols = prefs.gridColumns.coerceIn(3, 6)
+        val primaryIdx = layout.primaryPageIndex()
+        val nowMs = System.currentTimeMillis()
+        val signals = currentSmartStackSignals(nowMs)
+
+        val calHour = java.util.Calendar.getInstance(signals.timeZone).apply { timeInMillis = nowMs }
+            .get(java.util.Calendar.HOUR_OF_DAY)
+        val allStackIds = HashSet<String>()
+        val allWidgetIds = HashSet<Int>()
+        val candidateStacks = ArrayList<Triple<Int, String, HomeWidgetItem>>()
+        pages.forEachIndexed { pageIdx, page ->
+            val rows = page.gridRows(pageIdx == primaryIdx, prefs.gridRows)
+            val widgets = page.effectiveWidgets(cols, rows)
+            for (w in widgets) {
+                allWidgetIds += w.widgetIds
+                if (w.widgetIds.size >= 2) {
+                    allStackIds += w.id
+                    if (w.smartRotateEnabled) {
+                        candidateStacks += Triple(pageIdx, page.id, w)
+                    }
+                }
+            }
+        }
+        smartStackOverrides.pruneRetaining(allStackIds)
+        widgetRoleCache.keys.removeIf { it !in allWidgetIds }
+
+        if (candidateStacks.isEmpty()) return
+
+        val contextSig = "${signals.imminentOrActiveMeetingId}|${signals.mediaPlayingPackage}|" +
+            "${signals.bluetoothAudioConnected}|${signals.hasRainOrWeatherAlert}|${signals.focusMode}|" +
+            "$calHour|${candidateStacks.size}"
+        if (!force && contextSig == lastSmartStackEvalSignature) return
+        lastSmartStackEvalSignature = contextSig
+
+        val missingIds = candidateStacks
+            .asSequence()
+            .flatMap { it.third.widgetIds.asSequence() }
+            .filter { !widgetRoleCache.containsKey(it) }
+            .distinct()
+            .toList()
+
+        if (missingIds.isNotEmpty()) {
+            smartStackEvalJob?.cancel()
+            smartStackEvalJob = lifecycleScope.launch {
+                withContext(Dispatchers.IO) {
+                    for (id in missingIds) {
+                        resolveWidgetRoleIo(id)
+                    }
+                }
+                applySmartStackEvaluation(animate = animate)
+            }
+        } else {
+            applySmartStackEvaluation(animate = animate)
+        }
+    }
+
+    private fun applySmartStackEvaluation(animate: Boolean) {
         if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         if (hasActiveEditMode() || (::dragController.isInitialized && dragController.isDragging)) return
 
@@ -2531,7 +2651,12 @@ class LauncherActivity : AppCompatActivity() {
                 if (!w.smartRotateEnabled || w.widgetIds.size < 2) continue
                 if (pageView?.isWidgetStackInteracting(w.id) == true) continue
                 val descriptors = w.widgetIds.map { id ->
-                    SmartStackWidgetDescriptor(id, resolveWidgetRole(id))
+                    val cached = widgetRoleCache[id]
+                    SmartStackWidgetDescriptor(
+                        appWidgetId = id,
+                        role = cached?.first ?: SmartWidgetRole.ESSENTIALS,
+                        packageName = cached?.second.orEmpty()
+                    )
                 }
                 val decision = SmartWidgetStackEngine.evaluateStack(
                     widgets = descriptors,
@@ -2664,6 +2789,7 @@ class LauncherActivity : AppCompatActivity() {
         ::overlayCoordinator.isInitialized && overlayCoordinator.hasAnyOpen()
 
     private fun updateHomeGestureExclusion() {
+        syncSmartspaceTimerHostActive()
         val w = rootFrame.width
         val h = rootFrame.height
         if (w <= 0 || h <= 0) return
