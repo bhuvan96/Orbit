@@ -723,5 +723,100 @@ class Phase9EnginesTest {
         // Snippet prefix completion
         val snippets = listOf(SearchResult.SnippetResult("snip_1", TextSnippet("1", "zoom", "Zoom", "https://zoom.us")))
         assertEquals("om", InlineCompletionResolver.resolveSuffix(";zo", snippets))
+
+        // Suggestion fill preserves explicit ? and g prefixes
+        assertEquals("? best pizza near me", InlineCompletionResolver.formatFilledSuggestion("? best piz", "best pizza near me"))
+        assertEquals("g best pizza near me", InlineCompletionResolver.formatFilledSuggestion("g best piz", "best pizza near me"))
+        assertEquals("best pizza near me", InlineCompletionResolver.formatFilledSuggestion("best piz", "best pizza near me"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun hiddenPrivateVaultAppsNeverTriggerAutoGoogleSuggestAndGPrefixMatchesQuestionPrefix() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val signalApp = AppEntry(
+            key = AppKey("org.thoughtcrime.securesms", "RoutingActivity", 0L),
+            label = "Signal",
+            normalizedLabel = "signal",
+            initials = "s",
+            packageTokens = listOf("thoughtcrime", "securesms"),
+            componentName = ComponentName("org.thoughtcrime.securesms", "RoutingActivity"),
+            user = null,
+            profile = ProfileKind.PERSONAL
+        )
+        val doorDashApp = AppEntry(
+            key = AppKey("com.dd.doordash", "MainActivity", 0L),
+            label = "DoorDash",
+            normalizedLabel = "doordash",
+            initials = "dd",
+            packageTokens = listOf("dd", "doordash"),
+            componentName = ComponentName("com.dd.doordash", "MainActivity"),
+            user = null,
+            profile = ProfileKind.PERSONAL
+        )
+        var lastGoogleOnlyFlag: Boolean? = null
+        val deferredOnline = object : AsyncSearchProvider {
+            override val isDeferredOnline: Boolean = true
+            override suspend fun search(query: String): List<SearchResult> = emptyList()
+            override suspend fun searchDeferred(
+                query: String,
+                matchedAppPackages: Set<String>,
+                googleOnlyResult: Boolean
+            ): List<SearchResult> {
+                lastGoogleOnlyFlag = googleOnlyResult
+                val trimmed = query.trim()
+                return when {
+                    trimmed.startsWith("g ", ignoreCase = true) -> listOf(
+                        SearchResult.WebSuggestion("gsug_g1", "doordash promo")
+                    )
+                    googleOnlyResult && trimmed.length >= 4 -> listOf(
+                        SearchResult.WebSuggestion("gsug_auto", "$trimmed leaked")
+                    )
+                    else -> emptyList()
+                }
+            }
+        }
+
+        val engine = CommandPaletteEngine(
+            scope = this,
+            asyncProviders = listOf(deferredOnline),
+            appsProvider = { listOf(signalApp, doorDashApp) },
+            launchCountsProvider = { emptyMap() },
+            hiddenAppsProvider = { setOf(signalApp.key.storageKey) },
+            backgroundDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            asyncDebounceMs = 0L
+        )
+
+        // 1. Typing hidden app name ("signal") must NOT trigger auto Google Suggest
+        var latest: List<SearchResult> = emptyList()
+        engine.search("signal") { latest = it }
+        advanceUntilIdle()
+        assertEquals(false, lastGoogleOnlyFlag)
+        assertEquals(0, latest.count { it is SearchResult.AppResult })
+        assertEquals(0, latest.count { it is SearchResult.WebSuggestion })
+
+        // 2. Explicit `g doordash` skips local DoorDash app and runs strictly as prioritized Google Search + suggestions
+        engine.search("g doordash") { latest = it }
+        assertEquals(1, latest.size)
+        val primaryG = latest.first() as SearchResult.WebSearch
+        assertEquals("doordash", primaryG.query)
+        assertTrue(primaryG.prioritized)
+        advanceUntilIdle()
+        assertEquals(0, latest.count { it is SearchResult.AppResult })
+        assertEquals(1, latest.count { it is SearchResult.WebSuggestion })
+    }
+
+    @Test
+    fun suggestFailureBackoffTriggersAfterConsecutiveFailuresAndExpires() {
+        val t0 = 1_000_000L
+        assertFalse(OnlineCachePolicy.isSuggestInBackoff(0, 0L, t0))
+        // Single transient failure does not trip the circuit breaker
+        assertFalse(OnlineCachePolicy.isSuggestInBackoff(1, t0, t0 + 5_000L))
+        // Two consecutive failures trip backoff for 45 seconds
+        assertTrue(OnlineCachePolicy.isSuggestInBackoff(2, t0, t0 + 10_000L))
+        assertTrue(OnlineCachePolicy.isSuggestInBackoff(3, t0, t0 + OnlineCachePolicy.SUGGEST_FAILURE_BACKOFF_MS - 1L))
+        // Expires cleanly once 45 seconds have elapsed
+        assertFalse(OnlineCachePolicy.isSuggestInBackoff(2, t0, t0 + OnlineCachePolicy.SUGGEST_FAILURE_BACKOFF_MS))
     }
 }

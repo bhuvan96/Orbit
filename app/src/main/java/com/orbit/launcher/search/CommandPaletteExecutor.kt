@@ -102,16 +102,6 @@ internal class CommandPaletteExecutor(
                 Toast.makeText(context, "Copied ;${item.snippet.trigger}", Toast.LENGTH_SHORT).show()
                 onClose()
             }
-            is SearchResult.InstantAnswer -> {
-                if (!item.url.isNullOrBlank()) {
-                    appLauncher?.safeStartIntent(Intent(Intent.ACTION_VIEW, Uri.parse(item.url)))
-                } else {
-                    val cm = context.getSystemService(ClipboardManager::class.java)
-                    cm?.setPrimaryClip(ClipData.newPlainText(item.title, item.summary))
-                    Toast.makeText(context, "Copied answer", Toast.LENGTH_SHORT).show()
-                }
-                onClose()
-            }
             is SearchResult.SystemCommand -> {
                 val jumpIdx = SlashCommandRegistry.parseJumpPageIndex(item.commandId)
                 when {

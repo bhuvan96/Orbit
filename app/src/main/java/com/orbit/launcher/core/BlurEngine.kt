@@ -68,21 +68,24 @@ class BlurEngine(
         ) {
             lastWindowBlurPx = winBlurPx
             val wm = activity.getSystemService(WindowManager::class.java)
-            if (wm != null && wm.isCrossWindowBlurEnabled) {
+            val crossWindowEnabled = wm != null && wm.isCrossWindowBlurEnabled
+            if (crossWindowEnabled && winBlurPx > 0) {
                 runCatching {
                     val window = activity.window
                     val lp = window.attributes
-                    if (winBlurPx > 0) {
-                        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                        lp.blurBehindRadius = winBlurPx
-                        window.attributes = lp
-                        blurFlagApplied = true
-                    } else if (blurFlagApplied) {
-                        lp.blurBehindRadius = 0
-                        lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-                        window.attributes = lp
-                        blurFlagApplied = false
-                    }
+                    lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    lp.blurBehindRadius = winBlurPx
+                    window.attributes = lp
+                    blurFlagApplied = true
+                }
+            } else if (blurFlagApplied) {
+                runCatching {
+                    val window = activity.window
+                    val lp = window.attributes
+                    lp.blurBehindRadius = 0
+                    lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                    window.attributes = lp
+                    blurFlagApplied = false
                 }
             }
         }

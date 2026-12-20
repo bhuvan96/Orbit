@@ -190,14 +190,6 @@ internal class CommandPaletteAdapter(
                     pill.text = "Copy"
                     pill.visibility = View.VISIBLE
                 }
-                is SearchResult.InstantAnswer -> {
-                    setGlyph(R.drawable.ic_sparkle, palette)
-                    title.text = item.title
-                    subtitle.maxLines = 3
-                    subtitle.text = "${item.summary} (${item.sourceLabel})"
-                    pill.text = if (!item.url.isNullOrBlank()) "Read" else "Copy"
-                    pill.visibility = View.VISIBLE
-                }
                 is SearchResult.SystemCommand -> {
                     setGlyph(commandGlyphRes(item.commandId), palette)
                     title.text = item.title

@@ -14,6 +14,7 @@ import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.TouchDelegate
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
@@ -271,6 +272,30 @@ class SmartspaceView @JvmOverloads constructor(
         applyPalette(palette)
     }
 
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        updateWeatherTouchDelegate()
+    }
+
+    private fun updateWeatherTouchDelegate() {
+        if (weatherHeaderRow.visibility != VISIBLE || weatherHeaderRow.width <= 0 || weatherHeaderRow.height <= 0) {
+            if (touchDelegate != null) touchDelegate = null
+            return
+        }
+        val minHitPx = dp(48)
+        val rect = Rect()
+        weatherHeaderRow.getHitRect(rect)
+        if (rect.height() < minHitPx) {
+            val extra = minHitPx - rect.height()
+            // Expand upward into Smartspace top padding so we reach 48dp without stealing taps from dateLine below
+            rect.top = (rect.top - extra).coerceAtLeast(0)
+            val maxBottom = if (dateLine.visibility == VISIBLE) dateLine.top else rect.bottom + extra
+            val remaining = (minHitPx - rect.height()).coerceAtLeast(0)
+            rect.bottom = (rect.bottom + remaining).coerceAtMost(maxBottom)
+        }
+        touchDelegate = TouchDelegate(rect, weatherHeaderRow)
+    }
+
     fun refreshDateHeader() {
         val formatted = SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date())
         if (dateLine.text?.toString() != formatted) {
@@ -386,6 +411,7 @@ class SmartspaceView @JvmOverloads constructor(
         val weather = weatherHeader
         if (weather == null) {
             weatherHeaderRow.visibility = GONE
+            if (touchDelegate != null) touchDelegate = null
             return
         }
         val line = buildList {
@@ -394,11 +420,12 @@ class SmartspaceView @JvmOverloads constructor(
             if (weather.detailLabel.isNotBlank() && weather.detailLabel != "Tap to refresh") {
                 add(weather.detailLabel)
             }
-        }.joinToString(" · ")
+        }.joinToString(" • ")
         weatherHeaderText.text = line
         weatherHeaderRow.contentDescription =
             "${weather.temperatureLabel} ${weather.conditionLabel} in ${weather.locationLabel}. Tap to refresh weather."
         weatherHeaderRow.visibility = VISIBLE
+        post { updateWeatherTouchDelegate() }
     }
 
     fun resetToTopPriority() {
@@ -757,17 +784,8 @@ class SmartspaceView @JvmOverloads constructor(
                 }
             }
 
-            is SmartspaceCard.WeatherCard -> {
-                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_weather))
-                titleView.text = "${card.temperatureLabel} • ${card.conditionLabel}"
-                subtitleView.text = card.detailLabel
-                subtitleView.visibility = VISIBLE
-                pillContainer.contentDescription = "${card.temperatureLabel} ${card.conditionLabel} in ${card.locationLabel}. Tap to refresh."
-                pillContainer.setOnClickListener {
-                    OrbitUi.haptic(it, HapticPreset.TICK)
-                    onRefreshWeather?.invoke()
-                }
-            }
+            // Weather is always extracted into weatherHeaderRow above day & date in submitCards().
+            is SmartspaceCard.WeatherCard -> Unit
 
             is SmartspaceCard.UpcomingEventCard -> {
                 iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_calendar))

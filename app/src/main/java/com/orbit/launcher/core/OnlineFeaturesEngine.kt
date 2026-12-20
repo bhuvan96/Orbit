@@ -41,6 +41,8 @@ object OnlineCachePolicy {
     const val WEATHER_TTL_MS: Long = 45L * 60L * 1000L // 45 minutes
     const val FX_TTL_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
     const val FAILURE_BACKOFF_MS: Long = 10L * 60L * 1000L // 10 minutes
+    const val SUGGEST_FAILURE_BACKOFF_MS: Long = 45L * 1000L // 45 seconds after consecutive failures
+    const val SUGGEST_FAILURE_THRESHOLD: Int = 2
     const val PASSIVE_LOCATION_MAX_AGE_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
 
     /** Rounds latitude/longitude to 2 decimals (~1.1 km neighborhood grid) before leaving device. */
@@ -58,6 +60,12 @@ object OnlineCachePolicy {
 
     fun isInBackoff(lastFailureMs: Long, nowMs: Long): Boolean {
         return lastFailureMs > 0L && (nowMs - lastFailureMs) < FAILURE_BACKOFF_MS
+    }
+
+    fun isSuggestInBackoff(consecutiveFailures: Int, lastFailureMs: Long, nowMs: Long): Boolean {
+        return consecutiveFailures >= SUGGEST_FAILURE_THRESHOLD &&
+            lastFailureMs > 0L &&
+            (nowMs - lastFailureMs) < SUGGEST_FAILURE_BACKOFF_MS
     }
 
     fun canPerformNetworkCall(
@@ -237,6 +245,12 @@ class OnlineFeaturesEngine(
 
     @Volatile
     private var lastFxFailureMs: Long = 0L
+
+    @Volatile
+    private var lastSuggestFailureMs: Long = 0L
+
+    @Volatile
+    private var consecutiveSuggestFailures: Int = 0
 
     fun hasCoarseLocationPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -515,11 +529,25 @@ class OnlineFeaturesEngine(
                 return@withContext cached.second.take(limit)
             }
         }
+        if (OnlineCachePolicy.isSuggestInBackoff(consecutiveSuggestFailures, lastSuggestFailureMs, now)) {
+            return@withContext emptyList()
+        }
 
         val lang = Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "en"
         val encoded = URLEncoder.encode(clean, "UTF-8")
         val url = "https://suggestqueries.google.com/complete/search?client=chrome&hl=$lang&ie=utf-8&oe=utf-8&q=$encoded"
-        val body = httpGet(url) ?: return@withContext emptyList()
+        val body = httpGet(url)
+        if (body == null) {
+            synchronized(suggestCacheLock) {
+                consecutiveSuggestFailures = (consecutiveSuggestFailures + 1).coerceAtMost(10)
+                lastSuggestFailureMs = System.currentTimeMillis()
+            }
+            return@withContext emptyList()
+        }
+        synchronized(suggestCacheLock) {
+            consecutiveSuggestFailures = 0
+            lastSuggestFailureMs = 0L
+        }
         val parsed = GoogleSuggestParser.parse(body, originalQuery = clean, limit = limit)
         if (parsed.isNotEmpty()) {
             synchronized(suggestCacheLock) {
@@ -611,7 +639,7 @@ class OnlinePaletteAsyncProvider(
             return onlineEngine.fetchGoogleSuggestions(prompt)
         }
 
-        // 3. Live currency conversion when cache was missing or stale
+        // 3. Live currency conversion when cache was missing or stale (never fall through to Google Suggest)
         if (ExpressionEngine.isCurrencyQuery(trimmed)) {
             val before = store.fxCache.value
             val now = System.currentTimeMillis()
@@ -628,6 +656,7 @@ class OnlinePaletteAsyncProvider(
                     )
                 )
             }
+            return emptyList()
         }
 
         // 4. Automatic Google Search suggestions when >= 4 characters and Google is the ONLY result

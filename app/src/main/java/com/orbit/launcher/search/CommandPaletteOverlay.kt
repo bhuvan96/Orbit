@@ -131,7 +131,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         },
         onFillSuggestion = { suggestion ->
             val current = inputField.text?.toString().orEmpty()
-            val filled = if (current.trimStart().startsWith("?")) "? $suggestion" else suggestion
+            val filled = InlineCompletionResolver.formatFilledSuggestion(current, suggestion)
             inputField.setText(filled)
             inputField.setSelection(filled.length)
             inputField.requestFocus()

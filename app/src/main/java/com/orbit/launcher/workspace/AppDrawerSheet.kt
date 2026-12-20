@@ -16,7 +16,6 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -51,6 +50,8 @@ import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.search.CommandPaletteAdapter
 import com.orbit.launcher.search.CommandPaletteEngine
 import com.orbit.launcher.search.CommandPaletteExecutor
+import com.orbit.launcher.search.InlineCompletionResolver
+import com.orbit.launcher.search.InlineGhostEditText
 import com.orbit.launcher.search.QuickCaptureStore
 import com.orbit.launcher.search.SearchResult
 import kotlin.math.abs
@@ -97,7 +98,7 @@ class AppDrawerSheet @JvmOverloads constructor(
     private val profileRow = LinearLayout(context)
     private val searchRow = LinearLayout(context)
     private val searchIcon = ImageView(context)
-    private val searchInput = EditText(context)
+    private val searchInput = InlineGhostEditText(context)
     private val slashBtn = TextView(context)
     private val clearSearchBtn = ImageView(context)
     private val settingsBtn = ImageView(context)
@@ -128,6 +129,7 @@ class AppDrawerSheet @JvmOverloads constructor(
     private var frequentEntries: List<AppEntry> = emptyList()
     private var currentSearchResults: List<SearchResult> = emptyList()
     private var lastSearchQuery: String = ""
+    private var lastInlineCompletion: String? = null
     private var lastAppliedThemeKey: Int = 0
     private var lastProfileChipKey: Int = 0
 
@@ -199,6 +201,13 @@ class AppDrawerSheet @JvmOverloads constructor(
         onPinShortcutResult = { result ->
             onPinShortcut?.invoke(result.shortcut)
             close()
+        },
+        onFillSuggestion = { suggestion ->
+            val current = searchInput.text?.toString().orEmpty()
+            val filled = InlineCompletionResolver.formatFilledSuggestion(current, suggestion)
+            searchInput.setText(filled)
+            searchInput.setSelection(filled.length)
+            searchInput.requestFocus()
         }
     )
 
@@ -589,6 +598,8 @@ class AppDrawerSheet @JvmOverloads constructor(
         searchAdapter.submit(emptyList())
         searchAppsRow.removeAllViews()
         searchAppsCard.visibility = GONE
+        lastInlineCompletion = null
+        searchInput.setGhostSuffix(null)
         if (!searchInput.text.isNullOrEmpty()) {
             searchInput.setText("")
         }
@@ -643,6 +654,7 @@ class AppDrawerSheet @JvmOverloads constructor(
         searchIcon.setColorFilter(palette.primary)
         searchInput.setTextColor(palette.onSurface)
         searchInput.setHintTextColor(palette.onSurfaceVariant)
+        searchInput.setGhostColor((0x84 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
         slashBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(12).toFloat(), palette)
         slashBtn.setTextColor(palette.primary)
         clearSearchBtn.setColorFilter(palette.onSurfaceVariant)
@@ -1033,6 +1045,8 @@ class AppDrawerSheet @JvmOverloads constructor(
         if (query.isBlank()) {
             commandEngine?.cancel()
             currentSearchResults = emptyList()
+            lastInlineCompletion = null
+            searchInput.setGhostSuffix(null)
             searchAdapter.submit(emptyList())
             searchAppsRow.removeAllViews()
             searchAppsCard.visibility = GONE
@@ -1045,6 +1059,14 @@ class AppDrawerSheet @JvmOverloads constructor(
 
     private fun renderInlineSearchResults(results: List<SearchResult>) {
         currentSearchResults = results
+        val rawInput = searchInput.text?.toString().orEmpty()
+        val suffix = InlineCompletionResolver.resolveSuffix(
+            rawInput = rawInput,
+            results = results,
+            previousFullCompletion = lastInlineCompletion
+        )
+        lastInlineCompletion = if (suffix != null) rawInput + suffix else null
+        searchInput.setGhostSuffix(suffix)
         val appHits = results.filterIsInstance<SearchResult.AppResult>()
         val topAppStrip = appHits.take(4)
         val overflowApps = if (appHits.size > 4) appHits.drop(4) else emptyList()

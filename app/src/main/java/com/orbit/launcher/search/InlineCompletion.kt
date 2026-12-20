@@ -8,7 +8,10 @@ import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.widget.EditText
+import kotlin.math.abs
 
 /**
  * Pure Kotlin Spotlight-style inline ghost completion resolver.
@@ -16,6 +19,16 @@ import android.widget.EditText
  * the untyped suffix of the highest-priority prefix match (e.g. `"doo"` + `"DoorDash"` -> `"rDash"`).
  */
 object InlineCompletionResolver {
+
+    /** Preserves explicit `? ` or `g ` prefixes when filling a Google suggestion into the input bar. */
+    fun formatFilledSuggestion(currentInput: String, suggestion: String): String {
+        val trimmedStart = currentInput.trimStart()
+        return when {
+            trimmedStart.startsWith("?") -> "? $suggestion"
+            trimmedStart.startsWith("g ", ignoreCase = true) -> "g $suggestion"
+            else -> suggestion
+        }
+    }
 
     fun resolveSuffix(
         rawInput: String,
@@ -137,8 +150,14 @@ class InlineGhostEditText @JvmOverloads constructor(
 ) : EditText(context, attrs) {
 
     private val ghostPaint = TextPaint()
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var ghostSuffix: String? = null
     private var ghostColor: Int = 0x80888888.toInt()
+    private var lastGhostStartX: Float = -1f
+    private var lastGhostEndX: Float = -1f
+    private var touchDownX: Float = 0f
+    private var touchDownY: Float = 0f
+    private var touchDownOnGhost: Boolean = false
 
     fun setGhostColor(color: Int) {
         if (ghostColor != color) {
@@ -151,6 +170,10 @@ class InlineGhostEditText @JvmOverloads constructor(
         val normalized = suffix?.takeIf { it.isNotEmpty() }
         if (ghostSuffix != normalized) {
             ghostSuffix = normalized
+            if (normalized == null) {
+                lastGhostStartX = -1f
+                lastGhostEndX = -1f
+            }
             invalidate()
         }
     }
@@ -161,6 +184,8 @@ class InlineGhostEditText @JvmOverloads constructor(
         if (current.isEmpty()) return false
         val full = current + suffix
         ghostSuffix = null
+        lastGhostStartX = -1f
+        lastGhostEndX = -1f
         setText(full)
         setSelection(full.length)
         return true
@@ -171,6 +196,42 @@ class InlineGhostEditText @JvmOverloads constructor(
         if (ghostSuffix != null) {
             invalidate()
         }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchDownX = event.x
+                touchDownY = event.y
+                val contentX = event.x + scrollX
+                touchDownOnGhost = !ghostSuffix.isNullOrEmpty() &&
+                    isCursorAtEnd() &&
+                    lastGhostStartX >= 0f &&
+                    lastGhostEndX > lastGhostStartX &&
+                    contentX >= lastGhostStartX
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (touchDownOnGhost &&
+                    (abs(event.x - touchDownX) > touchSlop || abs(event.y - touchDownY) > touchSlop)
+                ) {
+                    touchDownOnGhost = false
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (touchDownOnGhost) {
+                    touchDownOnGhost = false
+                    val handled = super.onTouchEvent(event)
+                    if (!ghostSuffix.isNullOrEmpty() && isCursorAtEnd()) {
+                        acceptGhostSuffix()
+                    }
+                    return handled
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                touchDownOnGhost = false
+            }
+        }
+        return super.onTouchEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -190,6 +251,8 @@ class InlineGhostEditText @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        lastGhostStartX = -1f
+        lastGhostEndX = -1f
         val suffix = ghostSuffix ?: return
         val currentText = text ?: return
         val textLen = currentText.length
@@ -216,6 +279,8 @@ class InlineGhostEditText @JvmOverloads constructor(
         val ellipsized = TextUtils.ellipsize(suffix, ghostPaint, availableWidth, TextUtils.TruncateAt.END)
         if (ellipsized.isNotEmpty()) {
             canvas.drawText(ellipsized, 0, ellipsized.length, textEndX, baselineY, ghostPaint)
+            lastGhostStartX = textEndX
+            lastGhostEndX = textEndX + ghostPaint.measureText(ellipsized, 0, ellipsized.length)
         }
     }
 }

@@ -167,14 +167,16 @@ class CommandPaletteEngine(
             .mapTo(HashSet()) { it.entry.key.packageName }
 
         val hiddenPkgs = hiddenPackages()
-        val isExplicitQuestion = trimmed.startsWith("?")
-        val localProviders = if (isExplicitQuestion) {
+        val isExplicitWebOnly = trimmed.startsWith("?") || trimmed.startsWith("g ", ignoreCase = true)
+        val localProviders = if (isExplicitWebOnly) {
             emptyList()
         } else {
             asyncProviders.filter { !it.isDeferredOnline }
         }
         val onlineProviders = asyncProviders.filter { it.isDeferredOnline }
         if (localProviders.isEmpty() && onlineProviders.isEmpty()) return
+
+        val matchesHidden = !isExplicitWebOnly && matchesHiddenApp(trimmed)
 
         asyncJob = scope.launch(backgroundDispatcher) {
             if (asyncDebounceMs > 0L) {
@@ -211,7 +213,9 @@ class CommandPaletteEngine(
             }
 
             if (onlineProviders.isEmpty()) return@launch
-            val googleOnly = localCombined.isNotEmpty() && localCombined.all { it is SearchResult.WebSearch }
+            val googleOnly = !matchesHidden &&
+                localCombined.isNotEmpty() &&
+                localCombined.all { it is SearchResult.WebSearch }
             val onlineItems = coroutineScope {
                 onlineProviders.map { provider ->
                     async {
@@ -228,6 +232,23 @@ class CommandPaletteEngine(
                     onResults(sortAndBudget(localCombined + onlineItems))
                 }
             }
+        }
+    }
+
+    private fun matchesHiddenApp(query: String): Boolean {
+        val hidden = hiddenAppsProvider()
+        if (hidden.isEmpty()) return false
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return false
+        val aliases = aliasesProvider()
+        return appsProvider().any { app ->
+            if (app.key.storageKey !in hidden) return@any false
+            val label = app.normalizedLabel
+            val alias = aliases[app.key.storageKey]?.lowercase().orEmpty()
+            label.startsWith(q) ||
+                label.contains(q) ||
+                (alias.isNotEmpty() && (alias.startsWith(q) || alias.contains(q))) ||
+                app.packageTokens.any { it.startsWith(q) }
         }
     }
 
@@ -282,9 +303,10 @@ class CommandPaletteEngine(
 
         // Quick-capture (`n ...` or `t ...`)
         val trimmedStart = query.trimStart()
-        // Explicit `? <prompt>` mode: direct Google Search + live Google suggestions (not limited to Wikipedia)
-        if (trimmedStart.startsWith("?")) {
-            val body = trimmedStart.substring(1).trim()
+        // Explicit `? <prompt>` or `g <prompt>` mode: direct Google Search + live Google suggestions
+        if (trimmedStart.startsWith("?") || trimmedStart.startsWith("g ", ignoreCase = true)) {
+            val prefixLen = if (trimmedStart.startsWith("?")) 1 else 2
+            val body = trimmedStart.substring(prefixLen).trim()
             if (body.isNotEmpty()) {
                 out += SearchResult.WebSearch(
                     id = "web_$body",
@@ -297,7 +319,6 @@ class CommandPaletteEngine(
 
         val isNote = trimmedStart.startsWith("n ", ignoreCase = true)
         val isTask = trimmedStart.startsWith("t ", ignoreCase = true)
-        val isExplicitGoogle = trimmedStart.startsWith("g ", ignoreCase = true)
         if (isNote || isTask) {
             val body = trimmedStart.substring(2).trim()
             if (body.isNotEmpty()) {
@@ -305,16 +326,6 @@ class CommandPaletteEngine(
                     id = if (isTask) "capture_task" else "capture_note",
                     text = body,
                     isTask = isTask
-                )
-            }
-        }
-        if (isExplicitGoogle) {
-            val body = trimmedStart.substring(2).trim()
-            if (body.isNotEmpty()) {
-                out += SearchResult.WebSearch(
-                    id = "web_$body",
-                    query = body,
-                    prioritized = true
                 )
             }
         }
@@ -405,7 +416,7 @@ class CommandPaletteEngine(
         }
 
         // Google Search fallback for non-capture queries
-        if (!isNote && !isTask && !isExplicitGoogle) {
+        if (!isNote && !isTask) {
             out += SearchResult.WebSearch(
                 id = "web_$query",
                 query = query,

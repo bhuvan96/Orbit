@@ -68,16 +68,6 @@ sealed interface SearchResult {
         override val sectionRank: Int = 0
     }
 
-    data class InstantAnswer(
-        override val id: String,
-        val title: String,
-        val summary: String,
-        val sourceLabel: String,
-        val url: String? = null
-    ) : SearchResult {
-        override val sectionRank: Int = 0
-    }
-
     data class SystemCommand(
         override val id: String,
         val title: String,
