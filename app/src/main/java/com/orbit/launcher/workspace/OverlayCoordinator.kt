@@ -184,6 +184,13 @@ class OverlayCoordinator(
 
         smartspaceNotifOverlay.onBlurProgress = makeBlurCallback(OverlaySlot.SMARTSPACE_NOTIF)
         smartspaceNotifOverlay.onDismissed = { onOverlayClosed(OverlaySlot.SMARTSPACE_NOTIF) }
+
+        anchoredQuickPopup.onOpened = {
+            if (!suppressingTeardown) notifyGestureExclusionIfChanged(snapshotPresence())
+        }
+        anchoredQuickPopup.onDismissed = {
+            if (!suppressingTeardown) notifyGestureExclusionIfChanged(snapshotPresence())
+        }
     }
 
     fun applyInsets(topInset: Int, bottomInset: Int) {

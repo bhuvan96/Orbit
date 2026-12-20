@@ -65,6 +65,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
     private var interactiveScrim = false
     private var showToken = 0
 
+    var onOpened: (() -> Unit)? = null
     var onDismissed: (() -> Unit)? = null
 
     val isOpen: Boolean get() = visibility == VISIBLE
@@ -441,6 +442,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
         scrim.setBackgroundColor(scrimTintColor())
 
         visibility = VISIBLE
+        onOpened?.invoke()
         bringToFront()
         positionCardNearAnchor(anchorRect)
 
