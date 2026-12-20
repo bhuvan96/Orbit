@@ -1394,8 +1394,8 @@ class HomeCockpitView @JvmOverloads constructor(
                                     parent?.requestDisallowInterceptTouchEvent(true)
                                 }
 
-                                // Stacked/scrollable widgets claim vertical swipes eagerly even on slightly angled thumb arcs
-                                interceptDownInWidget && abs(dy) > touchSlop * 0.45f && abs(dy) >= abs(dx) * 0.80f -> {
+                                // Stacked/scrollable widgets claim vertical swipes cleanly without hijacking taps or horizontal swipes
+                                interceptDownInWidget && abs(dy) > touchSlop * 0.68f && abs(dy) >= abs(dx) * 0.95f -> {
                                     touchMode = TouchMode.WIDGET_VERTICAL
                                     cancelGestureDetector(ev)
                                     parent?.requestDisallowInterceptTouchEvent(true)

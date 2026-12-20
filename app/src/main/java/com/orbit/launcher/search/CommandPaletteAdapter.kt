@@ -44,6 +44,11 @@ object SuggestionTextFormatter {
     }
 }
 
+internal data class PaletteAdapterRow(
+    val result: SearchResult,
+    val highlightQuery: String = ""
+)
+
 /**
  * DiffUtil-backed ListAdapter and reusable ViewHolder for Command Palette search results.
  */
@@ -58,13 +63,24 @@ internal class CommandPaletteAdapter(
     private val onPinShortcutResult: (SearchResult.ShortcutResult) -> Unit = {},
     private val onFillSuggestion: (String) -> Unit = {},
     private val queryProvider: () -> String = { "" }
-) : ListAdapter<SearchResult, CommandPaletteAdapter.PaletteVH>(SearchResultDiffCallback) {
+) : ListAdapter<PaletteAdapterRow, CommandPaletteAdapter.PaletteVH>(SearchResultDiffCallback) {
 
     fun submit(newItems: List<SearchResult>) {
-        submitList(newItems)
+        val activeQuery = queryProvider()
+        val rows = newItems.map { item ->
+            PaletteAdapterRow(
+                result = item,
+                highlightQuery = if (item is SearchResult.WebSuggestion && !item.isDirectAnswer && item.url.isNullOrBlank()) {
+                    activeQuery
+                } else {
+                    ""
+                }
+            )
+        }
+        submitList(rows)
     }
 
-    fun indexOf(id: String): Int = currentList.indexOfFirst { it.id == id }
+    fun indexOf(id: String): Int = currentList.indexOfFirst { it.result.id == id }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PaletteVH {
         val density = parent.resources.displayMetrics.density
@@ -81,19 +97,21 @@ internal class CommandPaletteAdapter(
     }
 
     override fun onBindViewHolder(holder: PaletteVH, position: Int) {
-        holder.bind(getItem(position))
+        val row = getItem(position)
+        holder.bind(row.result, row.highlightQuery)
     }
 
-    private object SearchResultDiffCallback : DiffUtil.ItemCallback<SearchResult>() {
-        override fun areItemsTheSame(oldItem: SearchResult, newItem: SearchResult): Boolean =
-            oldItem.id == newItem.id && oldItem::class == newItem::class
+    private object SearchResultDiffCallback : DiffUtil.ItemCallback<PaletteAdapterRow>() {
+        override fun areItemsTheSame(oldItem: PaletteAdapterRow, newItem: PaletteAdapterRow): Boolean =
+            oldItem.result.id == newItem.result.id && oldItem.result::class == newItem.result::class
 
-        override fun areContentsTheSame(oldItem: SearchResult, newItem: SearchResult): Boolean =
+        override fun areContentsTheSame(oldItem: PaletteAdapterRow, newItem: PaletteAdapterRow): Boolean =
             oldItem == newItem
     }
 
     inner class PaletteVH(val card: LinearLayout) : RecyclerView.ViewHolder(card) {
         private val density = card.resources.displayMetrics.density
+        private var lastFillPaletteHash: Int = Int.MIN_VALUE
         private val cardBg = GradientDrawable().apply {
             cornerRadius = dp(20).toFloat()
         }
@@ -172,7 +190,7 @@ internal class CommandPaletteAdapter(
             )
         }
 
-        fun bind(item: SearchResult) {
+        fun bind(item: SearchResult, highlightQuery: String = "") {
             val palette = paletteProvider()
             cardBg.setColor(palette.surfaceContainerHigh)
             headerRow.setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -381,7 +399,8 @@ internal class CommandPaletteAdapter(
                     title.maxLines = 2
                     title.setLineSpacing(0f, 1.15f)
                     if (!item.isDirectAnswer && item.url.isNullOrBlank()) {
-                        val prefixLen = SuggestionTextFormatter.prefixMatchLength(queryProvider(), item.query)
+                        val effectiveQuery = highlightQuery.ifEmpty { queryProvider() }
+                        val prefixLen = SuggestionTextFormatter.prefixMatchLength(effectiveQuery, item.query)
                         if (prefixLen > 0) {
                             val span = SpannableString(item.query)
                             span.setSpan(
@@ -422,12 +441,15 @@ internal class CommandPaletteAdapter(
                         }
                         pill.visibility = View.GONE
                         headerRow.setPadding(dp(12), dp(6), dp(4), dp(6))
-                        fillButton.setColorFilter(palette.onSurfaceVariant)
-                        fillButton.background = OrbitUi.rippleCard(
-                            fillColor = Color.TRANSPARENT,
-                            radiusPx = dp(24).toFloat(),
-                            palette = palette
-                        )
+                        if (lastFillPaletteHash != palette.paletteHash) {
+                            lastFillPaletteHash = palette.paletteHash
+                            fillButton.setColorFilter(palette.onSurfaceVariant)
+                            fillButton.background = OrbitUi.rippleCard(
+                                fillColor = Color.TRANSPARENT,
+                                radiusPx = dp(24).toFloat(),
+                                palette = palette
+                            )
+                        }
                         fillButton.visibility = View.VISIBLE
                         fillButton.setOnClickListener { onFillSuggestion(item.query) }
                     } else {

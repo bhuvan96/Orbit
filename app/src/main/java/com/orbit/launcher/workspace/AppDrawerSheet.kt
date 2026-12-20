@@ -633,6 +633,9 @@ class AppDrawerSheet @JvmOverloads constructor(
             if (adapter.itemCount > 0) {
                 adapter.notifyItemRangeChanged(0, adapter.itemCount)
             }
+            if (!searchInput.text.isNullOrBlank() && searchSession.results.isNotEmpty()) {
+                renderInlineSearchResults(searchSession.results)
+            }
             searchSession.notifyThemeChanged()
         }
     }
@@ -786,7 +789,10 @@ class AppDrawerSheet @JvmOverloads constructor(
         closing = false
         SpringPhysics.cancel(bgView, DynamicAnimation.ALPHA)
         SpringPhysics.cancel(contentCol, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(contentCol, DynamicAnimation.TRANSLATION_X)
         SpringPhysics.cancel(contentCol, DynamicAnimation.TRANSLATION_Y)
+        SpringPhysics.cancel(contentCol, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(contentCol, DynamicAnimation.SCALE_Y)
         visibility = GONE
         translationY = 0f
         alpha = 1f

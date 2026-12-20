@@ -68,6 +68,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     private var prefs: OrbitPrefs = OrbitPrefs()
 
     private var closing = false
+    private var suppressTextWatcher = false
     private val stripTilePool = ArrayList<IconTileView>(4)
     var onBlurProgress: ((Float) -> Unit)? = null
     var onClosed: (() -> Unit)? = null
@@ -247,6 +248,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                     val q = s?.toString().orEmpty()
                     clearBtn.visibility = if (q.isEmpty()) GONE else VISIBLE
+                    if (suppressTextWatcher) return
                     searchSession.search(q) { results ->
                         renderResults(q, results)
                     }
@@ -388,8 +390,14 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
             )
         }
-        inputField.setText(initialQuery)
-        inputField.setSelection(initialQuery.length)
+        suppressTextWatcher = true
+        try {
+            inputField.setText(initialQuery)
+            inputField.setSelection(initialQuery.length)
+        } finally {
+            suppressTextWatcher = false
+        }
+        clearBtn.visibility = if (initialQuery.isEmpty()) GONE else VISIBLE
         inputField.requestFocus()
         searchSession.search(initialQuery) { results ->
             renderResults(initialQuery, results)
@@ -510,6 +518,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         closing = true
         scrim.isClickable = false
         searchSession.cancelAndReset()
+        searchSession.adapter.submit(emptyList())
         inputField.clearFocus()
         context.getSystemService(InputMethodManager::class.java)
             ?.hideSoftInputFromWindow(inputField.windowToken, 0)
@@ -550,6 +559,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         SpringPhysics.cancel(container, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(container, DynamicAnimation.SCALE_Y)
         PlatformCapabilities.clearRefreshRateHint(this)
+        searchSession.adapter.submit(emptyList())
         closing = false
         visibility = GONE
         alpha = 1f

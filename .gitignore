@@ -15,3 +15,7 @@ local.properties
 .DS_Store
 captures/
 .cxx/
+
+# AI Studio temporary chat attachments
+public/assets/aistudio/
+

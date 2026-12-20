@@ -91,14 +91,7 @@ class BlurEngine(
     private var availabilityListener: ((Boolean) -> Unit)? = null
 
     private val crossWindowBlurListener = Consumer<Boolean> { available ->
-        if (crossWindowBlurAvailable == available) return@Consumer
-        crossWindowBlurAvailable = available
-        availabilityListener?.invoke(isEffectiveBlurActive)
-        if (!available) {
-            clearHardwareEffects(resetDesired = false)
-        } else if (desiredProgress > 0.01f && enabled) {
-            applyProgressInternal(desiredProgress, force = true)
-        }
+        updateCrossWindowBlurAvailability(available)
     }
 
     val isEffectiveBlurActive: Boolean
@@ -111,7 +104,7 @@ class BlurEngine(
             wm.addCrossWindowBlurEnabledListener(activity.mainExecutor, crossWindowBlurListener)
             listenerRegistered = true
         }
-        crossWindowBlurAvailable = queryCrossWindowBlurEnabled()
+        updateCrossWindowBlurAvailability(queryCrossWindowBlurEnabled())
     }
 
     fun destroy() {
@@ -130,15 +123,24 @@ class BlurEngine(
         availabilityListener = listener
     }
 
-    fun setEnabled(enabled: Boolean) {
-        if (this.enabled == enabled) return
+    /**
+     * Updates user blur preference. Returns true if [isEffectiveBlurActive] changed and
+     * [availabilityListener] was notified.
+     */
+    fun setEnabled(enabled: Boolean): Boolean {
+        if (this.enabled == enabled) return false
+        val prevEffective = isEffectiveBlurActive
         this.enabled = enabled
-        availabilityListener?.invoke(isEffectiveBlurActive)
+        val effectiveChanged = prevEffective != isEffectiveBlurActive
+        if (effectiveChanged) {
+            availabilityListener?.invoke(isEffectiveBlurActive)
+        }
         if (!enabled) {
             clearHardwareEffects(resetDesired = false)
         } else if (desiredProgress > 0.01f) {
             applyProgressInternal(desiredProgress, force = true)
         }
+        return effectiveChanged
     }
 
     fun setProgress(progress: Float) {
@@ -155,7 +157,7 @@ class BlurEngine(
      * Re-applies hardware blur after lifecycle resume if an overlay remained open.
      */
     fun resync(activeProgress: Float) {
-        crossWindowBlurAvailable = queryCrossWindowBlurEnabled()
+        updateCrossWindowBlurAvailability(queryCrossWindowBlurEnabled())
         val clamped = activeProgress.coerceIn(0f, 1f)
         desiredProgress = clamped
         if (!enabled || clamped <= 0.01f) {
@@ -163,6 +165,20 @@ class BlurEngine(
             return
         }
         applyProgressInternal(clamped, force = true)
+    }
+
+    private fun updateCrossWindowBlurAvailability(available: Boolean) {
+        if (crossWindowBlurAvailable == available) return
+        val prevEffective = isEffectiveBlurActive
+        crossWindowBlurAvailable = available
+        if (prevEffective != isEffectiveBlurActive) {
+            availabilityListener?.invoke(isEffectiveBlurActive)
+        }
+        if (!available) {
+            clearHardwareEffects(resetDesired = false)
+        } else if (desiredProgress > 0.01f && enabled) {
+            applyProgressInternal(desiredProgress, force = true)
+        }
     }
 
     fun clear() {
@@ -186,8 +202,6 @@ class BlurEngine(
             progressListener?.invoke(clamped)
         }
 
-        // Refresh OS availability before applying so Battery Saver transitions never leave mismatched blur.
-        crossWindowBlurAvailable = queryCrossWindowBlurEnabled()
         if (!crossWindowBlurAvailable) {
             clearHardwareEffects(resetDesired = false)
             return

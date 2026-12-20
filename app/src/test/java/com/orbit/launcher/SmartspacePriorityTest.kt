@@ -670,9 +670,10 @@ class SmartspacePriorityTest {
         // User started swiping left then pulled back right -> velocity disagrees -> do not commit
         assertFalse(SmartspaceSwipeMath.shouldCommitSwipe(dx = -34f, velocityX = 600f, minDistancePx = 66f, minFlickDistancePx = 30f))
 
-        // WidgetStack vertical swipe math (including slightly angled one-handed thumb swipe up)
+        // WidgetStack vertical swipe math: intentional vertical swipes intercept, while tap jitter and horizontal diagonals do not
         assertTrue(WidgetStackSwipeMath.shouldInterceptVertical(dx = 16f, dy = -18f, touchSlopPx = 24f))
-        assertTrue(WidgetStackSwipeMath.shouldInterceptVertical(dx = 20f, dy = -17f, touchSlopPx = 24f))
+        assertFalse(WidgetStackSwipeMath.shouldInterceptVertical(dx = 2f, dy = -12f, touchSlopPx = 24f))
+        assertFalse(WidgetStackSwipeMath.shouldInterceptVertical(dx = 24f, dy = -18f, touchSlopPx = 24f))
         assertFalse(WidgetStackSwipeMath.shouldInterceptVertical(dx = 30f, dy = -12f, touchSlopPx = 24f))
         assertTrue(
             WidgetStackSwipeMath.shouldCommitSwipe(

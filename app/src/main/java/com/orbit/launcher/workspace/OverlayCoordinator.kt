@@ -2,7 +2,6 @@ package com.orbit.launcher.workspace
 
 import android.view.View
 import com.orbit.launcher.core.BlurEngine
-import com.orbit.launcher.core.HomeDragMath
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.search.CommandPaletteOverlay
@@ -31,15 +30,29 @@ data class OverlayPresence(
     val pageManagerOpen: Boolean = false,
     val widgetPickerOpen: Boolean = false,
     val smartspaceNotifOpen: Boolean = false,
-    val tapToMoveActive: Boolean = false
+    val tapToMoveActive: Boolean = false,
+    val anchoredPopupOpen: Boolean = false
 )
 
 /**
- * Pure JVM-testable rules for multi-overlay blur, accessibility suppression, and lifecycle resync.
- * Ensures dismissing an upper overlay never snaps blur off while a lower overlay stays open,
- * and keeps Tap-to-Move (which interacts directly with the visible Home grid) blur-free.
+ * Pure JVM-testable rules for multi-overlay blur envelopes, per-slot target blur intensity,
+ * accessibility suppression, and lifecycle resync.
+ *
+ * Ensures:
+ * - Dismissing multiple overlays simultaneously yields a smooth monotonic max envelope (no strobing).
+ * - Dismissing an upper overlay never snaps blur off while a lower overlay stays open or is still animating.
+ * - Anchored Smartspace notification expansion settles at 0.65f instead of snapping up to 1f.
+ * - Tap-to-Move and Anchored Quick Popup stay blur-free while still counting as open overlays.
  */
 object OverlayBlurPolicy {
+
+    const val SMARTSPACE_NOTIF_BLUR: Float = 0.65f
+
+    fun targetBlurFor(slot: OverlaySlot): Float = when (slot) {
+        OverlaySlot.TAP_TO_MOVE -> 0f
+        OverlaySlot.SMARTSPACE_NOTIF -> SMARTSPACE_NOTIF_BLUR
+        else -> 1f
+    }
 
     fun isSlotOpen(presence: OverlayPresence, slot: OverlaySlot): Boolean = when (slot) {
         OverlaySlot.DRAWER -> presence.drawerOpen
@@ -54,24 +67,58 @@ object OverlayBlurPolicy {
     }
 
     fun anyOpen(presence: OverlayPresence, exclude: OverlaySlot? = null): Boolean =
-        OverlaySlot.entries.any { slot -> slot != exclude && isSlotOpen(presence, slot) }
+        presence.anchoredPopupOpen ||
+            OverlaySlot.entries.any { slot -> slot != exclude && isSlotOpen(presence, slot) }
 
     fun anyBlurringOpen(presence: OverlayPresence, exclude: OverlaySlot? = null): Boolean =
         OverlaySlot.entries.any { slot ->
-            slot != OverlaySlot.TAP_TO_MOVE && slot != exclude && isSlotOpen(presence, slot)
+            targetBlurFor(slot) > 0f && slot != exclude && isSlotOpen(presence, slot)
         }
+
+    fun resolveSettledBlurProgress(presence: OverlayPresence, exclude: OverlaySlot? = null): Float {
+        var maxBlur = 0f
+        for (slot in OverlaySlot.entries) {
+            if (slot == exclude) continue
+            if (isSlotOpen(presence, slot)) {
+                val target = targetBlurFor(slot)
+                if (target > maxBlur) maxBlur = target
+            }
+        }
+        return maxBlur
+    }
 
     fun resolveBlurProgress(
         requestedProgress: Float,
         presence: OverlayPresence,
         source: OverlaySlot
-    ): Float = HomeDragMath.resolveOverlayBlurProgress(
-        requestedProgress = requestedProgress,
-        otherNonClosingOverlayOpen = anyBlurringOpen(presence, exclude = source)
-    )
+    ): Float {
+        val clamped = requestedProgress.coerceIn(0f, 1f)
+        val otherSettled = resolveSettledBlurProgress(presence, exclude = source)
+        return maxOf(clamped, otherSettled)
+    }
 
-    fun resolveSettledBlurProgress(presence: OverlayPresence): Float =
-        if (anyBlurringOpen(presence)) 1f else 0f
+    /**
+     * Computes the aggregate monotonic blur envelope across all live slot progress values and any
+     * open non-source overlays so stacked dismissals never fight or strobe.
+     */
+    fun computeEnvelopeBlur(
+        slotProgress: FloatArray,
+        presence: OverlayPresence,
+        activeSource: OverlaySlot? = null
+    ): Float {
+        var maxBlur = 0f
+        for (slot in OverlaySlot.entries) {
+            if (targetBlurFor(slot) <= 0f) continue
+            val idx = slot.ordinal
+            val live = if (idx < slotProgress.size) slotProgress[idx].coerceIn(0f, 1f) else 0f
+            if (live > maxBlur) maxBlur = live
+            if (slot != activeSource && isSlotOpen(presence, slot)) {
+                val target = targetBlurFor(slot)
+                if (target > maxBlur) maxBlur = target
+            }
+        }
+        return maxBlur
+    }
 }
 
 /**
@@ -93,6 +140,10 @@ class OverlayCoordinator(
     private val workspaceViews: List<View>,
     private val onGestureExclusionChanged: () -> Unit
 ) {
+    private val slotBlurProgress = FloatArray(OverlaySlot.entries.size)
+    private var suppressingTeardown = false
+    private var lastReportedAnyOpen: Boolean? = null
+
     fun snapshotPresence(): OverlayPresence = OverlayPresence(
         drawerOpen = drawerSheet.isOpen,
         paletteOpen = paletteOverlay.isOpen,
@@ -102,7 +153,8 @@ class OverlayCoordinator(
         pageManagerOpen = pageManagerOverlay.isOpen,
         widgetPickerOpen = widgetPickerOverlay.isOpen,
         smartspaceNotifOpen = smartspaceNotifOverlay.isOpen,
-        tapToMoveActive = tapToMoveOverlay.isActive
+        tapToMoveActive = tapToMoveOverlay.isActive,
+        anchoredPopupOpen = anchoredQuickPopup.isOpen
     )
 
     fun hasAnyOpen(exclude: OverlaySlot? = null): Boolean =
@@ -110,28 +162,28 @@ class OverlayCoordinator(
 
     fun wireLifecycleCallbacks() {
         drawerSheet.onBlurProgress = makeBlurCallback(OverlaySlot.DRAWER)
-        drawerSheet.onClosed = { syncBlurAndAccessibility() }
+        drawerSheet.onClosed = { onOverlayClosed(OverlaySlot.DRAWER) }
 
         paletteOverlay.onBlurProgress = makeBlurCallback(OverlaySlot.PALETTE)
-        paletteOverlay.onClosed = { syncBlurAndAccessibility() }
+        paletteOverlay.onClosed = { onOverlayClosed(OverlaySlot.PALETTE) }
 
         folderOverlay.onBlurProgress = makeBlurCallback(OverlaySlot.FOLDER)
-        folderOverlay.onClosed = { syncBlurAndAccessibility() }
+        folderOverlay.onClosed = { onOverlayClosed(OverlaySlot.FOLDER) }
 
         popupWidgetOverlay.onBlurProgress = makeBlurCallback(OverlaySlot.POPUP_WIDGET)
-        popupWidgetOverlay.onClosed = { syncBlurAndAccessibility() }
+        popupWidgetOverlay.onClosed = { onOverlayClosed(OverlaySlot.POPUP_WIDGET) }
 
         mindfulPauseOverlay.onBlurProgress = makeBlurCallback(OverlaySlot.MINDFUL_PAUSE)
-        mindfulPauseOverlay.onClosed = { syncBlurAndAccessibility() }
+        mindfulPauseOverlay.onClosed = { onOverlayClosed(OverlaySlot.MINDFUL_PAUSE) }
 
         pageManagerOverlay.onBlurProgress = makeBlurCallback(OverlaySlot.PAGE_MANAGER)
-        pageManagerOverlay.onDismissed = { syncBlurAndAccessibility() }
+        pageManagerOverlay.onDismissed = { onOverlayClosed(OverlaySlot.PAGE_MANAGER) }
 
         widgetPickerOverlay.onBlurProgress = makeBlurCallback(OverlaySlot.WIDGET_PICKER)
-        widgetPickerOverlay.onClosed = { syncBlurAndAccessibility() }
+        widgetPickerOverlay.onClosed = { onOverlayClosed(OverlaySlot.WIDGET_PICKER) }
 
         smartspaceNotifOverlay.onBlurProgress = makeBlurCallback(OverlaySlot.SMARTSPACE_NOTIF)
-        smartspaceNotifOverlay.onDismissed = { syncBlurAndAccessibility() }
+        smartspaceNotifOverlay.onDismissed = { onOverlayClosed(OverlaySlot.SMARTSPACE_NOTIF) }
     }
 
     fun applyInsets(topInset: Int, bottomInset: Int) {
@@ -160,11 +212,12 @@ class OverlayCoordinator(
     }
 
     fun syncBlurAndAccessibility() {
+        if (suppressingTeardown) return
         val presence = snapshotPresence()
-        val anyBlurring = OverlayBlurPolicy.anyBlurringOpen(presence)
-        setWorkspaceAccessibilityHidden(anyBlurring)
-        blurEngine.setProgress(OverlayBlurPolicy.resolveSettledBlurProgress(presence))
-        onGestureExclusionChanged()
+        val envelope = OverlayBlurPolicy.computeEnvelopeBlur(slotBlurProgress, presence)
+        setWorkspaceAccessibilityHidden(envelope > 0f)
+        blurEngine.setProgress(envelope)
+        notifyGestureExclusionIfChanged(presence)
     }
 
     /**
@@ -173,29 +226,95 @@ class OverlayCoordinator(
      */
     fun onResumeSync() {
         val presence = snapshotPresence()
-        val anyBlurring = OverlayBlurPolicy.anyBlurringOpen(presence)
-        setWorkspaceAccessibilityHidden(anyBlurring)
-        blurEngine.resync(OverlayBlurPolicy.resolveSettledBlurProgress(presence))
+        for (slot in OverlaySlot.entries) {
+            slotBlurProgress[slot.ordinal] = if (OverlayBlurPolicy.isSlotOpen(presence, slot)) {
+                OverlayBlurPolicy.targetBlurFor(slot)
+            } else {
+                0f
+            }
+        }
+        val settled = OverlayBlurPolicy.resolveSettledBlurProgress(presence)
+        setWorkspaceAccessibilityHidden(settled > 0f)
+        blurEngine.resync(settled)
+        notifyGestureExclusionIfChanged(presence)
     }
 
     /**
      * Immediately finalizes any in-flight close animations and dismisses transient overlays on
-     * Activity onStop() so returning Home never replays stale animations or trapped focus.
+     * Activity onStop() without pulsing BlurEngine right before Activity teardown clears it.
      */
     fun onStopCleanup(onClearTapToMove: () -> Unit) {
-        anchoredQuickPopup.dismissImmediate()
-        smartspaceNotifOverlay.dismissImmediate()
-        widgetPickerOverlay.dismissImmediate()
-        pageManagerOverlay.dismissImmediate()
-        paletteOverlay.finishCloseImmediate()
-        folderOverlay.finishCloseImmediate()
-        popupWidgetOverlay.finishCloseImmediate()
-        mindfulPauseOverlay.finishCloseImmediate()
-        drawerSheet.finishCloseImmediate()
-        if (tapToMoveOverlay.isActive) {
-            tapToMoveOverlay.dismiss()
-            onClearTapToMove()
+        suppressingTeardown = true
+        try {
+            slotBlurProgress.fill(0f)
+            anchoredQuickPopup.dismissImmediate()
+            smartspaceNotifOverlay.dismissImmediate()
+            widgetPickerOverlay.dismissImmediate()
+            pageManagerOverlay.dismissImmediate()
+            paletteOverlay.finishCloseImmediate()
+            folderOverlay.finishCloseImmediate()
+            popupWidgetOverlay.finishCloseImmediate()
+            mindfulPauseOverlay.finishCloseImmediate()
+            drawerSheet.finishCloseImmediate()
+            if (tapToMoveOverlay.isActive) {
+                tapToMoveOverlay.dismiss()
+                onClearTapToMove()
+            }
+            val presence = snapshotPresence()
+            setWorkspaceAccessibilityHidden(OverlayBlurPolicy.anyBlurringOpen(presence))
+            lastReportedAnyOpen = OverlayBlurPolicy.anyOpen(presence)
+        } finally {
+            suppressingTeardown = false
         }
+    }
+
+    /**
+     * Dismisses only the single top-most overlay above App Drawer, matching BackTargetResolver
+     * so predictive back preview and commit always operate on the exact same overlay.
+     */
+    fun closeTopMostOverlayAboveDrawer(onClearTapToMove: () -> Unit): Boolean {
+        val closed = when {
+            anchoredQuickPopup.isOpen -> {
+                anchoredQuickPopup.dismissImmediate()
+                true
+            }
+            tapToMoveOverlay.isActive -> {
+                tapToMoveOverlay.dismiss()
+                onClearTapToMove()
+                true
+            }
+            smartspaceNotifOverlay.isOpen -> {
+                smartspaceNotifOverlay.dismiss()
+                true
+            }
+            widgetPickerOverlay.isOpen -> {
+                widgetPickerOverlay.dismiss()
+                true
+            }
+            pageManagerOverlay.isOpen -> {
+                pageManagerOverlay.dismiss()
+                true
+            }
+            mindfulPauseOverlay.isOpen -> {
+                mindfulPauseOverlay.close()
+                true
+            }
+            paletteOverlay.isOpen -> {
+                paletteOverlay.close()
+                true
+            }
+            popupWidgetOverlay.isOpen -> {
+                popupWidgetOverlay.close()
+                true
+            }
+            folderOverlay.isOpen -> {
+                folderOverlay.close()
+                true
+            }
+            else -> false
+        }
+        if (closed) notifyGestureExclusionIfChanged(snapshotPresence())
+        return closed
     }
 
     fun closeOverlaysAboveDrawer(onClearTapToMove: () -> Unit): Boolean {
@@ -237,7 +356,7 @@ class OverlayCoordinator(
             folderOverlay.close()
             closed = true
         }
-        if (closed) onGestureExclusionChanged()
+        if (closed) notifyGestureExclusionIfChanged(snapshotPresence())
         return closed
     }
 
@@ -247,16 +366,34 @@ class OverlayCoordinator(
             drawerSheet.close()
             closed = true
         }
-        if (closed) onGestureExclusionChanged()
+        if (closed) notifyGestureExclusionIfChanged(snapshotPresence())
         return closed
     }
 
+    private fun onOverlayClosed(slot: OverlaySlot) {
+        slotBlurProgress[slot.ordinal] = 0f
+        if (suppressingTeardown) return
+        syncBlurAndAccessibility()
+    }
+
     private fun makeBlurCallback(source: OverlaySlot): (Float) -> Unit = { progress ->
-        val presence = snapshotPresence()
-        val resolved = OverlayBlurPolicy.resolveBlurProgress(progress, presence, source)
-        setWorkspaceAccessibilityHidden(resolved > 0f)
-        blurEngine.setProgress(resolved)
-        onGestureExclusionChanged()
+        val clamped = progress.coerceIn(0f, 1f)
+        slotBlurProgress[source.ordinal] = clamped
+        if (!suppressingTeardown) {
+            val presence = snapshotPresence()
+            val envelope = OverlayBlurPolicy.computeEnvelopeBlur(slotBlurProgress, presence, activeSource = source)
+            setWorkspaceAccessibilityHidden(envelope > 0f)
+            blurEngine.setProgress(envelope)
+            notifyGestureExclusionIfChanged(presence)
+        }
+    }
+
+    private fun notifyGestureExclusionIfChanged(presence: OverlayPresence) {
+        val anyOpen = OverlayBlurPolicy.anyOpen(presence)
+        if (lastReportedAnyOpen != anyOpen) {
+            lastReportedAnyOpen = anyOpen
+            onGestureExclusionChanged()
+        }
     }
 
     private fun setWorkspaceAccessibilityHidden(hidden: Boolean) {

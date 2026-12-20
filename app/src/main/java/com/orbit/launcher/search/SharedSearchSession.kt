@@ -3,6 +3,7 @@ package com.orbit.launcher.search
 import android.content.Context
 import android.content.pm.ShortcutInfo
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import androidx.recyclerview.widget.RecyclerView
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
@@ -75,7 +76,8 @@ class SharedSearchSession(
         onOpenDrawerProvider = { drawerOverrideAction ?: actions?.onOpenDrawer },
         onOpenPrivateVaultProvider = { actions?.onOpenPrivateVault },
         onManageSnippetsProvider = { actions?.onManageSnippets },
-        onLaunchAppProvider = { actions?.onLaunchApp }
+        onLaunchAppProvider = { actions?.onLaunchApp },
+        closeOnOpenDrawer = drawerOverrideAction == null
     )
 
     internal val adapter: CommandPaletteAdapter = CommandPaletteAdapter(
@@ -160,6 +162,8 @@ class SharedSearchSession(
         input.setText(filled)
         input.setSelection(filled.length)
         input.requestFocus()
+        input.context.getSystemService(InputMethodManager::class.java)
+            ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
     }
 
     fun executePrimaryGo(anchor: View): Boolean {

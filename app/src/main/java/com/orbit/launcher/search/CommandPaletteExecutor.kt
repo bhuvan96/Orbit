@@ -34,7 +34,8 @@ internal class CommandPaletteExecutor(
     private val onOpenDrawerProvider: () -> (() -> Unit)? = { null },
     private val onOpenPrivateVaultProvider: () -> (() -> Unit)? = { null },
     private val onManageSnippetsProvider: () -> (() -> Unit)? = { null },
-    private val onLaunchAppProvider: () -> ((AppEntry, View) -> Unit)?
+    private val onLaunchAppProvider: () -> ((AppEntry, View) -> Unit)?,
+    private val closeOnOpenDrawer: Boolean = true
 ) {
 
     fun findAppByPackage(packageName: String, userSerial: Long? = null): AppEntry? {
@@ -119,7 +120,9 @@ internal class CommandPaletteExecutor(
                     item.commandId == "focus_evening" -> onSelectFocusModeProvider()?.invoke(FocusMode.EVENING)
                     else -> SystemCommands.execute(context, item.commandId)
                 }
-                onClose()
+                if (item.commandId != SlashCommandRegistry.CMD_OPEN_DRAWER || closeOnOpenDrawer) {
+                    onClose()
+                }
             }
             is SearchResult.AppResult -> {
                 val launchHandler = onLaunchAppProvider()

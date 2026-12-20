@@ -30,7 +30,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -498,7 +497,8 @@ class OnlineFeaturesEngine(
         val clean = query.trim()
         if (clean.length < 2) return@withContext emptyList()
 
-        val cacheKey = clean.lowercase(Locale.US)
+        val lang = Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "en"
+        val cacheKey = "$lang|$limit|${clean.lowercase(Locale.US)}"
         val now = System.currentTimeMillis()
         synchronized(suggestCacheLock) {
             val cached = suggestCache[cacheKey]
@@ -510,7 +510,6 @@ class OnlineFeaturesEngine(
             }
         }
 
-        val lang = Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "en"
         val encoded = URLEncoder.encode(clean, "UTF-8")
         val url = "https://suggestqueries.google.com/complete/search?client=chrome&hl=$lang&ie=utf-8&oe=utf-8&q=$encoded"
         val body = httpGet(url)

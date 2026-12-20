@@ -101,9 +101,9 @@ class OverlayAndBlurArchitectureTest {
             0.0001f
         )
 
-        // Any blurring overlay keeps settled blur at 1f.
+        // Smartspace notification expansion settles at 0.65f (never snapping up to 1f), while full overlays settle at 1f.
         assertEquals(
-            1f,
+            OverlayBlurPolicy.SMARTSPACE_NOTIF_BLUR,
             OverlayBlurPolicy.resolveSettledBlurProgress(OverlayPresence(smartspaceNotifOpen = true)),
             0.0001f
         )
@@ -114,13 +114,30 @@ class OverlayAndBlurArchitectureTest {
         )
         assertEquals(
             0f,
+            OverlayBlurPolicy.resolveSettledBlurProgress(OverlayPresence(anchoredPopupOpen = true)),
+            0.0001f
+        )
+        assertTrue(OverlayBlurPolicy.anyOpen(OverlayPresence(anchoredPopupOpen = true)))
+        assertEquals(
+            0f,
             OverlayBlurPolicy.resolveSettledBlurProgress(OverlayPresence()),
+            0.0001f
+        )
+
+        // Stacked dismissal envelope takes max across live animating slots so a faster overlay finishing
+        // never drops blur to 0f while a slower overlay is still fading out.
+        val slotProgress = FloatArray(OverlaySlot.entries.size)
+        slotProgress[OverlaySlot.PALETTE.ordinal] = 0f
+        slotProgress[OverlaySlot.DRAWER.ordinal] = 0.45f
+        assertEquals(
+            0.45f,
+            OverlayBlurPolicy.computeEnvelopeBlur(slotProgress, OverlayPresence(), activeSource = OverlaySlot.PALETTE),
             0.0001f
         )
     }
 
     @Test
-    fun backTargetResolver_prioritizesPageManagerCorrectly() {
+    fun backTargetResolver_prioritizesPageManagerAnchoredPopupAndTapToMoveCorrectly() {
         val pageManagerOverDrawerAndPalette = BackNavigationState(
             mindfulOpen = true,
             paletteOpen = true,
@@ -146,6 +163,26 @@ class OverlayAndBlurArchitectureTest {
         assertEquals(
             PredictiveBackTarget.SMARTSPACE_NOTIF,
             BackTargetResolver.resolve(smartspaceNotifOverAll)
+        )
+
+        // Anchored popup / Tap-to-Move on a non-primary page must NOT fall through to PAGER_RETURN.
+        val popupOnSecondaryPage = BackNavigationState(
+            mindfulOpen = false,
+            paletteOpen = false,
+            popupWidgetOpen = false,
+            folderOpen = false,
+            drawerOpen = false,
+            feedPageEnabled = false,
+            currentPagerItem = 2,
+            anchoredPopupOpen = true
+        )
+        assertEquals(
+            PredictiveBackTarget.ANCHORED_POPUP,
+            BackTargetResolver.resolve(popupOnSecondaryPage)
+        )
+        assertEquals(
+            PredictiveBackTarget.TAP_TO_MOVE,
+            BackTargetResolver.resolve(popupOnSecondaryPage.copy(anchoredPopupOpen = false, tapToMoveActive = true))
         )
     }
 

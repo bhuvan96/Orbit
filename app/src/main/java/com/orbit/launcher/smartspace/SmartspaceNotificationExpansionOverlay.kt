@@ -78,7 +78,8 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
     var isPackageInDigest: ((String) -> Boolean)? = null
     var onToggleDigestPackage: ((packageName: String, appLabel: String, inDigest: Boolean) -> Unit)? = null
 
-    val isOpen: Boolean get() = visibility == VISIBLE
+    private var closing: Boolean = false
+    val isOpen: Boolean get() = visibility == VISIBLE && !closing
 
     init {
         visibility = GONE
@@ -320,6 +321,15 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             return
         }
 
+        closing = false
+        scrim.animate().cancel()
+        card.animate().cancel()
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
+
         activePackageName = packageName
         activeAppLabel = curated.appLabel
         activeAnchorRect = Rect(anchorRect)
@@ -334,6 +344,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         visibility = VISIBLE
         scrim.alpha = 0f
         card.alpha = 0f
+        card.translationX = 0f
 
         post {
             if (!isOpen) return@post
@@ -343,6 +354,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             card.pivotY = if (openAboveAnchor) cardH.toFloat() else 0f
             card.scaleX = 0.94f
             card.scaleY = 0.94f
+            card.translationX = 0f
             card.translationY = slideOffset
 
             scrim.animate().cancel()
@@ -356,6 +368,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
 
             SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
             SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+            SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
             SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_Y)
             SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
             SpringPhysics.animate(
@@ -409,6 +422,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
 
     fun dismiss() {
         if (!isOpen) return
+        closing = true
         hideKeyboard()
         activePackageName = ""
         activeAppLabel = ""
@@ -417,25 +431,38 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         expandedSnoozeKey = null
         replyDrafts.clear()
         val slideOffset = if (openAboveAnchor) dp(10).toFloat() else -dp(10).toFloat()
+        val startScrimAlpha = scrim.alpha.coerceIn(0f, 1f)
         scrim.animate().cancel()
+        card.animate().cancel()
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
         scrim.animate()
             .alpha(0f)
             .setDuration(140L)
             .setUpdateListener { anim ->
-                onBlurProgress?.invoke((1f - anim.animatedFraction) * 0.65f)
+                if (closing) {
+                    onBlurProgress?.invoke(startScrimAlpha * (1f - anim.animatedFraction) * 0.65f)
+                }
             }
             .start()
-        card.animate().cancel()
         card.animate()
             .alpha(0f)
             .scaleX(0.95f)
             .scaleY(0.95f)
+            .translationX(0f)
             .translationY(slideOffset)
             .setDuration(140L)
             .withEndAction {
+                if (!closing) return@withEndAction
+                closing = false
                 visibility = GONE
+                scrim.alpha = 0f
                 card.scaleX = 1f
                 card.scaleY = 1f
+                card.translationX = 0f
                 card.translationY = 0f
                 card.alpha = 1f
                 onBlurProgress?.invoke(0f)
@@ -445,7 +472,8 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
     }
 
     fun dismissImmediate() {
-        val wasOpen = isOpen
+        val wasVisible = visibility == VISIBLE || closing
+        closing = false
         hideKeyboard()
         activePackageName = ""
         activeAppLabel = ""
@@ -457,15 +485,17 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         card.animate().cancel()
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
         SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_Y)
         SpringPhysics.cancel(card, DynamicAnimation.ALPHA)
+        scrim.alpha = 0f
         card.scaleX = 1f
         card.scaleY = 1f
         card.translationX = 0f
         card.translationY = 0f
         card.alpha = 1f
         visibility = GONE
-        if (wasOpen) {
+        if (wasVisible) {
             onBlurProgress?.invoke(0f)
             onDismissed?.invoke()
         }
@@ -502,12 +532,16 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
 
     fun onPredictiveBackCancel() {
         if (!isOpen) return
+        val startScrimAlpha = scrim.alpha.coerceIn(0f, 1f)
         scrim.animate().cancel()
         scrim.animate()
             .alpha(1f)
             .setDuration(140L)
             .setUpdateListener { anim ->
-                if (isOpen) onBlurProgress?.invoke((0.55f + 0.45f * anim.animatedFraction) * 0.65f)
+                if (isOpen) {
+                    val cur = startScrimAlpha + (1f - startScrimAlpha) * anim.animatedFraction
+                    onBlurProgress?.invoke(cur * 0.65f)
+                }
             }
             .start()
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)

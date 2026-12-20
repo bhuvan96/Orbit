@@ -158,6 +158,7 @@ class LauncherActivity : AppCompatActivity() {
     private var feedDataDirty: Boolean = true
     private var lastScreenshotPrefEnabled: Boolean? = null
     private var lastBlurPrefEnabled: Boolean? = null
+    private var lastExclusionRects: List<Rect>? = null
     private var activeDragAllowsDock: Boolean = false
     private var pendingTapToMove: PendingTapToMove? = null
     private val transientDragPageIds = HashSet<String>()
@@ -2101,12 +2102,12 @@ class LauncherActivity : AppCompatActivity() {
                         )
                         val blurPrefChanged = lastBlurPrefEnabled != payload.prefs.blurEnabled
                         lastBlurPrefEnabled = payload.prefs.blurEnabled
-                        blurEngine.setEnabled(payload.prefs.blurEnabled)
+                        val blurListenerNotified = blurEngine.setEnabled(payload.prefs.blurEnabled)
                         if (::wallpaperDepthEngine.isInitialized) {
                             wallpaperDepthEngine.setParallaxEnabled(payload.prefs.wallpaperParallaxEnabled)
                             wallpaperDepthEngine.setZoomEnabled(payload.prefs.blurEnabled)
                         }
-                        if (iconStyleChanged || blurPrefChanged) {
+                        if (iconStyleChanged || (blurPrefChanged && !blurListenerNotified)) {
                             overlayCoordinator.applyThemeAndPalette(currentPalette, effPrefs)
                             if (iconStyleChanged) {
                                 dockView.applyPalette(currentPalette)
@@ -2500,48 +2501,47 @@ class LauncherActivity : AppCompatActivity() {
         val placingPage = homePageViews.values.firstOrNull { it.isInWidgetPlacementMode() }
         val inDrag = ::dragController.isInitialized && dragController.isDragging
         val inEdit = hasActiveEditMode()
-        if (placingPage != null && !hasAnyOverlayOpen()) {
+        val rects: List<Rect> = if (placingPage != null && !hasAnyOverlayOpen()) {
             val band = placingPage.placementVerticalBandInWindow()
             val bandH = dp(196).coerceAtMost(h)
             val bandTop = (band?.first ?: ((h * 0.45f) - bandH * 0.5f).roundToInt())
                 .coerceIn(0, (h - bandH).coerceAtLeast(0))
             val bandBottom = (bandTop + bandH).coerceAtMost(h)
             val edgeW = dp(48).coerceAtMost(w / 3)
-            ViewCompat.setSystemGestureExclusionRects(
-                rootFrame,
-                listOf(
-                    Rect(0, bandTop, edgeW, bandBottom),
-                    Rect((w - edgeW).coerceAtLeast(0), bandTop, w, bandBottom)
-                )
+            listOf(
+                Rect(0, bandTop, edgeW, bandBottom),
+                Rect((w - edgeW).coerceAtLeast(0), bandTop, w, bandBottom)
             )
-            return
-        }
-        val suppressEdges = (inDrag || inEdit || (currentHomePageCount == 1 && pager.currentItem == homeIndex)) &&
-            !hasAnyOverlayOpen()
-        if (suppressEdges) {
-            val bandHeight = dp(200).coerceAtMost(h)
-            val centerRatio = if (inEdit) 0.50f else 0.58f
-            val bandTop = ((h * centerRatio) - bandHeight * 0.5f).roundToInt().coerceIn(0, (h - bandHeight).coerceAtLeast(0))
-            val bandBottom = (bandTop + bandHeight).coerceAtMost(h)
-            val edgeW = dp(48).coerceAtMost(w / 3)
-            val rightEdgeRect = Rect(
-                (w - edgeW).coerceAtLeast(0),
-                bandTop,
-                w,
-                bandBottom
-            )
-            val rects = if (inDrag || inEdit) {
-                listOf(
-                    Rect(0, bandTop, edgeW, bandBottom),
-                    rightEdgeRect
-                )
-            } else {
-                listOf(rightEdgeRect)
-            }
-            ViewCompat.setSystemGestureExclusionRects(rootFrame, rects)
         } else {
-            ViewCompat.setSystemGestureExclusionRects(rootFrame, emptyList())
+            val suppressEdges = (inDrag || inEdit || (currentHomePageCount == 1 && pager.currentItem == homeIndex)) &&
+                !hasAnyOverlayOpen()
+            if (suppressEdges) {
+                val bandHeight = dp(200).coerceAtMost(h)
+                val centerRatio = if (inEdit) 0.50f else 0.58f
+                val bandTop = ((h * centerRatio) - bandHeight * 0.5f).roundToInt().coerceIn(0, (h - bandHeight).coerceAtLeast(0))
+                val bandBottom = (bandTop + bandHeight).coerceAtMost(h)
+                val edgeW = dp(48).coerceAtMost(w / 3)
+                val rightEdgeRect = Rect(
+                    (w - edgeW).coerceAtLeast(0),
+                    bandTop,
+                    w,
+                    bandBottom
+                )
+                if (inDrag || inEdit) {
+                    listOf(
+                        Rect(0, bandTop, edgeW, bandBottom),
+                        rightEdgeRect
+                    )
+                } else {
+                    listOf(rightEdgeRect)
+                }
+            } else {
+                emptyList()
+            }
         }
+        if (rects == lastExclusionRects) return
+        lastExclusionRects = rects
+        ViewCompat.setSystemGestureExclusionRects(rootFrame, rects)
     }
 
     private fun cycleFocusMode() {
@@ -3027,10 +3027,14 @@ class LauncherActivity : AppCompatActivity() {
             widgetPickerOverlay = widgetPickerOverlay,
             pageManagerOverlay = pageManagerOverlay,
             smartspaceNotifOverlay = smartspaceNotifOverlay,
+            anchoredQuickPopup = anchoredQuickPopup,
+            tapToMoveOverlay = tapToMoveOverlay,
             feedPageEnabledProvider = { feedPageEnabled },
             primaryPageIndexProvider = { graph.store.layout.value.primaryPageIndex() },
             homePagesProvider = { homePageViews.values },
-            closeOverlaysAboveDrawer = { closeOverlaysAboveDrawer() },
+            closeTopMostOverlayAboveDrawer = {
+                overlayCoordinator.closeTopMostOverlayAboveDrawer { clearTapToMoveState() }
+            },
             closeAllOverlays = { closeAllOverlays() },
             exitAllEditModes = { exitAllEditModes() }
         )

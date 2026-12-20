@@ -11,15 +11,19 @@ import com.orbit.launcher.search.CommandPaletteOverlay
 import com.orbit.launcher.smartspace.SmartspaceNotificationExpansionOverlay
 import com.orbit.launcher.widgets.PopupWidgetOverlay
 import com.orbit.launcher.widgets.WidgetPickerOverlay
+import com.orbit.launcher.workspace.AnchoredQuickPopup
 import com.orbit.launcher.workspace.AppDrawerSheet
 import com.orbit.launcher.workspace.FolderOverlay
 import com.orbit.launcher.workspace.HomeCockpitView
 import com.orbit.launcher.workspace.MindfulPauseOverlay
 import com.orbit.launcher.workspace.PageManagerOverlay
+import com.orbit.launcher.workspace.TapToMoveOverlay
 import kotlin.math.roundToInt
 
 internal enum class PredictiveBackTarget {
     NONE,
+    ANCHORED_POPUP,
+    TAP_TO_MOVE,
     SMARTSPACE_NOTIF,
     WIDGET_PICKER,
     PAGE_MANAGER,
@@ -45,7 +49,9 @@ internal data class BackNavigationState(
     val pageManagerOpen: Boolean = false,
     val drawerSearchActive: Boolean = false,
     val editModeActive: Boolean = false,
-    val smartspaceNotifOpen: Boolean = false
+    val smartspaceNotifOpen: Boolean = false,
+    val anchoredPopupOpen: Boolean = false,
+    val tapToMoveActive: Boolean = false
 )
 
 /**
@@ -53,6 +59,8 @@ internal data class BackNavigationState(
  */
 internal object BackTargetResolver {
     fun resolve(state: BackNavigationState): PredictiveBackTarget = when {
+        state.anchoredPopupOpen -> PredictiveBackTarget.ANCHORED_POPUP
+        state.tapToMoveActive -> PredictiveBackTarget.TAP_TO_MOVE
         state.smartspaceNotifOpen -> PredictiveBackTarget.SMARTSPACE_NOTIF
         state.widgetPickerOpen -> PredictiveBackTarget.WIDGET_PICKER
         state.pageManagerOpen -> PredictiveBackTarget.PAGE_MANAGER
@@ -84,10 +92,12 @@ internal class BackNavigationCoordinator(
     private val widgetPickerOverlay: WidgetPickerOverlay? = null,
     private val pageManagerOverlay: PageManagerOverlay? = null,
     private val smartspaceNotifOverlay: SmartspaceNotificationExpansionOverlay? = null,
+    private val anchoredQuickPopup: AnchoredQuickPopup? = null,
+    private val tapToMoveOverlay: TapToMoveOverlay? = null,
     private val feedPageEnabledProvider: () -> Boolean,
     private val primaryPageIndexProvider: () -> Int = { 0 },
     private val homePagesProvider: () -> Collection<HomeCockpitView>,
-    private val closeOverlaysAboveDrawer: () -> Boolean = { false },
+    private val closeTopMostOverlayAboveDrawer: () -> Boolean = { false },
     private val closeAllOverlays: () -> Boolean,
     private val exitAllEditModes: () -> Boolean
 ) {
@@ -109,12 +119,14 @@ internal class BackNavigationCoordinator(
                 PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackStart()
                 PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackStart()
                 PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackStart()
-                PredictiveBackTarget.DRAWER_SEARCH -> Unit
+                PredictiveBackTarget.ANCHORED_POPUP,
+                PredictiveBackTarget.TAP_TO_MOVE,
+                PredictiveBackTarget.DRAWER_SEARCH,
+                PredictiveBackTarget.NONE -> Unit
                 PredictiveBackTarget.PAGER_RETURN -> {
                     PlatformCapabilities.requestHighRefreshRate(pager)
                     SpringPhysics.cancel(pager, DynamicAnimation.TRANSLATION_X)
                 }
-                PredictiveBackTarget.NONE -> Unit
             }
         }
 
@@ -130,14 +142,16 @@ internal class BackNavigationCoordinator(
                 PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackProgress(p, fromLeft)
                 PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackProgress(p, fromLeft)
-                PredictiveBackTarget.DRAWER_SEARCH -> Unit
+                PredictiveBackTarget.ANCHORED_POPUP,
+                PredictiveBackTarget.TAP_TO_MOVE,
+                PredictiveBackTarget.DRAWER_SEARCH,
+                PredictiveBackTarget.NONE -> Unit
                 PredictiveBackTarget.PAGER_RETURN -> {
                     val homeIndex = homePagerIndex()
                     val towardHome = if (pager.currentItem < homeIndex) -1f else 1f
                     val shiftPx = (28 * pager.resources.displayMetrics.density).roundToInt()
                     pager.translationX = towardHome * shiftPx * p
                 }
-                PredictiveBackTarget.NONE -> Unit
             }
         }
 
@@ -151,7 +165,10 @@ internal class BackNavigationCoordinator(
                 PredictiveBackTarget.POPUP_WIDGET -> popupWidgetOverlay.onPredictiveBackCancel()
                 PredictiveBackTarget.FOLDER -> folderOverlay.onPredictiveBackCancel()
                 PredictiveBackTarget.DRAWER -> drawerSheet.onPredictiveBackCancel()
-                PredictiveBackTarget.DRAWER_SEARCH -> Unit
+                PredictiveBackTarget.ANCHORED_POPUP,
+                PredictiveBackTarget.TAP_TO_MOVE,
+                PredictiveBackTarget.DRAWER_SEARCH,
+                PredictiveBackTarget.NONE -> Unit
                 PredictiveBackTarget.PAGER_RETURN -> {
                     SpringPhysics.animate(
                         pager,
@@ -161,7 +178,6 @@ internal class BackNavigationCoordinator(
                         onEnd = { PlatformCapabilities.clearRefreshRateHint(pager) }
                     )
                 }
-                PredictiveBackTarget.NONE -> Unit
             }
             activeTarget = PredictiveBackTarget.NONE
         }
@@ -173,8 +189,12 @@ internal class BackNavigationCoordinator(
                 PlatformCapabilities.clearRefreshRateHint(pager)
             }
             activeTarget = PredictiveBackTarget.NONE
-            if (closeOverlaysAboveDrawer()) return
+            if (closeTopMostOverlayAboveDrawer()) return
             if (drawerSheet.isOpen && drawerSheet.handleBackPress()) return
+            if (drawerSheet.isOpen) {
+                drawerSheet.close()
+                return
+            }
             if (closeAllOverlays()) return
             val canceledPlacement = homePagesProvider().any { page ->
                 if (page.isInWidgetPlacementMode()) {
@@ -205,7 +225,9 @@ internal class BackNavigationCoordinator(
             pageManagerOpen = pageManagerOverlay?.isOpen == true,
             drawerSearchActive = drawerSheet.isOpen && drawerSheet.hasActiveSearch(),
             editModeActive = homePagesProvider().any { it.isEditMode() || it.isInWidgetPlacementMode() },
-            smartspaceNotifOpen = smartspaceNotifOverlay?.isOpen == true
+            smartspaceNotifOpen = smartspaceNotifOverlay?.isOpen == true,
+            anchoredPopupOpen = anchoredQuickPopup?.isOpen == true,
+            tapToMoveActive = tapToMoveOverlay?.isActive == true
         )
     )
 }

@@ -145,7 +145,9 @@ class PageManagerOverlay @JvmOverloads constructor(
             palette = palette
         )
         doneBtn.setTextColor(palette.onPrimary)
-        currentLayout?.let { renderPages(it, currentPageIdx) }
+        if (open) {
+            currentLayout?.let { renderPages(it, currentPageIdx) }
+        }
     }
 
     fun show(layout: OrbitLayout, activePageIndex: Int) {
@@ -183,9 +185,11 @@ class PageManagerOverlay @JvmOverloads constructor(
     }
 
     fun dismiss() {
-        if (!open && visibility != VISIBLE) return
+        if (!open) return
         open = false
         SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(rootCol, DynamicAnimation.TRANSLATION_X)
+        SpringPhysics.animate(rootCol, DynamicAnimation.TRANSLATION_X, 0f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(rootCol, DynamicAnimation.SCALE_X, 0.95f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(rootCol, DynamicAnimation.SCALE_Y, 0.95f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(

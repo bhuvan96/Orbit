@@ -303,6 +303,9 @@ class SmartspaceView @JvmOverloads constructor(
         applyPalette(palette)
     }
 
+    private val weatherHitRect = Rect()
+    private val lastWeatherHitRect = Rect()
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         updateWeatherTouchDelegate()
@@ -310,21 +313,25 @@ class SmartspaceView @JvmOverloads constructor(
 
     private fun updateWeatherTouchDelegate() {
         if (weatherHeaderRow.visibility != VISIBLE || weatherHeaderRow.width <= 0 || weatherHeaderRow.height <= 0) {
-            if (touchDelegate != null) touchDelegate = null
+            if (touchDelegate != null) {
+                touchDelegate = null
+                lastWeatherHitRect.setEmpty()
+            }
             return
         }
         val minHitPx = dp(48)
-        val rect = Rect()
-        weatherHeaderRow.getHitRect(rect)
-        if (rect.height() < minHitPx) {
-            val extra = minHitPx - rect.height()
+        weatherHeaderRow.getHitRect(weatherHitRect)
+        if (weatherHitRect.height() < minHitPx) {
+            val extra = minHitPx - weatherHitRect.height()
             // Expand upward into Smartspace top padding so we reach 48dp without stealing taps from dateLine below
-            rect.top = (rect.top - extra).coerceAtLeast(0)
-            val maxBottom = if (dateLine.visibility == VISIBLE) dateLine.top else rect.bottom + extra
-            val remaining = (minHitPx - rect.height()).coerceAtLeast(0)
-            rect.bottom = (rect.bottom + remaining).coerceAtMost(maxBottom)
+            weatherHitRect.top = (weatherHitRect.top - extra).coerceAtLeast(0)
+            val maxBottom = if (dateLine.visibility == VISIBLE) dateLine.top else weatherHitRect.bottom + extra
+            val remaining = (minHitPx - weatherHitRect.height()).coerceAtLeast(0)
+            weatherHitRect.bottom = (weatherHitRect.bottom + remaining).coerceAtMost(maxBottom)
         }
-        touchDelegate = TouchDelegate(rect, weatherHeaderRow)
+        if (weatherHitRect == lastWeatherHitRect && touchDelegate != null) return
+        lastWeatherHitRect.set(weatherHitRect)
+        touchDelegate = TouchDelegate(Rect(weatherHitRect), weatherHeaderRow)
     }
 
     fun refreshDateHeader() {
