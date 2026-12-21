@@ -40,7 +40,7 @@ import java.util.Calendar
 import java.util.TimeZone
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class Phase7ThumbDrawerAndEfficiencyTest {
+class ThumbDrawerAndEfficiencyTest {
 
     private class InMemoryBackend(initial: Map<String, String> = emptyMap()) : OrbitStorageBackend {
         val data = LinkedHashMap(initial)

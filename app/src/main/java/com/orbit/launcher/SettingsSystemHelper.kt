@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.IconShape
+import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.screenshot.ScreenshotHelper
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import java.io.ByteArrayOutputStream
@@ -41,7 +42,13 @@ internal object SettingsSystemHelper {
         return count
     }
 
-    fun countGrantedPermissions(context: Context): Int = countGranted(
+    fun totalPermissionCount(sideloadEnabled: Boolean = OrbitCapabilities.isSideloadEdition): Int =
+        if (sideloadEnabled) 7 else 5
+
+    fun countGrantedPermissions(
+        context: Context,
+        sideloadEnabled: Boolean = OrbitCapabilities.isSideloadEdition
+    ): Int = countGranted(
         PermissionFlags(
             defaultHome = isDefaultHome(context),
             notificationAccess = OrbitNotificationListener.isEnabled(context),
@@ -49,8 +56,8 @@ internal object SettingsSystemHelper {
             contacts = hasPermission(context, Manifest.permission.READ_CONTACTS),
             bluetooth = hasPermission(context, Manifest.permission.BLUETOOTH_CONNECT) &&
                 hasPermission(context, Manifest.permission.BLUETOOTH_SCAN),
-            accessibility = OrbitAccessibilityService.isEnabled(context),
-            screenshot = ScreenshotHelper.hasScreenshotPermissions(context)
+            accessibility = sideloadEnabled && OrbitAccessibilityService.isEnabled(context),
+            screenshot = sideloadEnabled && ScreenshotHelper.hasScreenshotPermissions(context)
         )
     )
 

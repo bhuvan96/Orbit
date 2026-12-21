@@ -678,7 +678,10 @@ object SmartspacePrioritizer {
         }
 
         // 2d. Foreground-only Fresh Screenshot Radar (<= 90s old)
-        if (prefs.screenshotRadarEnabled && freshScreenshot != null) {
+        if (com.orbit.launcher.core.OrbitCapabilities.canUseScreenshotStorage &&
+            prefs.screenshotRadarEnabled &&
+            freshScreenshot != null
+        ) {
             val ageMs = nowMs - freshScreenshot.capturedAtMs
             if (ageMs in -5_000L..(90L * 1000L)) {
                 cards += SmartspaceCard.ScreenshotRadarCard(freshScreenshot)

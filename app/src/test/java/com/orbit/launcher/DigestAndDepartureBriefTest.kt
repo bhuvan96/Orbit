@@ -33,7 +33,7 @@ import org.junit.Test
 import java.util.Calendar
 import java.util.TimeZone
 
-class Wave3FeaturesTest {
+class DigestAndDepartureBriefTest {
 
     private fun notif(
         pkg: String,

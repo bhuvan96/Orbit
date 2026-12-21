@@ -29,6 +29,7 @@ object KeepActiveLaunchSheet {
         entry: AppEntry,
         store: OrbitStore
     ) {
+        if (!com.orbit.launcher.core.OrbitCapabilities.canUseKeepActive) return
         val palette = OrbitTheme.resolve(context)
         val initialPrefs: OrbitPrefs = store.prefs.value
         fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()

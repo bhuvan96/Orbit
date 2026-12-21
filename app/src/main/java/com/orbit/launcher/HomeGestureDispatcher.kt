@@ -42,27 +42,38 @@ internal class HomeGestureDispatcher(
                     cls.getMethod("expandNotificationsPanel").invoke(sbs)
                     true
                 }.getOrDefault(false)
-                if (!expandedByReflect && !OrbitAccessibilityService.expandNotifications()) {
+                if (!expandedByReflect &&
+                    (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                        !OrbitAccessibilityService.expandNotifications())
+                ) {
                     promptAccessibility("Enable Orbit Accessibility to pull down notifications")
                 }
             }
             HomeGestureAction.QUICK_SETTINGS -> {
-                if (!OrbitAccessibilityService.expandQuickSettings()) {
+                if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                    !OrbitAccessibilityService.expandQuickSettings()
+                ) {
                     promptAccessibility("Enable Orbit Accessibility to open Quick Settings")
                 }
             }
             HomeGestureAction.LOCK_SCREEN -> {
-                if (!OrbitAccessibilityService.lockScreen()) {
+                if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                    !OrbitAccessibilityService.lockScreen()
+                ) {
                     promptAccessibility("Enable Orbit Accessibility to lock screen")
                 }
             }
             HomeGestureAction.RECENT_APPS -> {
-                if (!OrbitAccessibilityService.openRecents()) {
+                if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                    !OrbitAccessibilityService.openRecents()
+                ) {
                     promptAccessibility("Enable Orbit Accessibility to open Recents")
                 }
             }
             HomeGestureAction.TAKE_SCREENSHOT -> {
-                if (!OrbitAccessibilityService.takeScreenshot()) {
+                if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                    !OrbitAccessibilityService.takeScreenshot()
+                ) {
                     promptAccessibility("Enable Orbit Accessibility to take screenshots")
                 }
             }
@@ -88,6 +99,10 @@ internal class HomeGestureDispatcher(
     }
 
     private fun promptAccessibility(message: String) {
+        if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility) {
+            Toast.makeText(context, "Gesture requires full edition accessibility support", Toast.LENGTH_SHORT).show()
+            return
+        }
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         runCatching {
             context.startActivity(

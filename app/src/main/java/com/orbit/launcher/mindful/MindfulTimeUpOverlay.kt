@@ -494,8 +494,10 @@ class MindfulTimeUpOverlay(context: Context) {
                 mainHandler.post { dismiss(immediate = true) }
             }
         }
-        foregroundObserver = observer
-        OrbitAccessibilityService.addForegroundObserver(observer)
+        if (com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility) {
+            foregroundObserver = observer
+            OrbitAccessibilityService.addForegroundObserver(observer)
+        }
     }
 
     private fun unregisterSafetyGuards() {
@@ -504,7 +506,9 @@ class MindfulTimeUpOverlay(context: Context) {
             runCatching { appContext.unregisterReceiver(screenOffReceiver) }
         }
         foregroundObserver?.let {
-            OrbitAccessibilityService.removeForegroundObserver(it)
+            if (com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility) {
+                OrbitAccessibilityService.removeForegroundObserver(it)
+            }
             foregroundObserver = null
         }
     }

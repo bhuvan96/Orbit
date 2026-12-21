@@ -91,6 +91,7 @@ import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.ParkedCarPolicy
 import com.orbit.launcher.smartspace.PickupCodeItem
 import com.orbit.launcher.smartspace.PlacePassStore
+import com.orbit.launcher.smartspace.SmartspaceActionSheetCoordinator
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspaceNotificationExpansionOverlay
 import com.orbit.launcher.smartspace.TimerSlashCommand
@@ -173,6 +174,29 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var itemPopupCoordinator: LauncherItemPopupCoordinator
     private lateinit var gestureDispatcher: HomeGestureDispatcher
     private lateinit var privateVaultController: PrivateVaultController
+
+    private val smartspaceActionSheets: SmartspaceActionSheetCoordinator by lazy {
+        SmartspaceActionSheetCoordinator(object : SmartspaceActionSheetCoordinator.Host {
+            override val activity get() = this@LauncherActivity
+            override val graph get() = this@LauncherActivity.graph
+            override val scope get() = lifecycleScope
+            override val pixelWeatherPackage get() = PIXEL_WEATHER_PACKAGE
+            override fun launchParkedCarCamera(fileName: String, targetUri: Uri) {
+                pendingParkedCarPhotoFileName = fileName
+                try {
+                    takeParkedCarPhotoLauncher.launch(targetUri)
+                } catch (e: ActivityNotFoundException) {
+                    pendingParkedCarPhotoFileName = null
+                    throw e
+                }
+            }
+            override fun openFeedPageIfEnabled() {
+                if (graph.store.prefs.value.showFeedPage) {
+                    pager.setCurrentItem(0, true)
+                }
+            }
+        })
+    }
 
     private val clipboardVault: ClipboardVault get() = graph.clipboardVault
     private val homePageViews = LinkedHashMap<String, HomeCockpitView>()
@@ -273,7 +297,7 @@ class LauncherActivity : AppCompatActivity() {
             graph.parkedCarController.attachPhoto(fileName)
             Toast.makeText(this, "Pillar photo saved", Toast.LENGTH_SHORT).show()
             if (!isFinishing && !isDestroyed && graph.store.parkedCar.value != null) {
-                showParkedCarSheet()
+                smartspaceActionSheets.showParkedCarSheet()
             }
         }
     }
@@ -1119,7 +1143,7 @@ class LauncherActivity : AppCompatActivity() {
                 if (isFeedVisibleNow()) {
                     graph.smartspace.audioOutputSource.acquireUiDiscovery("feed")
                 }
-                // Phase 9: Lazy opt-in weather refresh (no-op if OFF or cache < 45m) & throttled Usage Access MRU
+                // Lazy opt-in weather refresh (no-op if OFF or cache < 45m) & throttled Usage Access MRU
                 val currentPrefs = graph.store.prefs.value
                 if (currentPrefs.onlineFeaturesEnabled && currentPrefs.onlineWeatherEnabled) {
                     lifecycleScope.launch {
@@ -1435,7 +1459,7 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.onExtendTimer = { graph.focusTimer.extendBy() }
         feedPane.onStopTimer = { graph.focusTimer.stop() }
         feedPane.onNextTimerPhase = { graph.focusTimer.startNextPomodoroPhase() }
-        feedPane.onOpenParkedCarDetails = { showParkedCarSheet() }
+        feedPane.onOpenParkedCarDetails = { smartspaceActionSheets.showParkedCarSheet() }
         feedPane.onParkedCarQuickMeter = { mins ->
             graph.parkedCarController.startMeterTimer(mins)
             Toast.makeText(this, "Parking meter set for ${mins}m", Toast.LENGTH_SHORT).show()
@@ -1450,7 +1474,7 @@ class LauncherActivity : AppCompatActivity() {
             }
         }
         feedPane.onDepartureOpenEvent = { eventId ->
-            openCalendarEventById(eventId)
+            smartspaceActionSheets.openCalendarEventById(eventId)
         }
         feedPane.onDepartureDismiss = { triggerId ->
             graph.smartspace.dismissDepartureCard(triggerId)
@@ -1876,7 +1900,7 @@ class LauncherActivity : AppCompatActivity() {
         view.smartspaceView.onTogglePinnedNoteDone = { id -> graph.store.toggleNoteDone(id) }
         view.smartspaceView.onUnpinNote = { id -> graph.store.toggleNotePinned(id) }
         view.smartspaceView.onOpenWeather = {
-            openPixelWeather()
+            smartspaceActionSheets.openPixelWeather()
         }
         view.smartspaceView.onRefreshWeather = {
             lifecycleScope.launch {
@@ -1892,9 +1916,9 @@ class LauncherActivity : AppCompatActivity() {
         view.smartspaceView.onExtendFocusTimer = { graph.focusTimer.extendBy() }
         view.smartspaceView.onStopFocusTimer = { graph.focusTimer.stop() }
         view.smartspaceView.onNextFocusTimerPhase = { graph.focusTimer.startNextPomodoroPhase() }
-        view.smartspaceView.onParkedCarClick = { showParkedCarSheet() }
+        view.smartspaceView.onParkedCarClick = { smartspaceActionSheets.showParkedCarSheet() }
         view.smartspaceView.onParkedCarClear = { graph.parkedCarController.clearParkedSession() }
-        view.smartspaceView.onClipboardAction = { card -> handleClipboardIntentFromHome(card) }
+        view.smartspaceView.onClipboardAction = { card -> smartspaceActionSheets.handleClipboardIntentFromHome(card) }
         view.smartspaceView.onClipboardDismiss = { clipText ->
             graph.smartspace.dismissClipboardAction(clipText)
         }
@@ -1906,19 +1930,19 @@ class LauncherActivity : AppCompatActivity() {
         view.smartspaceView.onDepartureDismiss = { triggerId ->
             graph.smartspace.dismissDepartureCard(triggerId)
         }
-        view.smartspaceView.onPlacePassClick = { card -> handlePlacePassClick(card) }
+        view.smartspaceView.onPlacePassClick = { card -> smartspaceActionSheets.handlePlacePassClick(card) }
         view.smartspaceView.onPlacePassDismiss = { cardId ->
             graph.smartspace.dismissPlaceCard(cardId)
         }
-        view.smartspaceView.onPickupCodeClick = { card -> handlePickupCodeClick(card) }
+        view.smartspaceView.onPickupCodeClick = { card -> smartspaceActionSheets.handlePickupCodeClick(card) }
         view.smartspaceView.onPickupCodeDismiss = { key ->
             graph.smartspace.dismissPickupCode(key)
         }
-        view.smartspaceView.onScreenshotRadarClick = { card -> showScreenshotRadarSheet(card.item) }
+        view.smartspaceView.onScreenshotRadarClick = { card -> smartspaceActionSheets.showScreenshotRadarSheet(card.item) }
         view.smartspaceView.onScreenshotRadarDismiss = { mediaId ->
             graph.screenshotRadarSource.dismiss(mediaId)
         }
-        view.smartspaceView.onGhostActionClick = { card -> handleGhostActionClick(card) }
+        view.smartspaceView.onGhostActionClick = { card -> smartspaceActionSheets.handleGhostActionClick(card) }
         view.smartspaceView.onGhostActionDismiss = { id ->
             graph.smartspace.dismissGhostAction(id)
         }
@@ -2993,227 +3017,6 @@ class LauncherActivity : AppCompatActivity() {
         graph.appLauncher.launch(entry, source)
     }
 
-    private fun showParkedCarSheet() {
-        val session = graph.store.parkedCar.value ?: return
-        val palette = OrbitTheme.resolve(this)
-        val nowMs = System.currentTimeMillis()
-        val elapsed = ParkedCarPolicy.formatParkedElapsed(session.parkedAtMs, nowMs)
-        val meterText = ParkedCarPolicy.formatMeterRemaining(session.meterEndsAtMs, nowMs)
-        var previewBitmap: Bitmap? = null
-        var previewImageRef: ImageView? = null
-
-        val sheet = OrbitUi.createBottomSheet(
-            context = this,
-            palette = palette,
-            title = "Smart Parked Car",
-            subtitle = listOfNotNull(session.deviceName, elapsed, meterText).joinToString(" • ")
-        ) { dialog, col ->
-            fun dpLocal(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
-
-            val photoFile = session.photoFileName
-            if (!photoFile.isNullOrBlank()) {
-                val imgWrap = FrameLayout(this)
-                val photoView = ImageView(this).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(view: View, outline: Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, dpLocal(16).toFloat())
-                        }
-                    }
-                    clipToOutline = true
-                }
-                previewImageRef = photoView
-                imgWrap.addView(photoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpLocal(180)))
-                col.addView(imgWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dpLocal(10)
-                })
-                lifecycleScope.launch {
-                    val bmp = withContext(Dispatchers.IO) {
-                        graph.parkedCarController.loadPhotoBitmap(photoFile, maxPx = 720)
-                    }
-                    if (bmp != null && dialog.isShowing) {
-                        previewBitmap = bmp
-                        photoView.setImageBitmap(bmp)
-                    } else if (bmp != null && !bmp.isRecycled) {
-                        bmp.recycle()
-                    }
-                }
-            }
-
-            val noteInput = EditText(this).apply {
-                hint = "Level, row, or pillar (e.g. P4 Green)"
-                setText(session.note)
-                setSelection(session.note.length)
-                textSize = 14.5f
-                isSingleLine = true
-                setTextColor(palette.onSurface)
-                setHintTextColor(palette.onSurfaceVariant)
-                setPadding(dpLocal(14), dpLocal(12), dpLocal(14), dpLocal(12))
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = dpLocal(16).toFloat()
-                    setColor(palette.surfaceContainerHighest)
-                }
-            }
-            col.addView(noteInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dpLocal(8)
-            })
-
-            val quickTagRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val quickTags = listOf("P1", "P2", "P3", "P4", "G1", "Roof")
-            quickTags.forEachIndexed { idx, tag ->
-                quickTagRow.addView(TextView(this).apply {
-                    text = tag
-                    textSize = 12f
-                    gravity = Gravity.CENTER
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(palette.onSurface)
-                    setPadding(dpLocal(6), dpLocal(7), dpLocal(6), dpLocal(7))
-                    background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dpLocal(12).toFloat(), palette)
-                    setOnClickListener {
-                        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
-                        graph.parkedCarController.updateNote(tag)
-                        dialog.dismiss()
-                        Toast.makeText(this@LauncherActivity, "Saved level $tag", Toast.LENGTH_SHORT).show()
-                    }
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < quickTags.lastIndex) marginEnd = dpLocal(6)
-                })
-            }
-            col.addView(quickTagRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dpLocal(10)
-            })
-
-            val topBtnRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val saveNoteBtn = TextView(this).apply {
-                text = "Save Note"
-                textSize = 13f
-                gravity = Gravity.CENTER
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(palette.onPrimaryContainer)
-                setPadding(dpLocal(12), dpLocal(11), dpLocal(12), dpLocal(11))
-                background = OrbitUi.rippleCard(palette.primaryContainer, dpLocal(14).toFloat(), palette)
-                setOnClickListener {
-                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
-                    graph.parkedCarController.updateNote(noteInput.text?.toString().orEmpty())
-                    dialog.dismiss()
-                    Toast.makeText(this@LauncherActivity, "Parking note saved", Toast.LENGTH_SHORT).show()
-                }
-            }
-            val snapPhotoBtn = TextView(this).apply {
-                text = if (photoFile.isNullOrBlank()) "Snap Pillar Photo" else "Retake Photo"
-                textSize = 13f
-                gravity = Gravity.CENTER
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(palette.onSurface)
-                setPadding(dpLocal(12), dpLocal(11), dpLocal(12), dpLocal(11))
-                background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dpLocal(14).toFloat(), palette)
-                setOnClickListener {
-                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
-                    val target = graph.parkedCarController.createPendingPhotoTarget()
-                    if (target == null) {
-                        Toast.makeText(this@LauncherActivity, "Unable to prepare camera file", Toast.LENGTH_SHORT).show()
-                        return@setOnClickListener
-                    }
-                    pendingParkedCarPhotoFileName = target.first
-                    dialog.dismiss()
-                    try {
-                        takeParkedCarPhotoLauncher.launch(target.second)
-                    } catch (_: ActivityNotFoundException) {
-                        pendingParkedCarPhotoFileName = null
-                        Toast.makeText(this@LauncherActivity, "No camera app available", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            topBtnRow.addView(saveNoteBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dpLocal(8)
-            })
-            topBtnRow.addView(snapPhotoBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            col.addView(topBtnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dpLocal(10)
-            })
-
-            col.addView(TextView(this).apply {
-                text = "Parking Meter Timer"
-                textSize = 12f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(palette.onSurfaceVariant)
-                setPadding(dpLocal(2), 0, 0, dpLocal(6))
-            })
-
-            val meterRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val meterOptions = listOf(30 to "30m", 60 to "1h", 120 to "2h")
-            meterOptions.forEachIndexed { idx, (mins, label) ->
-                meterRow.addView(TextView(this).apply {
-                    text = label
-                    textSize = 12.5f
-                    gravity = Gravity.CENTER
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(palette.onSurface)
-                    setPadding(dpLocal(10), dpLocal(9), dpLocal(10), dpLocal(9))
-                    background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dpLocal(14).toFloat(), palette)
-                    setOnClickListener {
-                        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
-                        graph.parkedCarController.startMeterTimer(mins)
-                        dialog.dismiss()
-                        Toast.makeText(this@LauncherActivity, "Meter timer set for $label", Toast.LENGTH_SHORT).show()
-                    }
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < meterOptions.lastIndex || session.meterEndsAtMs > 0L) marginEnd = dpLocal(6)
-                })
-            }
-            if (session.meterEndsAtMs > 0L) {
-                meterRow.addView(TextView(this).apply {
-                    text = "Cancel"
-                    textSize = 12.5f
-                    gravity = Gravity.CENTER
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(palette.onErrorContainer)
-                    setPadding(dpLocal(10), dpLocal(9), dpLocal(10), dpLocal(9))
-                    background = OrbitUi.rippleCard(palette.errorContainer, dpLocal(14).toFloat(), palette)
-                    setOnClickListener {
-                        OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
-                        graph.parkedCarController.cancelMeterTimer()
-                        dialog.dismiss()
-                    }
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            }
-            col.addView(meterRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dpLocal(12)
-            })
-
-            col.addView(
-                OrbitUi.sheetActionRow(
-                    context = this,
-                    palette = palette,
-                    iconRes = R.drawable.ic_check,
-                    title = "I'm Back in My Car (Clear)",
-                    subtitle = "Clears parked card, meter timer & temporary photo",
-                    pos = OrbitUi.SegmentPos.SINGLE,
-                    tintPrimary = true,
-                    bottomMarginDp = 0
-                ) {
-                    dialog.dismiss()
-                    graph.parkedCarController.clearParkedSession()
-                }
-            )
-        }
-        sheet.setOnDismissListener {
-            previewImageRef?.setImageDrawable(null)
-            previewBitmap?.takeIf { !it.isRecycled }?.recycle()
-            previewBitmap = null
-        }
-        sheet.show()
-    }
-
     private fun filteredBadgesFor(payload: RenderPayload): Map<String, Int> {
         if (payload.badges.isEmpty()) return payload.badges
         val digestPkgs = payload.prefs.digestOnlyPackages
@@ -3827,539 +3630,6 @@ class LauncherActivity : AppCompatActivity() {
         )
         onBackPressedDispatcher.addCallback(this, coordinator.createCallback())
         updateHomeGestureExclusion()
-    }
-
-    private fun openPixelWeather() {
-        val candidates = listOfNotNull(
-            packageManager.getLaunchIntentForPackage(PIXEL_WEATHER_PACKAGE),
-            Intent(Intent.ACTION_VIEW, Uri.parse("dynact://velour/weather/ProxyActivity")).apply {
-                setPackage("com.google.android.googlequicksearchbox")
-            },
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_WEATHER),
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=weather"))
-        )
-        for (intent in candidates) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val canResolve = intent.`package` == PIXEL_WEATHER_PACKAGE ||
-                intent.resolveActivity(packageManager) != null
-            if (canResolve && runCatching { startActivity(intent) }.isSuccess) {
-                lifecycleScope.launch {
-                    graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false)
-                }
-                return
-            }
-        }
-        Toast.makeText(this, "Weather app unavailable", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun handleClipboardIntentFromHome(card: SmartspaceCard.ClipboardActionCard) {
-        when (val act = card.action) {
-            is ClipboardIntentAction.CleanAndShare -> {
-                clipboardVault.items().firstOrNull { it.text == act.originalUrl }?.let { item ->
-                    clipboardVault.replaceItemText(item.id, act.cleanedUrl)
-                }
-                getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText("Cleaned URL", act.cleanedUrl))
-                ShareHelper.shareText(this, act.cleanedUrl, "Share Clean Link")
-                graph.smartspace.dismissClipboardAction(card.clipText)
-            }
-            is ClipboardIntentAction.InstantAnswer -> {
-                getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText("Answer", act.answer))
-                Toast.makeText(this, "Copied ${act.answer}", Toast.LENGTH_SHORT).show()
-            }
-            is ClipboardIntentAction.NavigateAddress -> {
-                if (!ClipboardIntentResolver.launchAddressNavigation(this, act.address)) {
-                    Toast.makeText(this, "No maps app available", Toast.LENGTH_SHORT).show()
-                }
-            }
-            is ClipboardIntentAction.PinCode -> {
-                if (Settings.canDrawOverlays(this)) {
-                    graph.edgeFlickController.pinTextCard(act.label, act.code)
-                    Toast.makeText(this, "Pinned floating card", Toast.LENGTH_SHORT).show()
-                } else {
-                    getSystemService(ClipboardManager::class.java)
-                        ?.setPrimaryClip(ClipData.newPlainText(act.label, act.code))
-                    Toast.makeText(
-                        this,
-                        "Copied ${act.code} (enable Display Over Other Apps to pin)",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-            is ClipboardIntentAction.ShowQr -> {
-                showHomeQrDialog(
-                    title = if (act.isWifi) "Wi-Fi QR Code" else "Clipboard QR Code",
-                    content = act.content
-                )
-            }
-        }
-    }
-
-    private fun showHomeQrDialog(title: String, content: String) {
-        val matrix = QrCodeEncoder.encode(content)
-        if (matrix == null) {
-            Toast.makeText(this, "Text too long for QR code", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val bmp = QrCodeEncoder.renderBitmap(matrix, dp(220))
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20), dp(16), dp(20), dp(8))
-        }
-        val img = ImageView(this).apply {
-            setImageBitmap(bmp)
-            setBackgroundColor(android.graphics.Color.WHITE)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-        }
-        val preview = TextView(this).apply {
-            text = content
-            textSize = 12f
-            maxLines = 2
-            gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, 0)
-        }
-        container.addView(img, LinearLayout.LayoutParams(dp(220), dp(220)))
-        container.addView(preview)
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(container)
-            .setPositiveButton("Done", null)
-            .setNeutralButton("Copy") { _, _ ->
-                getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText(title, content))
-                Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
-            }
-            .create()
-        dialog.setOnDismissListener {
-            img.setImageDrawable(null)
-            if (!bmp.isRecycled) bmp.recycle()
-        }
-        dialog.show()
-    }
-
-    private fun handlePlacePassClick(card: SmartspaceCard.PlacePassCard) {
-        openPlaceCard(card.match.card)
-    }
-
-    private fun openPlaceCard(place: InstantPlaceCard) {
-        when (place.actionType) {
-            PlaceCardActionType.APP -> {
-                val pkg = place.targetPackage.trim()
-                if (pkg.isNotEmpty() && place.targetShortcutId.isNotBlank()) {
-                    if (graph.appLauncher.launchPackageShortcut(pkg, place.targetShortcutId)) {
-                        return
-                    }
-                }
-                val entry = graph.catalog.snapshot.value.apps.firstOrNull { it.key.packageName == pkg }
-                if (entry != null) {
-                    graph.appLauncher.launch(entry)
-                } else if (pkg.isNotEmpty()) {
-                    val launched = runCatching {
-                        val intent = packageManager.getLaunchIntentForPackage(pkg)
-                            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return@runCatching false
-                        startActivity(intent)
-                        true
-                    }.getOrDefault(false)
-                    if (!launched) {
-                        Toast.makeText(this, "App not installed: $pkg", Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    Toast.makeText(this, "No app configured for ${place.name}", Toast.LENGTH_SHORT).show()
-                }
-            }
-            PlaceCardActionType.QR_TEXT -> {
-                if (place.qrContent.isBlank()) {
-                    Toast.makeText(this, "No QR text saved for ${place.name}", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                showFullBrightnessPassDialog(
-                    title = place.name,
-                    subtitle = place.subtitle.ifBlank { "Offline Full-Brightness Pass" },
-                    qrContent = place.qrContent
-                )
-            }
-            PlaceCardActionType.PASS_IMAGE -> {
-                if (place.passImageFileName.isNullOrBlank()) {
-                    Toast.makeText(this, "No pass image saved for ${place.name}", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                showFullBrightnessPassDialog(
-                    title = place.name,
-                    subtitle = place.subtitle.ifBlank { "Offline Full-Brightness Pass" },
-                    imageFileName = place.passImageFileName
-                )
-            }
-        }
-    }
-
-    private fun handlePickupCodeClick(card: SmartspaceCard.PickupCodeCard) {
-        val item: PickupCodeItem = card.item
-        showFullBrightnessPassDialog(
-            title = "${item.appLabel} • ${item.kindLabel}",
-            subtitle = item.summary,
-            qrContent = item.code,
-            giantCode = item.code
-        )
-    }
-
-    private fun showFullBrightnessPassDialog(
-        title: String,
-        subtitle: String = "",
-        qrContent: String? = null,
-        imageFileName: String? = null,
-        imageUri: Uri? = null,
-        giantCode: String? = null
-    ) {
-        val palette = OrbitTheme.resolve(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20), dp(16), dp(20), dp(10))
-        }
-        if (subtitle.isNotBlank()) {
-            container.addView(TextView(this).apply {
-                text = subtitle
-                textSize = 13f
-                setTextColor(palette.onSurfaceVariant)
-                gravity = Gravity.CENTER
-                setPadding(0, 0, 0, dp(10))
-            })
-        }
-        if (!giantCode.isNullOrBlank()) {
-            container.addView(TextView(this).apply {
-                text = giantCode
-                textSize = 34f
-                typeface = Typeface.create("monospace", Typeface.BOLD)
-                letterSpacing = 0.08f
-                setTextColor(palette.onSurface)
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(8), dp(12), dp(12))
-            })
-        }
-
-        var qrBitmap: Bitmap? = null
-        if (!qrContent.isNullOrBlank()) {
-            val matrix = QrCodeEncoder.encode(qrContent)
-            if (matrix != null) {
-                qrBitmap = QrCodeEncoder.renderBitmap(matrix, dp(220))
-            }
-        }
-        val qrImage = if (qrBitmap != null) {
-            ImageView(this).apply {
-                setImageBitmap(qrBitmap)
-                setBackgroundColor(android.graphics.Color.WHITE)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-            }.also { iv ->
-                container.addView(iv, LinearLayout.LayoutParams(dp(220), dp(220)))
-            }
-        } else {
-            null
-        }
-
-        var passBitmap: Bitmap? = null
-        val passImageView = if (!imageFileName.isNullOrBlank() || imageUri != null) {
-            ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                adjustViewBounds = true
-            }.also { iv ->
-                container.addView(
-                    iv,
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)).apply {
-                        topMargin = if (qrImage != null) dp(10) else 0
-                    }
-                )
-            }
-        } else {
-            null
-        }
-
-        val copyValue = giantCode ?: qrContent
-        val builder = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(container)
-            .setPositiveButton("Done", null)
-        if (!copyValue.isNullOrBlank()) {
-            builder.setNeutralButton("Copy") { _, _ ->
-                getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText(title, copyValue))
-                Toast.makeText(this, "Copied $copyValue", Toast.LENGTH_SHORT).show()
-            }
-        }
-        val dialog = builder.create()
-        dialog.window?.let { win ->
-            val attrs = win.attributes
-            attrs.screenBrightness = 1.0f
-            win.attributes = attrs
-        }
-        if (passImageView != null) {
-            lifecycleScope.launch {
-                val bmp = withContext(Dispatchers.IO) {
-                    when {
-                        !imageFileName.isNullOrBlank() -> PlacePassStore.loadPassBitmap(this@LauncherActivity, imageFileName, maxPx = 1200)
-                        imageUri != null -> ScreenshotHelper.loadThumbnail(this@LauncherActivity, imageUri, maxPx = 1200)
-                        else -> null
-                    }
-                }
-                if (bmp != null && dialog.isShowing) {
-                    passBitmap = bmp
-                    passImageView.setImageBitmap(bmp)
-                } else if (bmp != null && !bmp.isRecycled) {
-                    bmp.recycle()
-                }
-            }
-        }
-        dialog.setOnDismissListener {
-            qrImage?.setImageDrawable(null)
-            passImageView?.setImageDrawable(null)
-            qrBitmap?.takeIf { !it.isRecycled }?.recycle()
-            passBitmap?.takeIf { !it.isRecycled }?.recycle()
-            qrBitmap = null
-            passBitmap = null
-        }
-        dialog.show()
-    }
-
-    private fun showScreenshotRadarSheet(item: FreshScreenshotItem) {
-        val palette = OrbitTheme.resolve(this)
-        val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return
-        var previewBmp: Bitmap? = null
-        var previewView: ImageView? = null
-
-        val sheet = OrbitUi.createBottomSheet(
-            context = this,
-            palette = palette,
-            title = "Recent Screenshot",
-            subtitle = item.displayName
-        ) { dialog, col ->
-            fun dpLocal(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
-
-            val img = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, dpLocal(16).toFloat())
-                    }
-                }
-                clipToOutline = true
-            }
-            previewView = img
-            col.addView(img, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpLocal(180)).apply {
-                bottomMargin = dpLocal(10)
-            })
-            lifecycleScope.launch {
-                val bmp = withContext(Dispatchers.IO) {
-                    ScreenshotHelper.loadThumbnail(this@LauncherActivity, uri, maxPx = 640)
-                }
-                if (bmp != null && dialog.isShowing) {
-                    previewBmp = bmp
-                    img.setImageBitmap(bmp)
-                } else if (bmp != null && !bmp.isRecycled) {
-                    bmp.recycle()
-                }
-            }
-
-            col.addView(
-                OrbitUi.sheetActionRow(
-                    context = this,
-                    palette = palette,
-                    iconRes = R.drawable.ic_qr_code,
-                    title = "Show Full Brightness",
-                    subtitle = "Instant max-brightness view for scanners & doors",
-                    pos = OrbitUi.SegmentPos.TOP,
-                    tintPrimary = true
-                ) {
-                    dialog.dismiss()
-                    showFullBrightnessPassDialog(
-                        title = item.displayName,
-                        imageUri = uri
-                    )
-                }
-            )
-            col.addView(
-                OrbitUi.sheetActionRow(
-                    context = this,
-                    palette = palette,
-                    iconRes = R.drawable.ic_pin,
-                    title = "Save as Instant Place Pass",
-                    subtitle = "Auto-show when nearby or before Calendar events",
-                    pos = OrbitUi.SegmentPos.MIDDLE
-                ) {
-                    dialog.dismiss()
-                    showSaveScreenshotAsPlacePassDialog(uri, item.displayName)
-                }
-            )
-            col.addView(
-                OrbitUi.sheetActionRow(
-                    context = this,
-                    palette = palette,
-                    iconRes = R.drawable.ic_copy,
-                    title = "Copy Screenshot",
-                    pos = OrbitUi.SegmentPos.MIDDLE
-                ) {
-                    lifecycleScope.launch {
-                        val copied = withContext(Dispatchers.IO) {
-                            ScreenshotHelper.copyScreenshotToClipboard(this@LauncherActivity, uri)
-                        }
-                        Toast.makeText(
-                            this@LauncherActivity,
-                            if (copied) "Screenshot copied" else "Copy failed",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        dialog.dismiss()
-                    }
-                }
-            )
-            col.addView(
-                OrbitUi.sheetActionRow(
-                    context = this,
-                    palette = palette,
-                    iconRes = R.drawable.ic_share,
-                    title = "Share Screenshot",
-                    pos = OrbitUi.SegmentPos.MIDDLE
-                ) {
-                    lifecycleScope.launch {
-                        val shareUri = withContext(Dispatchers.IO) {
-                            ScreenshotHelper.prepareShareableUri(this@LauncherActivity, uri)
-                        }
-                        dialog.dismiss()
-                        if (shareUri != null) {
-                            ShareHelper.shareImageUri(this@LauncherActivity, shareUri)
-                        } else {
-                            Toast.makeText(this@LauncherActivity, "Unable to prepare share", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-            )
-            col.addView(
-                OrbitUi.sheetActionRow(
-                    context = this,
-                    palette = palette,
-                    iconRes = R.drawable.ic_delete,
-                    title = "Delete Screenshot",
-                    subtitle = "Clear screenshot from gallery",
-                    pos = OrbitUi.SegmentPos.BOTTOM,
-                    bottomMarginDp = 0
-                ) {
-                    dialog.dismiss()
-                    lifecycleScope.launch {
-                        val silentDeleted = withContext(Dispatchers.IO) {
-                            ScreenshotHelper.trySilentDelete(this@LauncherActivity, uri)
-                        }
-                        graph.screenshotRadarSource.onScreenshotDeleted(item.mediaId)
-                        if (silentDeleted) {
-                            Toast.makeText(this@LauncherActivity, "Screenshot deleted", Toast.LENGTH_SHORT).show()
-                        } else {
-                            startActivity(
-                                Intent(this@LauncherActivity, ScreenshotDeleteActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    putExtra(ScreenshotActionReceiver.EXTRA_URI, uri.toString())
-                                }
-                            )
-                        }
-                    }
-                }
-            )
-        }
-        sheet.setOnDismissListener {
-            previewView?.setImageDrawable(null)
-            previewBmp?.takeIf { !it.isRecycled }?.recycle()
-            previewBmp = null
-        }
-        sheet.show()
-    }
-
-    private fun showSaveScreenshotAsPlacePassDialog(uri: Uri, defaultTitle: String) {
-        val nameInput = EditText(this).apply {
-            hint = "Place name (e.g. Ace Pickleball, Concert)"
-            setText(defaultTitle.removeSuffix(".png").removeSuffix(".jpg"))
-            isSingleLine = true
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(10), dp(20), dp(4))
-            addView(nameInput)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Save as Instant Place Pass")
-            .setMessage("Saves this image offline and attaches your current passive location if available.")
-            .setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                val cleanName = nameInput.text?.toString()?.trim().orEmpty().ifBlank { "My Place Pass" }
-                val cardId = java.util.UUID.randomUUID().toString()
-                val loc = InstantPlaceCardEngine.readPassiveLocation(this)
-                lifecycleScope.launch {
-                    val savedFile = withContext(Dispatchers.IO) {
-                        PlacePassStore.savePassImageFromUri(this@LauncherActivity, cardId, uri)
-                    }
-                    if (savedFile != null) {
-                        graph.store.upsertPlaceCard(
-                            InstantPlaceCard(
-                                id = cardId,
-                                name = cleanName,
-                                subtitle = if (loc != null) "Location linked" else "Calendar / Manual pass",
-                                latitude = loc?.latitude,
-                                longitude = loc?.longitude,
-                                actionType = PlaceCardActionType.PASS_IMAGE,
-                                passImageFileName = savedFile
-                            )
-                        )
-                        graph.smartspace.refreshPassiveLocation()
-                        Toast.makeText(this@LauncherActivity, "Saved Place Pass: $cleanName", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(this@LauncherActivity, "Failed to save pass image", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun handleGhostActionClick(card: SmartspaceCard.GhostActionCard) {
-        val brief = card.brief
-        when (brief.kind) {
-            GhostContextKind.TRAVEL_EVENT -> {
-                val linked = brief.linkedPlaceCardId?.let { targetId ->
-                    graph.store.placeCards.value.firstOrNull { it.id == targetId }
-                }
-                if (linked != null) {
-                    openPlaceCard(linked)
-                } else if (brief.eventId != null) {
-                    openCalendarEventById(brief.eventId)
-                }
-            }
-            GhostContextKind.AUDIO_CONNECTED -> {
-                val apps = graph.catalog.snapshot.value.apps
-                val recentAudio = graph.store.recentLaunches.value.firstNotNullOfOrNull { keyStr ->
-                    apps.firstOrNull { it.key.storageKey == keyStr && it.isAudioApp }
-                } ?: apps.firstOrNull { it.isAudioApp }
-                if (recentAudio != null) {
-                    graph.appLauncher.launch(recentAudio)
-                } else {
-                    val am = getSystemService(AudioManager::class.java)
-                    am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
-                    am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
-                }
-            }
-            GhostContextKind.WORK_FOCUS -> {
-                if (graph.store.prefs.value.showFeedPage) {
-                    pager.setCurrentItem(0, true)
-                }
-            }
-        }
-    }
-
-    private fun openCalendarEventById(eventId: Long) {
-        runCatching {
-            val uri = CalendarContract.Events.CONTENT_URI.buildUpon().appendPath(eventId.toString()).build()
-            startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.onFailure {
-            runCatching {
-                val uri = CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build()
-                startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()

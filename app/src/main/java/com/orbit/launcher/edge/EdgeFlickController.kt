@@ -29,6 +29,7 @@ import com.orbit.launcher.AppGraph
 import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.PlaceCardActionType
 import com.orbit.launcher.core.UsageAccessSource
@@ -250,12 +251,12 @@ class EdgeFlickController(
         }
         val fgPkg = if (fromPreview) {
             appContext.packageName
-        } else if (OrbitAccessibilityService.isRunning()) {
+        } else if (OrbitCapabilities.canUseAccessibility && OrbitAccessibilityService.isRunning()) {
             currentForegroundPackage ?: appSwitchTracker.currentAppPackage(prefs.hiddenApps)
         } else {
             appSwitchTracker.currentAppPackage(prefs.hiddenApps) ?: currentForegroundPackage
         }
-        val splitSuggestion = if (prefs.edgeFlickSplitNudgeEnabled && !fromPreview) {
+        val splitSuggestion = if (OrbitCapabilities.canUseAccessibility && prefs.edgeFlickSplitNudgeEnabled && !fromPreview) {
             appSwitchTracker.activeSplitSuggestion(
                 currentForegroundPackage = fgPkg,
                 hiddenApps = prefs.hiddenApps,
@@ -281,7 +282,8 @@ class EdgeFlickController(
             onPinText = { title, text -> pinTextCard(title, text) },
             onPinLatestScreenshot = { pinLatestScreenshot() },
             onStartMultiPasteQueue = { items -> startMultiPasteQueue(items) },
-            canPinScreenshot = ScreenshotHelper.hasMediaReadPermission(appContext),
+            canPinScreenshot = OrbitCapabilities.canUseScreenshotStorage &&
+                ScreenshotHelper.hasMediaReadPermission(appContext),
             onSavePlaceCaptureScreen = { placeName, targetPackage, matchAnyBranch ->
                 savePlaceCaptureScreen(placeName, targetPackage, matchAnyBranch)
             },
@@ -309,7 +311,7 @@ class EdgeFlickController(
 
         val hiddenApps = prefs.hiddenApps
         val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
-        val activeFg = if (OrbitAccessibilityService.isRunning()) {
+        val activeFg = if (OrbitCapabilities.canUseAccessibility && OrbitAccessibilityService.isRunning()) {
             currentForegroundPackage ?: appSwitchTracker.currentAppPackage(hiddenApps)
         } else {
             appSwitchTracker.currentAppPackage(hiddenApps) ?: currentForegroundPackage
@@ -330,8 +332,12 @@ class EdgeFlickController(
         }
 
         if (targetPkg == null) {
-            val msg = if (!OrbitAccessibilityService.isRunning() && !UsageAccessSource.hasPermission(appContext)) {
-                "Grant Usage Access or Orbit Accessibility for Edge Cmd+Tab"
+            val msg = if (!UsageAccessSource.hasPermission(appContext)) {
+                if (OrbitCapabilities.canUseAccessibility && !OrbitAccessibilityService.isRunning()) {
+                    "Grant Usage Access or Orbit Accessibility for Edge Cmd+Tab"
+                } else {
+                    "Grant Usage Access for Edge Cmd+Tab"
+                }
             } else {
                 "Switch between two apps once to use Edge Cmd+Tab"
             }
@@ -351,6 +357,7 @@ class EdgeFlickController(
     }
 
     fun launchSplitScreenPair(appAPkg: String, appBPkg: String) {
+        if (!OrbitCapabilities.canUseAccessibility) return
         appSwitchTracker.dismissPair(appAPkg, appBPkg, System.currentTimeMillis())
         val partnerPkg = if (currentForegroundPackage == appAPkg) appBPkg else appAPkg
         val toggled = OrbitAccessibilityService.toggleSplitScreen()
@@ -450,6 +457,7 @@ class EdgeFlickController(
         targetPackage: String,
         matchAnyBranch: Boolean
     ) {
+        if (!OrbitCapabilities.canUseAccessibility) return
         if (!OrbitAccessibilityService.isRunning()) {
             Toast.makeText(
                 appContext,
@@ -605,7 +613,7 @@ class EdgeFlickController(
                 receiverRegistered = true
             }
         }
-        if (!foregroundObserverRegistered) {
+        if (OrbitCapabilities.canUseAccessibility && !foregroundObserverRegistered) {
             OrbitAccessibilityService.addForegroundObserver(foregroundObserver)
             currentForegroundPackage = OrbitAccessibilityService.currentForegroundPackage()
             currentForegroundPackage?.let { pkg ->
@@ -628,7 +636,9 @@ class EdgeFlickController(
             receiverRegistered = false
         }
         if (foregroundObserverRegistered) {
-            OrbitAccessibilityService.removeForegroundObserver(foregroundObserver)
+            if (OrbitCapabilities.canUseAccessibility) {
+                OrbitAccessibilityService.removeForegroundObserver(foregroundObserver)
+            }
             foregroundObserverRegistered = false
         }
     }
@@ -646,7 +656,7 @@ class EdgeFlickController(
 
     private fun hydrateSwitchTrackerFromUsageIfNeeded(nowMs: Long = System.currentTimeMillis()) {
         val hiddenApps = graph.store.prefs.value.hiddenApps
-        val accessibilityRunning = OrbitAccessibilityService.isRunning()
+        val accessibilityRunning = OrbitCapabilities.canUseAccessibility && OrbitAccessibilityService.isRunning()
         if (accessibilityRunning &&
             appSwitchTracker.previousAppPackage(currentForegroundPackage, hiddenApps) != null
         ) {

@@ -21,7 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
 
-class Phase2ExpressiveTest {
+class ExpressiveThemeAndBackupTest {
 
     // -------------------------------------------------------------------------
     // 1. Material 3 Expressive Icon Shapes

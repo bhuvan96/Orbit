@@ -20,7 +20,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 
-class Phase3ArchitectureTest {
+class LayoutCoordinatorArchitectureTest {
 
     // ── EditModeUndoStack ───────────────────────────────────────────────────
 

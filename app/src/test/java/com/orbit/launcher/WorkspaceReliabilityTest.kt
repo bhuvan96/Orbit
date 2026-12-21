@@ -46,7 +46,7 @@ import org.junit.Test
 import java.util.TimeZone
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class Phase1ReliabilityTest {
+class WorkspaceReliabilityTest {
 
     private class FakeOrbitBackend(
         initial: Map<String, String> = emptyMap(),

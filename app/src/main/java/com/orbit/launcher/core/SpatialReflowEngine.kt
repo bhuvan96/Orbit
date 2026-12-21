@@ -5,7 +5,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pure JVM-testable spatial reflow engine for Phase 5:
+ * Pure JVM-testable spatial reflow engine:
  * - Real-time app parting around moving/resizing widgets
  * - ColorOS-style 2x2 large folder expansion & collision-free anchor solving
  * - Widget-onto-widget Smart Stack overlap detection

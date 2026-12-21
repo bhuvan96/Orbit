@@ -170,8 +170,10 @@ internal class WorkspaceActionsCoordinator(
             onPinShortcut = { shortcutInfo ->
                 pinShortcutToHome(shortcutInfo)
             },
-            onKeepActive = { targetApp ->
-                KeepActiveLaunchSheet.show(context, targetApp, graph.store)
+            onKeepActive = if (com.orbit.launcher.core.OrbitCapabilities.canUseKeepActive) {
+                { targetApp -> KeepActiveLaunchSheet.show(context, targetApp, graph.store) }
+            } else {
+                null
             }
         )
     }

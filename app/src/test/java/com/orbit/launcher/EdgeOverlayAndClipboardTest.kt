@@ -26,7 +26,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class Wave2FeaturesTest {
+class EdgeOverlayAndClipboardTest {
 
     private fun app(pkg: String, label: String): AppEntry = AppEntry(
         key = AppKey(pkg, "$pkg.Main", 0L),

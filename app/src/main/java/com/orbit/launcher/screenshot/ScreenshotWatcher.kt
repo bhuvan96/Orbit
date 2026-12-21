@@ -89,7 +89,8 @@ class ScreenshotWatcher(
      * so disabled users incur zero MediaStore IPC wakeups.
      */
     fun syncRegistration() {
-        val shouldWatch = prefsProvider().screenshotActionsEnabled &&
+        val shouldWatch = com.orbit.launcher.core.OrbitCapabilities.canUseScreenshotStorage &&
+            prefsProvider().screenshotActionsEnabled &&
             ScreenshotHelper.hasScreenshotPermissions(appContext)
         synchronized(this) {
             if (shouldWatch && !registered) {

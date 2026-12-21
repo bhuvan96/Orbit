@@ -32,7 +32,7 @@ import java.time.Instant
 import java.time.ZoneId
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class Phase4PowerFeaturesTest {
+class GesturesAndPowerFeaturesTest {
 
     // ── ExpressionEngine: Cross-Timezone, Percentage/Tip, Date/Epoch ─────────
 

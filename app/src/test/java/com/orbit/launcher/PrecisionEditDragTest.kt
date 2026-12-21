@@ -9,7 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class Phase6PrecisionEditDragTest {
+class PrecisionEditDragTest {
 
     @Test
     fun phase6TimingAndGeometryConstantsMatchSpec() {

@@ -10,6 +10,7 @@ import com.orbit.launcher.edge.EdgeHandleConfig
 import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OnlineFeaturesEngine
 import com.orbit.launcher.core.OnlinePaletteAsyncProvider
+import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.screenshot.ScreenshotRadarSource
 import com.orbit.launcher.screenshot.ScreenshotWatcher
@@ -127,11 +128,13 @@ class OrbitApp : Application() {
             g.catalog.start()
             g.processScope.launch {
                 g.store.awaitLoaded()
-                launch {
-                    g.store.prefs
-                        .map { it.screenshotActionsEnabled }
-                        .distinctUntilChanged()
-                        .collect { g.screenshotWatcher.syncRegistration() }
+                if (OrbitCapabilities.canUseScreenshotStorage) {
+                    launch {
+                        g.store.prefs
+                            .map { it.screenshotActionsEnabled }
+                            .distinctUntilChanged()
+                            .collect { g.screenshotWatcher.syncRegistration() }
+                    }
                 }
                 launch {
                     g.store.focusTimer.collect { session ->
@@ -163,38 +166,40 @@ class OrbitApp : Application() {
                         .distinctUntilChanged()
                         .collect { g.parkedCarController.syncRegistration() }
                 }
-                launch {
-                    var compulsiveObserverRegistered = false
-                    val compulsiveObserver: (String) -> Unit = { pkg ->
-                        val p = g.store.prefs.value
-                        if (p.compulsiveCheckGuardEnabled) {
-                            g.compulsiveCheckDetector.recordForeground(
-                                newPackage = pkg,
-                                nowMs = System.currentTimeMillis(),
-                                enabled = true,
-                                orbitPackage = this@OrbitApp.packageName,
-                                hiddenApps = p.hiddenApps,
-                                permanentMindfulPackages = p.mindfulPackages,
-                                thresholdChecks = p.compulsiveCheckThreshold
-                            )
-                        }
-                    }
-                    g.store.prefs
-                        .map { it.compulsiveCheckGuardEnabled }
-                        .distinctUntilChanged()
-                        .collect { enabled ->
-                            if (enabled && !compulsiveObserverRegistered) {
-                                OrbitAccessibilityService.currentForegroundPackage()?.let(compulsiveObserver)
-                                OrbitAccessibilityService.addForegroundObserver(compulsiveObserver)
-                                compulsiveObserverRegistered = true
-                            } else if (!enabled && compulsiveObserverRegistered) {
-                                OrbitAccessibilityService.removeForegroundObserver(compulsiveObserver)
-                                compulsiveObserverRegistered = false
-                                g.compulsiveCheckDetector.clear()
-                            } else if (!enabled) {
-                                g.compulsiveCheckDetector.clear()
+                if (OrbitCapabilities.canUseAccessibility) {
+                    launch {
+                        var compulsiveObserverRegistered = false
+                        val compulsiveObserver: (String) -> Unit = { pkg ->
+                            val p = g.store.prefs.value
+                            if (p.compulsiveCheckGuardEnabled) {
+                                g.compulsiveCheckDetector.recordForeground(
+                                    newPackage = pkg,
+                                    nowMs = System.currentTimeMillis(),
+                                    enabled = true,
+                                    orbitPackage = this@OrbitApp.packageName,
+                                    hiddenApps = p.hiddenApps,
+                                    permanentMindfulPackages = p.mindfulPackages,
+                                    thresholdChecks = p.compulsiveCheckThreshold
+                                )
                             }
                         }
+                        g.store.prefs
+                            .map { it.compulsiveCheckGuardEnabled }
+                            .distinctUntilChanged()
+                            .collect { enabled ->
+                                if (enabled && !compulsiveObserverRegistered) {
+                                    OrbitAccessibilityService.currentForegroundPackage()?.let(compulsiveObserver)
+                                    OrbitAccessibilityService.addForegroundObserver(compulsiveObserver)
+                                    compulsiveObserverRegistered = true
+                                } else if (!enabled && compulsiveObserverRegistered) {
+                                    OrbitAccessibilityService.removeForegroundObserver(compulsiveObserver)
+                                    compulsiveObserverRegistered = false
+                                    g.compulsiveCheckDetector.clear()
+                                } else if (!enabled) {
+                                    g.compulsiveCheckDetector.clear()
+                                }
+                            }
+                    }
                 }
             }
         }

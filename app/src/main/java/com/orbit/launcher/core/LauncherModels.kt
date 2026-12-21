@@ -793,7 +793,7 @@ data class OrbitPrefs(
     val keepActiveMicroScroll: Boolean = true,
     val keepActiveLockOnFinish: Boolean = true,
     val quickPopupShortcutsCollapsed: Boolean = false,
-    // Phase 9: Quiet Digest, Event-Driven Context Modes, Usage Access, and Opt-In Online Layer
+    // Quiet Digest, Event-Driven Context Modes, Usage Access, and Opt-In Online Layer
     val digestOnlyPackages: Set<String> = emptySet(),
     val contextAudioModeEnabled: Boolean = false,
     val contextMeetingModeEnabled: Boolean = false,
@@ -819,17 +819,17 @@ data class OrbitPrefs(
     val edgeFlickPinnedApps: List<String> = emptyList(),
     val edgeFlickCmdTabEnabled: Boolean = true,
     val edgeFlickSplitNudgeEnabled: Boolean = true,
-    // Wave 2 opt-in local features (zero polling, zero GPS)
+    // Opt-in parked car and compulsive-check guard (zero polling, zero GPS)
     val parkedCarEnabled: Boolean = false,
     val parkedCarDeviceName: String = "",
     val compulsiveCheckGuardEnabled: Boolean = false,
     val compulsiveCheckThreshold: Int = 4,
-    // Wave 3 local smart features (zero polling, zero extra permissions)
+    // On-device smart features (zero polling, zero extra permissions)
     val catchUpCapsuleEnabled: Boolean = true,
     val catchUpVipPackages: Set<String> = emptySet(),
     val clipboardIntentChipEnabled: Boolean = true,
     val departureCardEnabled: Boolean = true,
-    // Wave 4 zero-battery contextual intelligence
+    // Zero-battery contextual intelligence
     val instantPlaceCardsEnabled: Boolean = true,
     val pickupRadarEnabled: Boolean = true,
     val screenshotRadarEnabled: Boolean = true,

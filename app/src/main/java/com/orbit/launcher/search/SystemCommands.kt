@@ -87,7 +87,11 @@ object SystemCommands {
     fun match(query: String): List<SearchResult.SystemCommand> {
         val q = query.trim().lowercase()
         if (q.length < 2) return emptyList()
+        val accAvailable = com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility
         return commands.asSequence()
+            .filter { spec ->
+                accAvailable || spec.id !in ACCESSIBILITY_COMMAND_IDS
+            }
             .filter { spec ->
                 matchesPrefixOrWordStart(spec.title, q) ||
                     spec.keywords.any { matchesPrefixOrWordStart(it, q) }
@@ -101,27 +105,37 @@ object SystemCommands {
         when (commandId) {
             "flashlight" -> toggleFlashlight(context)
             "lock" -> {
-                if (!OrbitAccessibilityService.lockScreen()) {
+                if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                    !OrbitAccessibilityService.lockScreen()
+                ) {
                     promptAccessibility(context, "Enable Orbit Accessibility to lock screen")
                 }
             }
             "expand_shade" -> {
-                if (!OrbitAccessibilityService.expandNotifications()) {
+                if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                    !OrbitAccessibilityService.expandNotifications()
+                ) {
                     promptAccessibility(context, "Enable Orbit Accessibility to expand notifications")
                 }
             }
             "quick_settings" -> {
-                if (!OrbitAccessibilityService.expandQuickSettings()) {
+                if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                    !OrbitAccessibilityService.expandQuickSettings()
+                ) {
                     promptAccessibility(context, "Enable Orbit Accessibility to open Quick Settings")
                 }
             }
             "recents" -> {
-                if (!OrbitAccessibilityService.openRecents()) {
+                if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                    !OrbitAccessibilityService.openRecents()
+                ) {
                     promptAccessibility(context, "Enable Orbit Accessibility to open Recents")
                 }
             }
             "screenshot" -> {
-                if (!OrbitAccessibilityService.takeScreenshot()) {
+                if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+                    !OrbitAccessibilityService.takeScreenshot()
+                ) {
                     promptAccessibility(context, "Enable Orbit Accessibility to take screenshots")
                 }
             }
@@ -149,7 +163,13 @@ object SystemCommands {
         }
     }
 
+    private val ACCESSIBILITY_COMMAND_IDS = setOf("lock", "expand_shade", "quick_settings", "recents", "screenshot")
+
     private fun promptAccessibility(context: Context, message: String) {
+        if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility) {
+            Toast.makeText(context, "Unavailable in this edition", Toast.LENGTH_SHORT).show()
+            return
+        }
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         launchSettings(context, Settings.ACTION_ACCESSIBILITY_SETTINGS)
     }

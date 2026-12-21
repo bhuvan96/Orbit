@@ -26,7 +26,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class Phase8SmartspaceMindfulKeepActiveTest {
+class SmartspaceMindfulKeepActiveTest {
 
     @Test
     fun smartspaceNotificationStrategySurfacesUpToThreeAppsRankedByPriorityAndCuratesExpansion() {

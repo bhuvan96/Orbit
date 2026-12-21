@@ -34,7 +34,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class Wave4FeaturesTest {
+class ContextualPlaceAndRadarTest {
 
     private fun notif(
         key: String,
@@ -338,54 +338,59 @@ class Wave4FeaturesTest {
 
     @Test
     fun smartspacePrioritizerAndBoundaryScheduler_emitWave4CardsAndScheduleBoundaries() {
-        val now = 200_000_000L
-        val prefs = OrbitPrefs(
-            instantPlaceCardsEnabled = true,
-            pickupRadarEnabled = true,
-            screenshotRadarEnabled = true,
-            ghostActionsEnabled = true,
-            smartspaceShowNotifications = true
-        )
-        val place = InstantPlaceCard(
-            id = "costco",
-            name = "Costco",
-            latitude = 40.0,
-            longitude = -74.0,
-            radiusMeters = 1000
-        )
-        val pickupNotif = notif("hub1", "com.amazon.mShop", "Amazon", "Delivered", "Hub code: 551200", now - 60_000L)
-        val screenshot = FreshScreenshotItem(42L, "content://media/external/images/media/42", "Screenshot_1.png", now - 20_000L)
-        val audioOut = AudioOutputSnapshot("Sony XM5", AudioRouteKind.BLUETOOTH_AUDIO)
+        com.orbit.launcher.core.OrbitCapabilities.overrideForTests(sideloadEnabled = true)
+        try {
+            val now = 200_000_000L
+            val prefs = OrbitPrefs(
+                instantPlaceCardsEnabled = true,
+                pickupRadarEnabled = true,
+                screenshotRadarEnabled = true,
+                ghostActionsEnabled = true,
+                smartspaceShowNotifications = true
+            )
+            val place = InstantPlaceCard(
+                id = "costco",
+                name = "Costco",
+                latitude = 40.0,
+                longitude = -74.0,
+                radiusMeters = 1000
+            )
+            val pickupNotif = notif("hub1", "com.amazon.mShop", "Amazon", "Delivered", "Hub code: 551200", now - 60_000L)
+            val screenshot = FreshScreenshotItem(42L, "content://media/external/images/media/42", "Screenshot_1.png", now - 20_000L)
+            val audioOut = AudioOutputSnapshot("Sony XM5", AudioRouteKind.BLUETOOTH_AUDIO)
 
-        val cards = SmartspacePrioritizer.buildCards(
-            nowMs = now,
-            prefs = prefs,
-            notifSnapshot = NotificationSnapshot(notifications = listOf(pickupNotif)),
-            calendarEvents = emptyList(),
-            media = null,
-            btDevices = emptyList(),
-            audioOutput = audioOut,
-            placeCards = listOf(place),
-            passiveLocation = PassiveLocationFix(40.0, -74.0, now - 10_000L),
-            freshScreenshot = screenshot
-        )
+            val cards = SmartspacePrioritizer.buildCards(
+                nowMs = now,
+                prefs = prefs,
+                notifSnapshot = NotificationSnapshot(notifications = listOf(pickupNotif)),
+                calendarEvents = emptyList(),
+                media = null,
+                btDevices = emptyList(),
+                audioOutput = audioOut,
+                placeCards = listOf(place),
+                passiveLocation = PassiveLocationFix(40.0, -74.0, now - 10_000L),
+                freshScreenshot = screenshot
+            )
 
-        assertTrue(cards.any { it is SmartspaceCard.PlacePassCard })
-        assertTrue(cards.any { it is SmartspaceCard.PickupCodeCard })
-        assertTrue(cards.any { it is SmartspaceCard.ScreenshotRadarCard })
-        assertTrue(cards.any { it is SmartspaceCard.GhostActionCard })
+            assertTrue(cards.any { it is SmartspaceCard.PlacePassCard })
+            assertTrue(cards.any { it is SmartspaceCard.PickupCodeCard })
+            assertTrue(cards.any { it is SmartspaceCard.ScreenshotRadarCard })
+            assertTrue(cards.any { it is SmartspaceCard.GhostActionCard })
 
-        // Boundary scheduler chooses screenshot expiry when it's earliest
-        val nextWake = SmartspaceBoundaryScheduler.nextWakeupMs(
-            nowMs = now,
-            prefs = prefs,
-            notifSnapshot = NotificationSnapshot(),
-            calendarEvents = emptyList(),
-            placeCards = listOf(place),
-            freshScreenshot = screenshot
-        )
-        val expectedShotExp = screenshot.capturedAtMs + (ScreenshotRadarSource.MAX_AGE_SEC * 1000L) + 1L
-        assertEquals(expectedShotExp, nextWake)
+            // Boundary scheduler chooses screenshot expiry when it's earliest
+            val nextWake = SmartspaceBoundaryScheduler.nextWakeupMs(
+                nowMs = now,
+                prefs = prefs,
+                notifSnapshot = NotificationSnapshot(),
+                calendarEvents = emptyList(),
+                placeCards = listOf(place),
+                freshScreenshot = screenshot
+            )
+            val expectedShotExp = screenshot.capturedAtMs + (ScreenshotRadarSource.MAX_AGE_SEC * 1000L) + 1L
+            assertEquals(expectedShotExp, nextWake)
+        } finally {
+            com.orbit.launcher.core.OrbitCapabilities.resetForTests()
+        }
     }
 
     @Test

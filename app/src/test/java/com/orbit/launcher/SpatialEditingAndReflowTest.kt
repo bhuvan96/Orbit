@@ -19,7 +19,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class Phase5SpatialEditingTest {
+class SpatialEditingAndReflowTest {
 
     private fun appKey(name: String): AppKey = AppKey("com.test.$name", "com.test.$name.Main", 0L)
 

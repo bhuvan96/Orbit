@@ -54,9 +54,11 @@ internal class SettingsComponents(
     fun addFocusModeCard(
         active: FocusMode,
         pos: OrbitUi.SegmentPos,
+        itemId: String? = null,
         onSelectMode: (FocusMode) -> Unit
     ) {
         val card = LinearLayout(context).apply {
+            tag = itemId
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(14))
             background = OrbitUi.segmentedCard(
@@ -143,11 +145,15 @@ internal class SettingsComponents(
         title: String,
         subtitle: String,
         pos: OrbitUi.SegmentPos,
+        itemId: String? = null,
+        accentPrimary: Boolean = false,
         onClick: () -> Unit
     ) {
         val row = LinearLayout(context).apply {
+            tag = itemId
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
             isClickable = true
             isFocusable = true
             setPadding(dp(14), dp(14), dp(14), dp(14))
@@ -179,7 +185,7 @@ internal class SettingsComponents(
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_chevron_right))
             setColorFilter(palette.onSurfaceVariant)
         }
-        row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
+        row.addView(iconBadge(iconRes, accentPrimary = accentPrimary), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
         row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(8)
         })
@@ -191,9 +197,11 @@ internal class SettingsComponents(
         cols: Int,
         rows: Int,
         pos: OrbitUi.SegmentPos,
+        itemId: String? = null,
         onSelectGrid: (Int, Int) -> Unit
     ) {
         val card = LinearLayout(context).apply {
+            tag = itemId
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = OrbitUi.segmentedCard(
@@ -280,9 +288,11 @@ internal class SettingsComponents(
     fun addIconShapePicker(
         active: IconShape,
         pos: OrbitUi.SegmentPos,
+        itemId: String? = null,
         onSelectShape: (IconShape) -> Unit
     ) {
         val card = LinearLayout(context).apply {
+            tag = itemId
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(14))
             background = OrbitUi.segmentedCard(
@@ -395,9 +405,11 @@ internal class SettingsComponents(
     fun addDockSearchActionPicker(
         active: DockSearchAction,
         pos: OrbitUi.SegmentPos,
+        itemId: String? = null,
         onSelectAction: (DockSearchAction) -> Unit
     ) {
         val card = LinearLayout(context).apply {
+            tag = itemId
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(14))
             background = OrbitUi.segmentedCard(
@@ -502,11 +514,14 @@ internal class SettingsComponents(
         subtitle: String,
         checked: Boolean,
         pos: OrbitUi.SegmentPos,
+        itemId: String? = null,
         onChange: (Boolean) -> Unit
     ): MaterialSwitch {
         val row = LinearLayout(context).apply {
+            tag = itemId
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = OrbitUi.segmentedCard(
                 fillColor = palette.surfaceContainerHigh,
@@ -551,11 +566,14 @@ internal class SettingsComponents(
         chipText: String,
         chipAccent: Boolean = true,
         pos: OrbitUi.SegmentPos,
+        itemId: String? = null,
         onClick: () -> Unit
     ) {
         val row = LinearLayout(context).apply {
+            tag = itemId
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
             isClickable = true
             isFocusable = true
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -601,16 +619,16 @@ internal class SettingsComponents(
         contentCol.addView(row)
     }
 
-    private fun iconBadge(iconRes: Int): FrameLayout {
+    private fun iconBadge(iconRes: Int, accentPrimary: Boolean = false): FrameLayout {
         val badge = FrameLayout(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(palette.surfaceContainerHighest)
+                setColor(if (accentPrimary) palette.primaryContainer else palette.surfaceContainerHighest)
             }
         }
         val icon = ImageView(context).apply {
             setImageDrawable(ContextCompat.getDrawable(context, iconRes))
-            setColorFilter(palette.primary)
+            setColorFilter(if (accentPrimary) palette.onPrimaryContainer else palette.primary)
         }
         badge.addView(icon, FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
         return badge

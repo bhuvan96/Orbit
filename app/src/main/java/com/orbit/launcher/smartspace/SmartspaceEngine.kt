@@ -194,7 +194,10 @@ object SmartspaceBoundaryScheduler {
             }
         }
 
-        if (prefs.screenshotRadarEnabled && freshScreenshot != null) {
+        if (com.orbit.launcher.core.OrbitCapabilities.canUseScreenshotStorage &&
+            prefs.screenshotRadarEnabled &&
+            freshScreenshot != null
+        ) {
             val shotExp = freshScreenshot.capturedAtMs + (ScreenshotRadarSource.MAX_AGE_SEC * 1000L) + 1L
             if (shotExp > nowMs && shotExp < earliest) earliest = shotExp
         }
@@ -308,7 +311,7 @@ class SmartspaceEngine(
     private val dismissedPickupKeys = MutableStateFlow<Set<String>>(emptySet())
     private val dismissedGhostIds = MutableStateFlow<Set<String>>(emptySet())
 
-    private data class Wave4CombineState(
+    private data class ContextualSignalsState(
         val placeCards: List<InstantPlaceCard>,
         val passiveLocation: PassiveLocationFix?,
         val dismissedPlaceIds: Set<String>,
@@ -319,12 +322,12 @@ class SmartspaceEngine(
         val nearbyBrandHit: NearbyBrandHit?
     )
 
-    private val wave4Flow = combine(
+    private val contextualSignalsFlow = combine(
         combine(store.placeCards, passiveLocation, dismissedPlaceIds, ::Triple),
         combine(dismissedPickupKeys, freshScreenshotFlow, dismissedGhostIds, ::Triple),
         combine(OrbitNotificationListener.navMemory, nearbyBrandHit, ::Pair)
     ) { (places, loc, dPlaces), (dPickups, shot, dGhosts), (nav, brandHit) ->
-        Wave4CombineState(
+        ContextualSignalsState(
             placeCards = places,
             passiveLocation = loc,
             dismissedPlaceIds = dPlaces,
@@ -449,9 +452,9 @@ class SmartspaceEngine(
             clockTick,
             combine(lastUnpluggedFlow, dismissedDepartureId, ::Pair),
             combine(latestClipFlow, dismissedClipboardText, store.fxCache, ::Triple),
-            wave4Flow
-        ) { tick, dep, clip, w4 ->
-            arrayOf(tick, dep, clip, w4)
+            contextualSignalsFlow
+        ) { tick, dep, clip, ctxSignals ->
+            arrayOf(tick, dep, clip, ctxSignals)
         }
     ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), (batt, notes, extraTriple), tailArr ->
         val (weather, focusTimer, parkedCar) = extraTriple
@@ -459,7 +462,7 @@ class SmartspaceEngine(
         val departurePair = tailArr[1] as Pair<Long, String?>
         @Suppress("UNCHECKED_CAST")
         val clipTriple = tailArr[2] as Triple<ClipboardItem?, String?, com.orbit.launcher.core.CachedFxRates?>
-        val w4 = tailArr[3] as Wave4CombineState
+        val ctxSignals = tailArr[3] as ContextualSignalsState
         val (lastUnpluggedAtMs, dismissedDepId) = departurePair
         val (latestClip, dismissedClipText, fxRates) = clipTriple
         val nowMs = System.currentTimeMillis()
@@ -485,9 +488,9 @@ class SmartspaceEngine(
             parkedCar = parkedCar,
             lastUnpluggedAtMs = lastUnpluggedAtMs,
             latestClipboardItem = latestClip,
-            placeCards = w4.placeCards,
-            freshScreenshot = w4.freshScreenshot,
-            navMemory = w4.navMemory
+            placeCards = ctxSignals.placeCards,
+            freshScreenshot = ctxSignals.freshScreenshot,
+            navMemory = ctxSignals.navMemory
         )
         SmartspacePrioritizer.buildCards(
             nowMs = nowMs,
@@ -511,14 +514,14 @@ class SmartspaceEngine(
             latestClipboardItem = latestClip,
             dismissedClipboardText = dismissedClipText,
             fxRates = fxRates,
-            placeCards = w4.placeCards,
-            passiveLocation = w4.passiveLocation,
-            dismissedPlaceCardIds = w4.dismissedPlaceIds,
-            dismissedPickupKeys = w4.dismissedPickupKeys,
-            freshScreenshot = w4.freshScreenshot,
-            dismissedGhostIds = w4.dismissedGhostIds,
-            navMemory = w4.navMemory,
-            nearbyBrandHit = w4.nearbyBrandHit
+            placeCards = ctxSignals.placeCards,
+            passiveLocation = ctxSignals.passiveLocation,
+            dismissedPlaceCardIds = ctxSignals.dismissedPlaceIds,
+            dismissedPickupKeys = ctxSignals.dismissedPickupKeys,
+            freshScreenshot = ctxSignals.freshScreenshot,
+            dismissedGhostIds = ctxSignals.dismissedGhostIds,
+            navMemory = ctxSignals.navMemory,
+            nearbyBrandHit = ctxSignals.nearbyBrandHit
         )
     }.stateIn(
         scope = scope,
@@ -543,7 +546,9 @@ class SmartspaceEngine(
         }
         audioOutputSource.onActive(fullDiscovery = mediaSource.media.value != null)
         refreshPassiveLocation()
-        screenshotRadarSource?.refreshIfFresh(prefs.screenshotRadarEnabled)
+        if (com.orbit.launcher.core.OrbitCapabilities.canUseScreenshotStorage) {
+            screenshotRadarSource?.refreshIfFresh(prefs.screenshotRadarEnabled)
+        }
         registerTimeReceiver()
         clockTick.value = System.currentTimeMillis()
     }

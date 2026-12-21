@@ -4,6 +4,15 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val orbitEdition = (findProperty("orbitEdition") as String?)
+    ?.trim()
+    ?.lowercase()
+    ?: "full"
+require(orbitEdition == "full" || orbitEdition == "play") {
+    "Invalid orbitEdition='$orbitEdition'. Expected 'full' or 'play'."
+}
+val isPlayEdition = orbitEdition == "play"
+
 android {
     namespace = "com.orbit.launcher"
     compileSdk = 35
@@ -14,6 +23,18 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+
+        buildConfigField("String", "ORBIT_EDITION", "\"$orbitEdition\"")
+        buildConfigField("boolean", "ENABLE_SIDELOAD_FEATURES", "${!isPlayEdition}")
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    if (isPlayEdition) {
+        sourceSets.getByName("debug").manifest.srcFile("src/play/AndroidManifest.xml")
+        sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
     }
 
     buildTypes {

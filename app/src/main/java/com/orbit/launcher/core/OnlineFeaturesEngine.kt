@@ -33,7 +33,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Pure Kotlin TTL, backoff, and coordinate privacy policy for Phase 9 opt-in online features.
+ * Pure Kotlin TTL, backoff, and coordinate privacy policy for opt-in online features.
  * Tested directly in JVM unit tests.
  */
 object OnlineCachePolicy {
