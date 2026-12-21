@@ -26,6 +26,7 @@ import com.orbit.launcher.widgets.SmartStackOverrideTracker
 import com.orbit.launcher.widgets.SmartStackWidgetDescriptor
 import com.orbit.launcher.widgets.SmartWidgetRole
 import com.orbit.launcher.widgets.SmartWidgetStackEngine
+import com.orbit.launcher.workspace.HomeCellGrid
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -179,9 +180,40 @@ class SmartStacksAndLiveActivitiesTest {
         assertTrue(urgentDecision!!.isUrgent)
         assertEquals(2, urgentDecision.targetIndex)
 
+        // Active override signature & expiry delay + serialization/restore across process restart
+        val freshSig = tracker.activeOverrideSignature(listOf("stack_1"), twelveMinLater)
+        assertTrue(freshSig.startsWith("stack_1="))
+        val delayMs = tracker.nextOverrideExpiryDelayMs(listOf("stack_1"), twelveMinLater)
+        assertEquals(SmartWidgetStackEngine.MANUAL_OVERRIDE_COOLDOWN_MS - 12L * 60_000L, delayMs)
+
+        val serialized = tracker.serialize(twelveMinLater)
+        assertTrue(serialized.isNotEmpty())
+        val restored = SmartStackOverrideTracker()
+        restored.restore(serialized, twelveMinLater)
+        assertEquals(freshSig, restored.activeOverrideSignature(listOf("stack_1"), twelveMinLater))
+        assertEquals(
+            tracker.getOverride("stack_1", twelveMinLater)?.suppressedUrgentKeys,
+            restored.getOverride("stack_1", twelveMinLater)?.suppressedUrgentKeys
+        )
+
         // After 30 minutes, manual override expires automatically
         val afterCooldown = now + SmartWidgetStackEngine.MANUAL_OVERRIDE_COOLDOWN_MS + 1_000L
         assertNull(tracker.getOverride("stack_1", afterCooldown))
+
+        // Expired serialized entries are ignored on restore
+        val restoredAfterExpiry = SmartStackOverrideTracker()
+        restoredAfterExpiry.restore(serialized, afterCooldown)
+        assertEquals("", restoredAfterExpiry.activeOverrideSignature(listOf("stack_1"), afterCooldown))
+        assertNull(restoredAfterExpiry.nextOverrideExpiryDelayMs(listOf("stack_1"), afterCooldown))
+    }
+
+    @Test
+    fun widgetLabelBandNeverOverflowsCompactBottomInset() {
+        val density = 3f
+        // Normal cell with plenty of bottom inset (24dp) reserves 22dp label band
+        assertEquals(66, HomeCellGrid.computeWidgetLabelBandPx(bottomInsetPx = 72, density = density))
+        // Dense grid / Edit Mode minimum bottom inset (8dp) hides label band cleanly instead of overflowing 18dp below cell
+        assertEquals(0, HomeCellGrid.computeWidgetLabelBandPx(bottomInsetPx = 24, density = density))
     }
 
     @Test
@@ -318,6 +350,26 @@ class SmartStacksAndLiveActivitiesTest {
                 title = "50% off your next order!",
                 text = "Use promo code today for free delivery on your next meal"
             )
+        )
+        // GENERIC live activities must NOT expose sensitive PIN chips
+        assertNull(
+            LiveActivityClassifier.extractCopyableCode("Security check", "Use PIN 4821 to continue", LiveActivityKind.GENERIC)
+        )
+        // NBSP normalized, URLs and email addresses stripped before extracting PIN/code
+        assertNull(
+            LiveActivityClassifier.extractCopyableCode(
+                "Delivery update",
+                "Help\u00A0at https://example.com/pin/9876 or pin1234@example.com",
+                LiveActivityKind.DELIVERY
+            )
+        )
+        assertEquals(
+            "4829",
+            LiveActivityClassifier.extractCopyableCode(
+                "Ride update",
+                "Driver arriving • Ride\u00A0PIN:\u00A04829",
+                LiveActivityKind.RIDE
+            )?.code
         )
     }
 

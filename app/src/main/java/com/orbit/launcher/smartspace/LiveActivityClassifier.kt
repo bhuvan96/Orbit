@@ -103,6 +103,8 @@ object LiveActivityClassifier {
     private val GATE_REGEX = Regex("""(?i)\bgate\s+([A-Z]?\d{1,3}[A-Z]?)\b""")
     private val FLIGHT_CODE_REGEX = Regex("""\b([A-Z]{2})\s?(\d{2,4})\b""")
 
+    private val URL_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+    private val EMAIL_REGEX = Regex("""\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b""")
     private val PHONE_LIKE_REGEX = Regex("""\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b""")
     private val TIME_LIKE_REGEX = Regex("""\b\d{1,2}:\d{2}\b""")
     private val CURRENCY_REGEX = Regex("""[$€£¥₹]\s*\d+(?:\.\d{1,2})?""")
@@ -248,8 +250,7 @@ object LiveActivityClassifier {
                 LiveActivityKind.RIDE,
                 LiveActivityKind.DELIVERY,
                 LiveActivityKind.FLIGHT,
-                LiveActivityKind.PACKAGE,
-                LiveActivityKind.GENERIC
+                LiveActivityKind.PACKAGE
             )
         ) {
             extractCopyableCode(title, text, domainKind)
@@ -270,9 +271,18 @@ object LiveActivityClassifier {
         text: String?,
         kind: LiveActivityKind = LiveActivityKind.GENERIC
     ): CopyableLiveCode? {
+        if (kind == LiveActivityKind.GENERIC ||
+            kind == LiveActivityKind.CALL_OR_MEETING ||
+            kind == LiveActivityKind.TIMER ||
+            kind == LiveActivityKind.SPORTS
+        ) {
+            return null
+        }
         val raw = listOfNotNull(title, text).joinToString(" ").trim()
         if (raw.isEmpty()) return null
-        val cleaned = raw
+        val cleaned = normalizeTextForCodeExtraction(raw)
+            .let { URL_REGEX.replace(it, " ") }
+            .let { EMAIL_REGEX.replace(it, " ") }
             .let { PHONE_LIKE_REGEX.replace(it, " ") }
             .let { TIME_LIKE_REGEX.replace(it, " ") }
             .let { CURRENCY_REGEX.replace(it, " ") }
@@ -308,6 +318,16 @@ object LiveActivityClassifier {
 
         return null
     }
+
+    private fun normalizeTextForCodeExtraction(raw: String): String =
+        raw.replace('\u00A0', ' ')
+            .replace('\u2007', ' ')
+            .replace('\u202F', ' ')
+            .replace('\u200B', ' ')
+            .replace('\uFEFF', ' ')
+            .replace('\u2013', '-')
+            .replace('\u2014', '-')
+            .replace('\u2212', '-')
 
     private fun isValidCodeToken(
         token: String,

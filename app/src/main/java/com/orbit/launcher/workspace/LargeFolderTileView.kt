@@ -23,6 +23,9 @@ import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.apps.ProfileKind
+import com.orbit.launcher.core.FocusMode
+import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
@@ -47,7 +50,14 @@ class LargeFolderTileView @JvmOverloads constructor(
     private val smartEmptyIcon = ImageView(context)
     private val smartEmptyLabel = TextView(context)
     private val titleView = TextView(context)
+    private val removeBadgeHitTarget = FrameLayout(context)
     private val removeBadge = TextView(context)
+
+    private val directBadgeViews = ArrayList<Pair<String, TextView>>(4)
+    private var overflowPackages: List<String> = emptyList()
+    private var overflowBadgeView: TextView? = null
+    private var overflowMosaicView: View? = null
+    private var lastBadges: Map<String, Int> = emptyMap()
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -125,24 +135,34 @@ class LargeFolderTileView @JvmOverloads constructor(
 
         addView(cardRoot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        removeBadge.apply {
-            text = "×"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+        removeBadgeHitTarget.apply {
             visibility = GONE
             elevation = dp(8).toFloat()
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Remove folder"
             setOnClickListener {
                 OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                 onRemoveClick?.invoke()
             }
         }
-        addView(
+        removeBadge.apply {
+            text = "×"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        removeBadgeHitTarget.addView(
             removeBadge,
             LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END).apply {
                 topMargin = dp(4)
                 marginEnd = dp(4)
             }
+        )
+        addView(
+            removeBadgeHitTarget,
+            LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END)
         )
     }
 
@@ -153,36 +173,29 @@ class LargeFolderTileView @JvmOverloads constructor(
         palette: OrbitPalette,
         showLabel: Boolean,
         overrideEntries: List<AppEntry>? = null,
-        smartEmptyText: String? = null
+        smartEmptyText: String? = null,
+        badges: Map<String, Int> = emptyMap(),
+        focusMode: FocusMode = FocusMode.ALL,
+        mindfulPackages: Set<String> = emptySet()
     ) {
-        this.palette = palette
-        val bgAlpha = if (palette.isNightMode) 0xAA else 0xC8
-        cardRoot.background = GradientDrawable().apply {
-            cornerRadius = dp(24).toFloat()
-            setColor((bgAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF))
-            setStroke(dp(1), (0x48 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
-        }
+        lastBadges = badges
+        applyPalette(palette)
         titleView.text = folder.title
-        titleView.setTextColor(palette.onSurface)
         titleView.visibility = if (showLabel) VISIBLE else GONE
-
-        removeBadge.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(palette.errorContainer)
-        }
-        removeBadge.setTextColor(palette.onErrorContainer)
 
         val entries = overrideEntries ?: folder.apps.mapNotNull { catalog.find(it) }
         rowTop.removeAllViews()
         rowBottom.removeAllViews()
+        directBadgeViews.clear()
+        overflowPackages = emptyList()
+        overflowBadgeView = null
+        overflowMosaicView = null
 
         if (entries.isEmpty() && folder.isSmartFolder && !smartEmptyText.isNullOrBlank()) {
             rowTop.visibility = GONE
             rowBottom.visibility = GONE
             smartEmptyBox.visibility = VISIBLE
-            smartEmptyIcon.setColorFilter(palette.primary)
             smartEmptyLabel.text = smartEmptyText
-            smartEmptyLabel.setTextColor(palette.onSurface)
             return
         }
 
@@ -198,10 +211,14 @@ class LargeFolderTileView @JvmOverloads constructor(
             val cell: View = when {
                 slot < directCount -> {
                     val entry = entries[slot]
-                    buildDirectAppCell(entry, pipeline)
+                    buildDirectAppCell(entry, pipeline, badges, focusMode, mindfulPackages)
                 }
                 slot == 3 && hasOverflow -> {
-                    buildMiniMosaicCell(entries.drop(3).take(4), pipeline)
+                    val tailEntries = entries.drop(3)
+                    overflowPackages = tailEntries.map { it.key.packageName }.distinct()
+                    buildMiniMosaicCell(tailEntries, pipeline, badges, focusMode, mindfulPackages).also {
+                        overflowMosaicView = it
+                    }
                 }
                 else -> {
                     View(context).apply {
@@ -218,9 +235,85 @@ class LargeFolderTileView @JvmOverloads constructor(
         }
     }
 
-    private fun buildDirectAppCell(entry: AppEntry, pipeline: IconPipeline): FrameLayout {
+    fun applyPalette(palette: OrbitPalette) {
+        this.palette = palette
+        val bgAlpha = if (palette.isNightMode) 0xAA else 0xC8
+        cardRoot.background = GradientDrawable().apply {
+            cornerRadius = dp(24).toFloat()
+            setColor((bgAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF))
+            setStroke(dp(1), (0x48 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+        }
+        titleView.setTextColor(palette.onSurface)
+        smartEmptyIcon.setColorFilter(palette.primary)
+        smartEmptyLabel.setTextColor(palette.onSurface)
+
+        removeBadge.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(palette.errorContainer)
+        }
+        removeBadge.setTextColor(palette.onErrorContainer)
+
+        overflowMosaicView?.background = OrbitUi.rippleCard(
+            fillColor = (0x55 shl 24) or (palette.surfaceContainerHighest and 0x00FFFFFF),
+            radiusPx = dp(16).toFloat(),
+            palette = palette
+        )
+        updateBadges(lastBadges, palette)
+    }
+
+    fun updateBadges(badges: Map<String, Int>, palette: OrbitPalette = this.palette) {
+        lastBadges = badges
+        this.palette = palette
+        for ((pkg, badgeView) in directBadgeViews) {
+            styleMiniBadge(badgeView, if (editMode) 0 else (badges[pkg] ?: 0), palette)
+        }
+        overflowBadgeView?.let { badgeView ->
+            val count = if (editMode) 0 else overflowPackages.sumOf { badges[it] ?: 0 }
+            styleMiniBadge(badgeView, count, palette)
+        }
+    }
+
+    private fun styleMiniBadge(badgeView: TextView, count: Int, palette: OrbitPalette) {
+        if (count <= 0) {
+            badgeView.visibility = GONE
+            return
+        }
+        badgeView.visibility = VISIBLE
+        badgeView.text = if (count > 99) "99+" else count.toString()
+        badgeView.setTextColor(palette.onPrimary)
+        badgeView.background = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(palette.primary)
+            setStroke(dp(1), palette.surface)
+        }
+    }
+
+    private fun createMiniBadgeView(): TextView = TextView(context).apply {
+        textSize = 9.5f
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        minWidth = dp(16)
+        setPadding(dp(4), dp(1), dp(4), dp(1))
+        visibility = GONE
+    }
+
+    private fun buildDirectAppCell(
+        entry: AppEntry,
+        pipeline: IconPipeline,
+        badges: Map<String, Int>,
+        focusMode: FocusMode,
+        mindfulPackages: Set<String>
+    ): FrameLayout {
+        val dimmed = FocusModeFilter.shouldDimApp(
+            pkg = entry.key.packageName,
+            isWorkProfile = entry.profile == ProfileKind.WORK,
+            focusMode = focusMode,
+            mindfulPackages = mindfulPackages
+        )
         val box = FrameLayout(context).apply {
             contentDescription = entry.label
+            alpha = if (dimmed) 0.52f else 1f
             background = OrbitUi.rippleCard(
                 fillColor = 0x00000000,
                 radiusPx = dp(16).toFloat(),
@@ -240,13 +333,28 @@ class LargeFolderTileView @JvmOverloads constructor(
             pipeline.bind(this, entry, dp(46))
         }
         box.addView(iv, LayoutParams(dp(46), dp(46), Gravity.CENTER))
+
+        val badge = createMiniBadgeView()
+        styleMiniBadge(badge, if (editMode) 0 else (badges[entry.key.packageName] ?: 0), palette)
+        directBadgeViews += (entry.key.packageName to badge)
+        box.addView(
+            badge,
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(2)
+                marginEnd = dp(2)
+            }
+        )
         return box
     }
 
-    private fun buildMiniMosaicCell(overflowEntries: List<AppEntry>, pipeline: IconPipeline): LinearLayout {
-        val mosaic = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+    private fun buildMiniMosaicCell(
+        overflowEntries: List<AppEntry>,
+        pipeline: IconPipeline,
+        badges: Map<String, Int>,
+        focusMode: FocusMode,
+        mindfulPackages: Set<String>
+    ): FrameLayout {
+        val wrapper = FrameLayout(context).apply {
             contentDescription = "Open folder"
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = OrbitUi.rippleCard(
@@ -259,6 +367,12 @@ class LargeFolderTileView @JvmOverloads constructor(
                 onOpenFolderClick?.invoke(this@LargeFolderTileView)
             }
         }
+        val mosaic = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            isClickable = false
+            isFocusable = false
+        }
         for (r in 0 until 2) {
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -269,7 +383,16 @@ class LargeFolderTileView @JvmOverloads constructor(
                 val entry = overflowEntries.getOrNull(idx)
                 val mini = ImageView(context).apply {
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    if (entry != null) pipeline.bind(this, entry, dp(18))
+                    if (entry != null) {
+                        val dimmed = FocusModeFilter.shouldDimApp(
+                            pkg = entry.key.packageName,
+                            isWorkProfile = entry.profile == ProfileKind.WORK,
+                            focusMode = focusMode,
+                            mindfulPackages = mindfulPackages
+                        )
+                        alpha = if (dimmed) 0.52f else 1f
+                        pipeline.bind(this, entry, dp(18))
+                    }
                 }
                 row.addView(
                     mini,
@@ -280,12 +403,26 @@ class LargeFolderTileView @JvmOverloads constructor(
             }
             mosaic.addView(row)
         }
-        return mosaic
+        wrapper.addView(mosaic, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+
+        val overflowBadge = createMiniBadgeView()
+        val overflowCount = if (editMode) 0 else overflowPackages.sumOf { badges[it] ?: 0 }
+        styleMiniBadge(overflowBadge, overflowCount, palette)
+        overflowBadgeView = overflowBadge
+        wrapper.addView(
+            overflowBadge,
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(1)
+                marginEnd = dp(1)
+            }
+        )
+        return wrapper
     }
 
     fun setEditMode(active: Boolean) {
         editMode = active
-        removeBadge.visibility = if (active) VISIBLE else GONE
+        removeBadgeHitTarget.visibility = if (active) VISIBLE else GONE
+        updateBadges(lastBadges, palette)
     }
 
     fun cancelPendingLongPress() {

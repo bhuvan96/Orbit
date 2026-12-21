@@ -73,6 +73,7 @@ import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.ParkedCarPolicy
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspaceNotificationExpansionOverlay
+import com.orbit.launcher.smartspace.TimerSlashCommand
 import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
 import com.orbit.launcher.widgets.LauncherWidgetCoordinator
 import com.orbit.launcher.widgets.PopupWidgetOverlay
@@ -143,6 +144,8 @@ class LauncherActivity : AppCompatActivity() {
     private val widgetRoleCache = java.util.concurrent.ConcurrentHashMap<Int, Pair<SmartWidgetRole, String>>()
     private var lastSmartStackEvalSignature: String = ""
     private var smartStackEvalJob: Job? = null
+    private val smartStackExpiryRunnable = Runnable { evaluateSmartStacks(animate = true, force = true) }
+    private var promptedTimerNotificationPermission = false
     private lateinit var wallpaperDepthEngine: WallpaperDepthEngine
     private lateinit var dragController: WorkspaceDragController
     private lateinit var widgetCoordinator: LauncherWidgetCoordinator
@@ -233,6 +236,10 @@ class LauncherActivity : AppCompatActivity() {
         workspaceActions.onBluetoothPermissionsResult()
     }
 
+    private val timerNotifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
     private var pendingNoteImagePickCallback: ((List<String>) -> Unit)? = null
     private var pendingNoteImagePickSlots: Int = NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE
     private var pendingParkedCarPhotoFileName: String? = null
@@ -272,6 +279,10 @@ class LauncherActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         graph = (application as OrbitApp).graph
+        smartStackOverrides.restore(
+            getSharedPreferences(PREF_SMART_STACK_OVERRIDES, MODE_PRIVATE)
+                .getString(KEY_SMART_STACK_OVERRIDES, null)
+        )
 
         rootFrame = DragRootFrameLayout(this)
         pager = ViewPager2(this).apply {
@@ -404,22 +415,17 @@ class LauncherActivity : AppCompatActivity() {
                 refreshUndoButtons()
             },
             onManualCycleStack = { widgetItemId, _ ->
-                smartStackOverrides.recordManualSwipe(
-                    stackId = widgetItemId,
-                    signals = currentSmartStackSignals()
-                )
+                recordSmartStackManualOverride(widgetItemId)
             },
             onSmartRotateToggled = { widgetItemId, enabled ->
                 if (enabled) {
                     smartStackOverrides.clearOverride(widgetItemId)
+                    persistSmartStackOverrides()
                     rootFrame.post { evaluateSmartStacks(animate = true, force = true) }
                 }
             },
             onStackWidgetAdded = { widgetItemId ->
-                smartStackOverrides.recordManualSwipe(
-                    stackId = widgetItemId,
-                    signals = currentSmartStackSignals()
-                )
+                recordSmartStackManualOverride(widgetItemId)
             }
         )
 
@@ -930,10 +936,7 @@ class LauncherActivity : AppCompatActivity() {
                     gridRows = prefs.gridRows
                 )
             }
-            smartStackOverrides.recordManualSwipe(
-                stackId = dstWidgetId,
-                signals = currentSmartStackSignals()
-            )
+            recordSmartStackManualOverride(dstWidgetId)
             Toast.makeText(
                 this@LauncherActivity,
                 "Stacked widgets • swipe up or down to flip",
@@ -1205,6 +1208,7 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onStop() {
         cancelPendingPostFrameActivation()
+        rootFrame.removeCallbacks(smartStackExpiryRunnable)
         smartStackEvalJob?.cancel()
         smartStackEvalJob = null
         homePageViews.values.forEach { it.smartspaceView.setHostActive(false) }
@@ -1243,6 +1247,7 @@ class LauncherActivity : AppCompatActivity() {
     override fun onDestroy() {
         cancelPendingHomeSettleCallbacks()
         cancelPendingPostFrameActivation()
+        rootFrame.removeCallbacks(smartStackExpiryRunnable)
         unregisterWallpaperColors?.invoke()
         unregisterWallpaperColors = null
         if (::blurEngine.isInitialized) blurEngine.destroy()
@@ -1399,6 +1404,7 @@ class LauncherActivity : AppCompatActivity() {
             graph.store.updatePrefs { it.copy(focusMode = mode) }
         }
         feedPane.onStartQuickTimer = { durationMs, isPomodoro ->
+            requestTimerNotificationPermissionIfNeeded()
             if (isPomodoro) {
                 graph.focusTimer.startPomodoro(focusMs = durationMs)
             } else {
@@ -1439,7 +1445,15 @@ class LauncherActivity : AppCompatActivity() {
             },
             onPinShortcut = { shortcutInfo -> workspaceActions.pinShortcutToHome(shortcutInfo) },
             onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) },
-            onExecuteTimerCommand = { cmd -> graph.focusTimer.execute(cmd) }
+            onExecuteTimerCommand = { cmd ->
+                if (cmd is TimerSlashCommand.StartCountdown ||
+                    cmd is TimerSlashCommand.StartPomodoro ||
+                    cmd is TimerSlashCommand.StartBreak
+                ) {
+                    requestTimerNotificationPermissionIfNeeded()
+                }
+                graph.focusTimer.execute(cmd)
+            }
         )
         paletteOverlay.setCommandActions(sharedSearchActions)
         paletteOverlay.onSaveClipToNote = { text ->
@@ -1861,10 +1875,7 @@ class LauncherActivity : AppCompatActivity() {
             widgetCoordinator.showWidgetMenu(pIdx, widgetItem)
         }
         view.onCycleWidgetItem = { widgetItemId, nextIndex ->
-            smartStackOverrides.recordManualSwipe(
-                stackId = widgetItemId,
-                signals = currentSmartStackSignals()
-            )
+            recordSmartStackManualOverride(widgetItemId)
             val prefs = graph.store.prefs.value
             val pIdx = graph.store.layout.value.effectivePages().indexOfFirst { it.id == page.id }
                 .takeIf { it >= 0 } ?: currentHomePageIndex()
@@ -2350,6 +2361,12 @@ class LauncherActivity : AppCompatActivity() {
                 }
 
                 launch {
+                    graph.store.weatherCache.collect {
+                        evaluateSmartStacks(animate = true)
+                    }
+                }
+
+                launch {
                     graph.store.focusTimer.collect { session ->
                         if (isFeedVisibleNow()) {
                             feedPane.updateFocusTimer(session)
@@ -2677,6 +2694,59 @@ class LauncherActivity : AppCompatActivity() {
         return resolved
     }
 
+    private fun recordSmartStackManualOverride(stackId: String) {
+        val nowMs = System.currentTimeMillis()
+        smartStackOverrides.recordManualSwipe(
+            stackId = stackId,
+            signals = currentSmartStackSignals(nowMs),
+            nowMs = nowMs
+        )
+        persistSmartStackOverrides(nowMs)
+        scheduleSmartStackOverrideExpiryForCurrentLayout(nowMs)
+    }
+
+    private fun persistSmartStackOverrides(nowMs: Long = System.currentTimeMillis()) {
+        val serialized = smartStackOverrides.serialize(nowMs)
+        getSharedPreferences(PREF_SMART_STACK_OVERRIDES, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SMART_STACK_OVERRIDES, serialized)
+            .apply()
+    }
+
+    private fun scheduleSmartStackOverrideExpiryForCurrentLayout(nowMs: Long = System.currentTimeMillis()) {
+        val prefs = graph.store.prefs.value
+        val layout = graph.store.layout.value
+        val cols = prefs.gridColumns.coerceIn(3, 6)
+        val prim = layout.primaryPageIndex()
+        val stackIds = ArrayList<String>()
+        layout.effectivePages().forEachIndexed { pageIdx, page ->
+            val rows = page.gridRows(pageIdx == prim, prefs.gridRows)
+            page.effectiveWidgets(cols, rows).forEach { w ->
+                if (w.widgetIds.size >= 2) stackIds += w.id
+            }
+        }
+        scheduleSmartStackOverrideExpiry(stackIds, nowMs)
+    }
+
+    private fun scheduleSmartStackOverrideExpiry(stackIds: Collection<String>, nowMs: Long = System.currentTimeMillis()) {
+        if (!::rootFrame.isInitialized) return
+        rootFrame.removeCallbacks(smartStackExpiryRunnable)
+        val delayMs = smartStackOverrides.nextOverrideExpiryDelayMs(stackIds, nowMs) ?: return
+        rootFrame.postDelayed(smartStackExpiryRunnable, delayMs + 250L)
+    }
+
+    private fun requestTimerNotificationPermissionIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (promptedTimerNotificationPermission) return
+        promptedTimerNotificationPermission = true
+        timerNotifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private fun evaluateSmartStacks(animate: Boolean, force: Boolean = false) {
         if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         if (hasActiveEditMode() || (::dragController.isInitialized && dragController.isDragging)) return
@@ -2712,11 +2782,14 @@ class LauncherActivity : AppCompatActivity() {
         smartStackOverrides.pruneRetaining(allStackIds)
         widgetRoleCache.keys.removeIf { it !in allWidgetIds }
 
+        scheduleSmartStackOverrideExpiry(allStackIds, nowMs)
+
         if (candidateStacks.isEmpty()) return
 
+        val overrideSig = smartStackOverrides.activeOverrideSignature(allStackIds, nowMs)
         val contextSig = "${signals.imminentOrActiveMeetingId}|${signals.mediaPlayingPackage}|" +
             "${signals.bluetoothAudioConnected}|${signals.hasRainOrWeatherAlert}|${signals.focusMode}|" +
-            "$calHour|${candidateStacks.size}"
+            "$calHour|${candidateStacks.size}|$overrideSig"
         if (!force && contextSig == lastSmartStackEvalSignature) return
         lastSmartStackEvalSignature = contextSig
 
@@ -3691,5 +3764,7 @@ class LauncherActivity : AppCompatActivity() {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val HOME_SETTLE_DELAY_MS = 240L
         const val PIXEL_WEATHER_PACKAGE = "com.google.android.apps.weather"
+        const val PREF_SMART_STACK_OVERRIDES = "orbit_smart_stack_overrides"
+        const val KEY_SMART_STACK_OVERRIDES = "overrides_json_v1"
     }
 }

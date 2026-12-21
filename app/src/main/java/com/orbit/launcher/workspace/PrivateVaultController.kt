@@ -12,10 +12,13 @@ import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.CancellationSignal
 import android.os.PersistableBundle
+import android.text.InputFilter
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -212,6 +215,11 @@ class PrivateVaultController(
                 hint = "Add private note (hidden from Feed & Search)…"
                 textSize = 13.5f
                 maxLines = 3
+                inputType = InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                filters = arrayOf(InputFilter.LengthFilter(OrbitStore.MAX_NOTE_TEXT_CHARS))
                 setTextColor(palette.onSurface)
                 setHintTextColor(palette.onSurfaceVariant)
                 setPadding(dp(12), dp(10), dp(12), dp(10))

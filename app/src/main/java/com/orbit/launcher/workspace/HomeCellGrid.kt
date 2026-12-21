@@ -47,14 +47,13 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
 
     /**
      * Height of the bottom text strip underneath a home widget card, occupying the same vertical
-     * label band used by adjacent app icons so the widget card itself never shrinks.
+     * label band used by adjacent app icons without overflowing past [widgetInsets].bottom.
      */
-    fun widgetLabelBandPx(colW: Int, cellH: Int): Int {
-        val density = resources.displayMetrics.density
-        val ins = widgetInsets(colW, cellH)
-        val bottomMargin = (2 * density).roundToInt()
-        return (ins.bottom - bottomMargin).coerceAtLeast((18 * density).roundToInt())
-    }
+    fun widgetLabelBandPx(colW: Int, cellH: Int): Int =
+        computeWidgetLabelBandPx(
+            bottomInsetPx = widgetInsets(colW, cellH).bottom,
+            density = resources.displayMetrics.density
+        )
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
@@ -164,6 +163,18 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
         spanRectInAncestor(row, col, 1, 1, ancestor, fallbackGridWidth)
 
     companion object {
+        /**
+         * Pure JVM-testable helper ensuring the widget label band fits cleanly inside the cell's
+         * bottom inset, returning `0` when the grid is too compact to fit a readable label without
+         * overlapping the row below.
+         */
+        internal fun computeWidgetLabelBandPx(bottomInsetPx: Int, density: Float): Int {
+            val bottomMargin = (2 * density).roundToInt()
+            val available = (bottomInsetPx - bottomMargin).coerceAtLeast(0)
+            val minReadable = (14 * density).roundToInt()
+            return if (available >= minReadable) available else 0
+        }
+
         /**
          * Maps a window-space coordinate (windowX, windowY) accurately into [targetView]'s
          * local unscaled coordinate space, accounting for any scaleX/scaleY transforms applied

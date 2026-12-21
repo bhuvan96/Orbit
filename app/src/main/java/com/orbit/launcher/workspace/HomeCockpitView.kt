@@ -696,6 +696,7 @@ class HomeCockpitView @JvmOverloads constructor(
         this.palette = palette
         smartspaceView.applyPalette(palette)
         widgetViews.values.forEach { it.applyPalette(palette) }
+        largeFolderViews.values.forEach { it.applyPalette(palette) }
         val pillAlpha = if (palette.isNightMode) 0xCC else 0xE6
         val pillBg = (pillAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
         val pillStroke = (0x38 shl 24) or (palette.outlineVariant and 0x00FFFFFF)
@@ -808,7 +809,10 @@ class HomeCockpitView @JvmOverloads constructor(
         refreshCardHeaderChrome()
 
         widgetViews.values.forEach { applyWidgetEditVisual(it, enabled) }
-        largeFolderViews.values.forEach { it.setEditMode(enabled) }
+        largeFolderViews.values.forEach {
+            it.setEditMode(enabled)
+            if (!enabled) it.updateBadges(renderedBadges, palette)
+        }
         applyPalette(palette)
         syncContentPaddingAndGrid(forceRelayoutGrid = true)
 
@@ -857,8 +861,11 @@ class HomeCockpitView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (h <= 0 || h == oldh) return
-        val isPostLayoutResize = oldh > 0
+        if (w <= 0 || h <= 0) return
+        val widthChanged = w != oldw && oldw > 0 && widgetViews.isNotEmpty()
+        val heightChanged = h != oldh
+        if (!widthChanged && !heightChanged) return
+        val isPostLayoutResize = (oldh > 0 && heightChanged) || widthChanged
         if (!isPostLayoutResize && currentRows > 0 &&
             computeSharedCellHeightPx(currentRows) == unifiedGrid.cellHeightPx
         ) {
@@ -991,7 +998,8 @@ class HomeCockpitView @JvmOverloads constructor(
             append(prefs.blurEnabled).append('|')
             for (w in effectiveWidgets) {
                 append("W:").append(w.id).append('@').append(w.col).append(',').append(w.row)
-                    .append(',').append(w.colSpan).append('x').append(w.rowSpan).append(':')
+                    .append(',').append(w.colSpan).append('x').append(w.rowSpan)
+                    .append(':').append(w.smartRotateEnabled).append(':')
                 w.widgetIds.forEach { append(it).append(',') }
                 append(';')
             }
@@ -1038,6 +1046,7 @@ class HomeCockpitView @JvmOverloads constructor(
                     val item = renderedItems.getOrNull(i) ?: continue
                     renderedTiles[i].updateBadgeCount(badgeCountFor(item, badges, smartResByFolderId), palette)
                 }
+                largeFolderViews.values.forEach { it.updateBadges(badges, palette) }
             }
             return
         }
@@ -1048,7 +1057,10 @@ class HomeCockpitView @JvmOverloads constructor(
         val activeWidgetKeys = effectiveWidgets.mapTo(HashSet()) { it.id }
         widgetViews.keys.retainAll(activeWidgetKeys)
         boundWidgetsById.keys.retainAll(activeWidgetKeys)
-        val colWForWidgets = ((unifiedGrid.width.takeIf { it > 0 } ?: (width - dp(32)).coerceAtLeast(dp(220))) / cols.coerceAtLeast(1)).coerceAtLeast(1)
+        val gridWidthForWidgets = unifiedGrid.width.takeIf { it > 0 }
+            ?: width.takeIf { it > 0 }?.minus(dp(32))
+            ?: (resources.displayMetrics.widthPixels - dp(32))
+        val colWForWidgets = (gridWidthForWidgets.coerceAtLeast(dp(220)) / cols.coerceAtLeast(1)).coerceAtLeast(1)
         val widgetIns = unifiedGrid.widgetInsets(colWForWidgets, cellH)
         val showWidgetLabels = prefs.showHomeLabels
         val widgetLabelBand = if (showWidgetLabels) unifiedGrid.widgetLabelBandPx(colWForWidgets, cellH) else 0
@@ -1132,7 +1144,10 @@ class HomeCockpitView @JvmOverloads constructor(
                     palette = palette,
                     showLabel = prefs.showHomeLabels,
                     overrideEntries = smartRes?.apps,
-                    smartEmptyText = smartRes?.emptyLabel
+                    smartEmptyText = smartRes?.emptyLabel,
+                    badges = badges,
+                    focusMode = prefs.focusMode,
+                    mindfulPackages = prefs.mindfulPackages
                 )
                 lfView.setEditMode(editMode)
                 lfView.alpha = if (item.id in externalHiddenItemIds) 0f else 1f

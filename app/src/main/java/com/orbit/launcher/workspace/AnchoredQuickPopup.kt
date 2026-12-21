@@ -352,7 +352,9 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
         onResizeClick: () -> Unit,
         onStackAddClick: () -> Unit,
         onConfigureClick: () -> Unit,
-        onRemoveClick: () -> Unit
+        onRemoveClick: () -> Unit,
+        onToggleSmartRotate: (() -> Unit)? = null,
+        onCycleNextInStack: (() -> Unit)? = null
     ) {
         ++showToken
         val actions = ArrayList<QuickAction>(4)
@@ -374,12 +376,58 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
             dismissImmediate()
             onRemoveClick()
         }
+        val extraViews = ArrayList<View>(2)
+        if (widgetItem.widgetIds.size > 1 && (onToggleSmartRotate != null || onCycleNextInStack != null)) {
+            palette = OrbitTheme.resolve(context)
+            val rowDefs = ArrayList<Pair<Triple<Int, String, Pair<String, Boolean>>, () -> Unit>>(2)
+            if (onToggleSmartRotate != null) {
+                val smartOn = widgetItem.smartRotateEnabled
+                rowDefs += Triple(
+                    R.drawable.ic_sparkle,
+                    if (smartOn) "Smart Rotate: On" else "Smart Rotate: Off",
+                    (if (smartOn) "Auto-surfaces Calendar, Media & Weather" else "Manual swipe only • Tap to enable") to smartOn
+                ) to onToggleSmartRotate
+            }
+            if (onCycleNextInStack != null) {
+                val curIdx = widgetItem.activeIndex.coerceIn(0, widgetItem.widgetIds.lastIndex)
+                rowDefs += Triple(
+                    R.drawable.ic_next,
+                    "Next in Stack (${curIdx + 1}/${widgetItem.widgetIds.size})",
+                    "Swipe widget up/down anytime to cycle" to false
+                ) to onCycleNextInStack
+            }
+            rowDefs.forEachIndexed { idx, (meta, handler) ->
+                val (sub, tintPrimary) = meta.third
+                val rowView = OrbitUi.sheetActionRow(
+                    context = context,
+                    palette = palette,
+                    iconRes = meta.first,
+                    title = meta.second,
+                    subtitle = sub,
+                    pos = OrbitUi.SegmentPos.forIndex(idx, rowDefs.size),
+                    tintPrimary = tintPrimary,
+                    bottomMarginDp = if (idx < rowDefs.lastIndex) 2 else 0
+                ) {
+                    dismissImmediate()
+                    handler()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (idx == 0) topMargin = dp(8)
+                        if (idx < rowDefs.lastIndex) bottomMargin = dp(2)
+                    }
+                }
+                extraViews += rowView
+            }
+        }
         val stackSuffix = if (widgetItem.widgetIds.size > 1) " • Stack (${widgetItem.widgetIds.size})" else ""
         showBasePopup(
             anchorRect = anchorRect,
             title = "$title (${widgetItem.colSpan}×${widgetItem.rowSpan})$stackSuffix",
             actions = actions,
-            extraViews = emptyList()
+            extraViews = extraViews
         )
     }
 

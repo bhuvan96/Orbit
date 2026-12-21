@@ -231,6 +231,12 @@ internal class LauncherItemPopupCoordinator(
             },
             onRemoveClick = {
                 widgetCoordinator.removeWidgetItem(pageIndex, widgetItem)
+            },
+            onToggleSmartRotate = {
+                widgetCoordinator.toggleWidgetSmartRotate(pageIndex, widgetItem)
+            },
+            onCycleNextInStack = {
+                widgetCoordinator.cycleWidgetStackNext(pageIndex, widgetItem)
             }
         )
     }

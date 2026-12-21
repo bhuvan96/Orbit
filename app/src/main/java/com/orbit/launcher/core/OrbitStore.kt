@@ -100,6 +100,7 @@ class OrbitStore internal constructor(
         const val KEY_FX_CACHE = "orbit_fx_cache_v1"
         const val KEY_FOCUS_TIMER = "orbit_focus_timer_v1"
         const val KEY_PARKED_CAR = "orbit_parked_car_v1"
+        const val MAX_NOTE_TEXT_CHARS = 4_000
 
         val ALL_KEY_NAMES = listOf(
             KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS,
@@ -371,7 +372,9 @@ class OrbitStore internal constructor(
         attachmentPaths: List<String> = emptyList(),
         isPrivate: Boolean = false
     ) {
-        val formatted = com.orbit.launcher.search.QuickNoteFormatter.capitalizeSentences(text)
+        val clipped = text.trim().take(MAX_NOTE_TEXT_CHARS)
+        val formatted = com.orbit.launcher.search.QuickNoteFormatter.capitalizeSentences(clipped)
+            .take(MAX_NOTE_TEXT_CHARS)
         val cleanAttachments = attachmentPaths
             .asSequence()
             .map { it.trim() }
@@ -403,7 +406,9 @@ class OrbitStore internal constructor(
         isTask: Boolean,
         attachmentPaths: List<String> = emptyList()
     ) {
-        val formatted = com.orbit.launcher.search.QuickNoteFormatter.capitalizeSentences(text)
+        val clipped = text.trim().take(MAX_NOTE_TEXT_CHARS)
+        val formatted = com.orbit.launcher.search.QuickNoteFormatter.capitalizeSentences(clipped)
+            .take(MAX_NOTE_TEXT_CHARS)
         val cleanAttachments = attachmentPaths
             .asSequence()
             .map { it.trim() }

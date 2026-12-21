@@ -32,6 +32,7 @@ import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WidgetStackConfig
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -118,7 +119,8 @@ class WidgetStackView @JvmOverloads constructor(
 
     private val cardContainer = FrameLayout(context)
     private val widgetStage = FrameLayout(context)
-    private val dotRail = LinearLayout(context)
+    private val dotRail = FrameLayout(context)
+    private val dotPill = LinearLayout(context)
     private val emptyTrigger = TextView(context)
     private val widgetLabelView = TextView(context)
 
@@ -184,22 +186,33 @@ class WidgetStackView @JvmOverloads constructor(
         }
         cardContainer.addView(widgetStage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        dotRail.apply {
+        dotPill.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(6), dp(8), dp(6), dp(8))
+        }
+        dotRail.apply {
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            isClickable = true
+            isFocusable = true
             visibility = GONE
             setOnClickListener {
                 if (config.widgetIds.size > 1) {
                     cycleBy(1)
                 }
             }
+            addView(
+                dotPill,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                    marginEnd = dp(8)
+                }
+            )
         }
         cardContainer.addView(
             dotRail,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                marginEnd = dp(8)
             }
         )
 
@@ -260,9 +273,10 @@ class WidgetStackView @JvmOverloads constructor(
     fun isBottomLabelEnabled(): Boolean = showWidgetLabel
 
     fun setWidgetLabelConfig(showLabel: Boolean, labelBandPx: Int) {
-        val resolvedBand = if (showLabel) labelBandPx.coerceAtLeast(dp(18)) else 0
-        val changed = showWidgetLabel != showLabel || labelBandHeightPx != resolvedBand
-        showWidgetLabel = showLabel
+        val resolvedBand = if (showLabel && labelBandPx > 0) labelBandPx else 0
+        val effectiveShow = showLabel && resolvedBand > 0
+        val changed = showWidgetLabel != effectiveShow || labelBandHeightPx != resolvedBand
+        showWidgetLabel = effectiveShow
         labelBandHeightPx = resolvedBand
         if (changed) {
             (cardContainer.layoutParams as? LayoutParams)?.let { lp ->
@@ -272,7 +286,7 @@ class WidgetStackView @JvmOverloads constructor(
                 }
             }
             (widgetLabelView.layoutParams as? LayoutParams)?.let { lp ->
-                val targetH = resolvedBand.coerceAtLeast(dp(18))
+                val targetH = resolvedBand
                 if (lp.height != targetH) {
                     lp.height = targetH
                     widgetLabelView.layoutParams = lp
@@ -877,9 +891,8 @@ class WidgetStackView @JvmOverloads constructor(
         updateWidgetLabelFor(appWidgetId, animateDirection)
     }
 
-    private fun resolveWidgetLabel(appWidgetId: Int): String {
+    private fun resolveWidgetLabelBlocking(appWidgetId: Int): String {
         if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return ""
-        widgetLabelCache[appWidgetId]?.let { return it }
         val info = runCatching { appWidgetManager?.getAppWidgetInfo(appWidgetId) }.getOrNull()
             ?: return ""
         val pm = context.packageManager
@@ -888,11 +901,7 @@ class WidgetStackView @JvmOverloads constructor(
             if (!pkg.isNullOrBlank()) pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)) else null
         }.getOrNull()
         val providerLabel = runCatching { info.loadLabel(pm) }.getOrNull()
-        val resolved = WidgetLabelFormatter.resolveDisplayLabel(appLabel, providerLabel)
-        if (resolved.isNotEmpty()) {
-            widgetLabelCache[appWidgetId] = resolved
-        }
-        return resolved
+        return WidgetLabelFormatter.resolveDisplayLabel(appLabel, providerLabel)
     }
 
     private fun updateWidgetLabelFor(appWidgetId: Int, animateDirection: Int) {
@@ -901,7 +910,33 @@ class WidgetStackView @JvmOverloads constructor(
             displayedLabelWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
             return
         }
-        val label = resolveWidgetLabel(appWidgetId)
+        val cachedLabel = widgetLabelCache[appWidgetId]
+        if (cachedLabel != null) {
+            applyResolvedWidgetLabel(appWidgetId, cachedLabel, animateDirection)
+            return
+        }
+        val prevDisplayed = displayedLabelWidgetId
+        if (prevDisplayed != appWidgetId) {
+            widgetLabelView.animate().cancel()
+            widgetLabelView.text = ""
+            widgetLabelView.visibility = INVISIBLE
+            contentDescription = null
+            displayedLabelWidgetId = appWidgetId
+        }
+        LABEL_EXECUTOR.execute {
+            val resolved = resolveWidgetLabelBlocking(appWidgetId)
+            post {
+                if (resolved.isNotEmpty()) {
+                    widgetLabelCache[appWidgetId] = resolved
+                }
+                if (isAttachedToWindow && showWidgetLabel && displayedLabelWidgetId == appWidgetId) {
+                    applyResolvedWidgetLabel(appWidgetId, resolved, animateDirection)
+                }
+            }
+        }
+    }
+
+    private fun applyResolvedWidgetLabel(appWidgetId: Int, label: String, animateDirection: Int) {
         val prevText = widgetLabelView.text?.toString().orEmpty()
         val changedWidget = displayedLabelWidgetId != appWidgetId
         displayedLabelWidgetId = appWidgetId
@@ -990,15 +1025,17 @@ class WidgetStackView @JvmOverloads constructor(
         val count = config.widgetIds.size
         if (count <= 1) {
             dotRail.visibility = GONE
+            dotRail.contentDescription = null
             return
         }
         dotRail.visibility = VISIBLE
-        dotRail.removeAllViews()
-        dotRail.background = GradientDrawable().apply {
+        dotPill.removeAllViews()
+        dotPill.background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
             setColor((0x66 shl 24) or (palette.surfaceContainerHighest and 0x00FFFFFF))
         }
         val activeIdx = config.activeIndex.coerceIn(0, count - 1)
+        dotRail.contentDescription = "Widget ${activeIdx + 1} of $count. Tap for next widget"
         for (i in 0 until count) {
             val dot = View(context).apply {
                 val isCurrent = i == activeIdx
@@ -1011,7 +1048,7 @@ class WidgetStackView @JvmOverloads constructor(
                     setColor(if (isCurrent) palette.primary else palette.onSurfaceVariant)
                 }
             }
-            dotRail.addView(dot)
+            dotPill.addView(dot)
         }
     }
 
@@ -1056,4 +1093,10 @@ class WidgetStackView @JvmOverloads constructor(
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+    companion object {
+        private val LABEL_EXECUTOR = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "orbit-widget-label").apply { isDaemon = true }
+        }
+    }
 }

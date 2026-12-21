@@ -520,21 +520,7 @@ internal class LauncherWidgetCoordinator(
                     }
                 ) to {
                     sheet.dismiss()
-                    val nextEnabled = !smartOn
-                    val prefs = graph.store.prefs.value
-                    graph.store.updateLayout { cur ->
-                        val isPrimary = pageIndex == cur.primaryPageIndex()
-                        cur.withUpdatedPage(pageIndex) { p ->
-                            val rows = p.gridRows(isPrimary, prefs.gridRows)
-                            p.setWidgetSmartRotate(widgetItem.id, nextEnabled, prefs.gridColumns.coerceIn(3, 6), rows)
-                        }
-                    }
-                    onSmartRotateToggled?.invoke(widgetItem.id, nextEnabled)
-                    Toast.makeText(
-                        activity,
-                        if (nextEnabled) "Smart Rotate enabled for stack" else "Smart Rotate paused for stack",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    toggleWidgetSmartRotate(pageIndex, widgetItem)
                 }
 
                 val curIdx = widgetItem.activeIndex.coerceIn(0, widgetItem.widgetIds.lastIndex)
@@ -544,16 +530,7 @@ internal class LauncherWidgetCoordinator(
                     "Swipe widget up/down anytime to cycle"
                 ) to {
                     sheet.dismiss()
-                    val prefs = graph.store.prefs.value
-                    val next = (curIdx + 1) % widgetItem.widgetIds.size
-                    onManualCycleStack?.invoke(widgetItem.id, next)
-                    graph.store.updateLayout { cur ->
-                        val isPrimary = pageIndex == cur.primaryPageIndex()
-                        cur.withUpdatedPage(pageIndex) { p ->
-                            val rows = p.gridRows(isPrimary, prefs.gridRows)
-                            p.cycleWidgetInItem(widgetItem.id, next, prefs.gridColumns.coerceIn(3, 6), rows)
-                        }
-                    }
+                    cycleWidgetStackNext(pageIndex, widgetItem)
                 }
             }
 
@@ -577,6 +554,40 @@ internal class LauncherWidgetCoordinator(
                 )
             }
         }.show()
+    }
+
+    fun toggleWidgetSmartRotate(pageIndex: Int, widgetItem: HomeWidgetItem) {
+        if (widgetItem.widgetIds.size <= 1) return
+        val nextEnabled = !widgetItem.smartRotateEnabled
+        val prefs = graph.store.prefs.value
+        graph.store.updateLayout { cur ->
+            val isPrimary = pageIndex == cur.primaryPageIndex()
+            cur.withUpdatedPage(pageIndex) { p ->
+                val rows = p.gridRows(isPrimary, prefs.gridRows)
+                p.setWidgetSmartRotate(widgetItem.id, nextEnabled, prefs.gridColumns.coerceIn(3, 6), rows)
+            }
+        }
+        onSmartRotateToggled?.invoke(widgetItem.id, nextEnabled)
+        Toast.makeText(
+            activity,
+            if (nextEnabled) "Smart Rotate enabled for stack" else "Smart Rotate paused for stack",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun cycleWidgetStackNext(pageIndex: Int, widgetItem: HomeWidgetItem) {
+        if (widgetItem.widgetIds.size <= 1) return
+        val prefs = graph.store.prefs.value
+        val curIdx = widgetItem.activeIndex.coerceIn(0, widgetItem.widgetIds.lastIndex)
+        val next = (curIdx + 1) % widgetItem.widgetIds.size
+        onManualCycleStack?.invoke(widgetItem.id, next)
+        graph.store.updateLayout { cur ->
+            val isPrimary = pageIndex == cur.primaryPageIndex()
+            cur.withUpdatedPage(pageIndex) { p ->
+                val rows = p.gridRows(isPrimary, prefs.gridRows)
+                p.cycleWidgetInItem(widgetItem.id, next, prefs.gridColumns.coerceIn(3, 6), rows)
+            }
+        }
     }
 
     private fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).roundToInt()

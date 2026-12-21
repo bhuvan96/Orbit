@@ -1,6 +1,10 @@
 package com.orbit.launcher.widgets
 
 import com.orbit.launcher.core.FocusMode
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
@@ -284,7 +288,15 @@ object SmartWidgetStackEngine {
  * fights the user while still honoring brand-new urgent triggers.
  */
 class SmartStackOverrideTracker {
+    @Serializable
+    private data class PersistedOverride(
+        val stackId: String,
+        val pinnedAtMs: Long,
+        val suppressedUrgentKeys: Set<String> = emptySet()
+    )
+
     private val overrides = ConcurrentHashMap<String, StackManualOverride>()
+    private val json = Json { ignoreUnknownKeys = true }
 
     fun recordManualSwipe(
         stackId: String,
@@ -315,5 +327,69 @@ class SmartStackOverrideTracker {
             return null
         }
         return current
+    }
+
+    fun activeOverrideSignature(
+        stackIds: Collection<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val active = ArrayList<String>(stackIds.size)
+        for (id in stackIds) {
+            val ov = getOverride(id, nowMs) ?: continue
+            active += "$id=${ov.pinnedAtMs}"
+        }
+        if (active.isEmpty()) return ""
+        active.sort()
+        return active.joinToString(",")
+    }
+
+    fun nextOverrideExpiryDelayMs(
+        stackIds: Collection<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long? {
+        var minDelay: Long? = null
+        for (id in stackIds) {
+            val ov = getOverride(id, nowMs) ?: continue
+            val remaining = (ov.pinnedAtMs + SmartWidgetStackEngine.MANUAL_OVERRIDE_COOLDOWN_MS - nowMs)
+                .coerceAtLeast(1L)
+            if (minDelay == null || remaining < minDelay) {
+                minDelay = remaining
+            }
+        }
+        return minDelay
+    }
+
+    fun serialize(nowMs: Long = System.currentTimeMillis()): String {
+        val active = overrides.entries
+            .asSequence()
+            .filter { nowMs - it.value.pinnedAtMs < SmartWidgetStackEngine.MANUAL_OVERRIDE_COOLDOWN_MS }
+            .sortedBy { it.key }
+            .map { (id, ov) ->
+                PersistedOverride(
+                    stackId = id,
+                    pinnedAtMs = ov.pinnedAtMs,
+                    suppressedUrgentKeys = ov.suppressedUrgentKeys
+                )
+            }
+            .toList()
+        if (active.isEmpty()) return ""
+        return runCatching { json.encodeToString(active) }.getOrDefault("")
+    }
+
+    fun restore(serialized: String?, nowMs: Long = System.currentTimeMillis()) {
+        overrides.clear()
+        if (serialized.isNullOrBlank()) return
+        val decoded = runCatching {
+            json.decodeFromString<List<PersistedOverride>>(serialized)
+        }.getOrNull() ?: return
+        for (entry in decoded) {
+            if (entry.stackId.isBlank()) continue
+            if (nowMs - entry.pinnedAtMs >= SmartWidgetStackEngine.MANUAL_OVERRIDE_COOLDOWN_MS) continue
+            if (entry.pinnedAtMs > nowMs + 60_000L) continue
+            overrides[entry.stackId] = StackManualOverride(
+                pinnedAtMs = entry.pinnedAtMs,
+                suppressedUrgentKeys = entry.suppressedUrgentKeys
+            )
+        }
     }
 }
