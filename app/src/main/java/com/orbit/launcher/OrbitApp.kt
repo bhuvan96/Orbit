@@ -11,6 +11,7 @@ import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OnlineFeaturesEngine
 import com.orbit.launcher.core.OnlinePaletteAsyncProvider
 import com.orbit.launcher.core.OrbitStore
+import com.orbit.launcher.screenshot.ScreenshotRadarSource
 import com.orbit.launcher.screenshot.ScreenshotWatcher
 import com.orbit.launcher.search.ClipboardVault
 import com.orbit.launcher.search.CommandPaletteEngine
@@ -73,6 +74,8 @@ class AppGraph(app: Application) {
     }
     val quickCapture = QuickCaptureStore(store)
     val focusTimer = FocusTimerController(store, app)
+    val clipboardVault = ClipboardVault()
+    val screenshotRadarSource = ScreenshotRadarSource(app)
     val smartspace = SmartspaceEngine(
         store = store,
         calendarSource = calendarSource,
@@ -81,7 +84,9 @@ class AppGraph(app: Application) {
         audioOutputSource = audioOutputSource,
         localSignalsSource = localSignalsSource,
         mindfulTimer = mindfulTimer,
-        context = app
+        context = app,
+        clipboardVault = clipboardVault,
+        screenshotRadarSource = screenshotRadarSource
     )
     val screenshotWatcher = ScreenshotWatcher(app) { store.prefs.value }
     val onlineFeaturesEngine = OnlineFeaturesEngine(app, store)
@@ -108,7 +113,6 @@ class AppGraph(app: Application) {
 
     val widgetManager: AppWidgetManager = AppWidgetManager.getInstance(app)
     val widgetHost = OrbitWidgetHost(app)
-    val clipboardVault = ClipboardVault()
     val edgeFlickController = EdgeFlickController(app, this)
 }
 

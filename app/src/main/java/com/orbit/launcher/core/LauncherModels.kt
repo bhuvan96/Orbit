@@ -650,6 +650,40 @@ enum class SwipeDownAction {
 }
 
 @Serializable
+enum class PlaceCardActionType {
+    APP,
+    QR_TEXT,
+    PASS_IMAGE
+}
+
+@Serializable
+data class PlaceBranchPin(
+    val latitude: Double,
+    val longitude: Double,
+    val label: String = ""
+)
+
+@Serializable
+data class InstantPlaceCard(
+    val id: String,
+    val name: String,
+    val subtitle: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val radiusMeters: Int = 1500,
+    val calendarKeywords: List<String> = emptyList(),
+    val actionType: PlaceCardActionType = PlaceCardActionType.APP,
+    val targetPackage: String = "",
+    val targetShortcutId: String = "",
+    val targetShortcutLabel: String = "",
+    val qrContent: String = "",
+    val passImageFileName: String? = null,
+    val enabled: Boolean = true,
+    val extraPins: List<PlaceBranchPin> = emptyList(),
+    val matchAnyBranchOnline: Boolean = false
+)
+
+@Serializable
 enum class FocusMode {
     ALL,
     WORK,
@@ -789,5 +823,15 @@ data class OrbitPrefs(
     val parkedCarEnabled: Boolean = false,
     val parkedCarDeviceName: String = "",
     val compulsiveCheckGuardEnabled: Boolean = false,
-    val compulsiveCheckThreshold: Int = 4
+    val compulsiveCheckThreshold: Int = 4,
+    // Wave 3 local smart features (zero polling, zero extra permissions)
+    val catchUpCapsuleEnabled: Boolean = true,
+    val catchUpVipPackages: Set<String> = emptySet(),
+    val clipboardIntentChipEnabled: Boolean = true,
+    val departureCardEnabled: Boolean = true,
+    // Wave 4 zero-battery contextual intelligence
+    val instantPlaceCardsEnabled: Boolean = true,
+    val pickupRadarEnabled: Boolean = true,
+    val screenshotRadarEnabled: Boolean = true,
+    val ghostActionsEnabled: Boolean = true
 )

@@ -4,10 +4,12 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -119,6 +121,11 @@ class OrbitAccessibilityService : AccessibilityService() {
         }
     }
 
+    sealed class ScreenCaptureResult {
+        data class Success(val bitmap: Bitmap) : ScreenCaptureResult()
+        data class Failure(val reason: String, val isSecureWindow: Boolean = false) : ScreenCaptureResult()
+    }
+
     companion object {
         private val IGNORED_OVERLAY_PACKAGES = setOf(
             "android",
@@ -208,6 +215,58 @@ class OrbitAccessibilityService : AccessibilityService() {
 
         fun toggleSplitScreen(): Boolean {
             return instance?.performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) == true
+        }
+
+        fun captureScreenBitmap(onResult: (ScreenCaptureResult) -> Unit) {
+            val svc = instance
+            if (svc == null) {
+                onResult(ScreenCaptureResult.Failure("Orbit Accessibility is not enabled"))
+                return
+            }
+            val started = runCatching {
+                svc.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    svc.mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val buffer = screenshot.hardwareBuffer
+                            val softBitmap = try {
+                                val hw = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                    ?: return onResult(ScreenCaptureResult.Failure("Unable to decode captured screen"))
+                                try {
+                                    hw.copy(Bitmap.Config.ARGB_8888, false)
+                                } finally {
+                                    if (!hw.isRecycled) hw.recycle()
+                                }
+                            } catch (t: Throwable) {
+                                onResult(ScreenCaptureResult.Failure(t.message ?: "Screen capture failed"))
+                                return
+                            } finally {
+                                runCatching { buffer.close() }
+                            }
+                            if (softBitmap != null) {
+                                onResult(ScreenCaptureResult.Success(softBitmap))
+                            } else {
+                                onResult(ScreenCaptureResult.Failure("Unable to copy screen bitmap"))
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            val isSecure = errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                            val msg = if (isSecure) {
+                                "This app blocks screen capture (protected screen)"
+                            } else {
+                                "Screen capture unavailable (code $errorCode)"
+                            }
+                            onResult(ScreenCaptureResult.Failure(msg, isSecureWindow = isSecure))
+                        }
+                    }
+                )
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                onResult(ScreenCaptureResult.Failure("Screen capture failed to start"))
+            }
         }
 
         fun dispatchSafeMicroScroll(onComplete: ((Boolean) -> Unit)? = null): Boolean {

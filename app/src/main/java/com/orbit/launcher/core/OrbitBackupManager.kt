@@ -13,7 +13,8 @@ data class OrbitBackupPayload(
     val prefs: OrbitPrefs,
     val layout: OrbitLayout,
     val notes: List<QuickNote> = emptyList(),
-    val snippets: List<TextSnippet> = emptyList()
+    val snippets: List<TextSnippet> = emptyList(),
+    val placeCards: List<InstantPlaceCard> = emptyList()
 )
 
 /**
@@ -30,6 +31,7 @@ object OrbitBackupManager {
     private const val MAX_NOTE_TEXT_CHARS = 4_000
     private const val MAX_PREF_COLLECTION_ITEMS = 500
     private const val MAX_ALIAS_CHARS = 120
+    private const val MAX_PLACE_CARDS = 30
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -71,7 +73,8 @@ object OrbitBackupManager {
         notes: List<QuickNote>,
         snippets: List<TextSnippet> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
-        includePrivateVault: Boolean = false
+        includePrivateVault: Boolean = false,
+        placeCards: List<InstantPlaceCard> = emptyList()
     ): String {
         val exportPrefs = if (includePrivateVault) prefs else prefs.copy(hiddenApps = emptySet())
         val exportNotes = if (includePrivateVault) notes else notes.filterNot { it.isPrivate }
@@ -82,7 +85,8 @@ object OrbitBackupManager {
                 prefs = exportPrefs,
                 layout = layout,
                 notes = exportNotes,
-                snippets = snippets
+                snippets = snippets,
+                placeCards = placeCards.take(MAX_PLACE_CARDS)
             )
         )
     }
@@ -126,6 +130,12 @@ object OrbitBackupManager {
                 .take(MAX_PREF_COLLECTION_ITEMS)
                 .toSet(),
             digestOnlyPackages = decoded.prefs.digestOnlyPackages
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(MAX_PREF_COLLECTION_ITEMS)
+                .toSet(),
+            catchUpVipPackages = decoded.prefs.catchUpVipPackages
                 .asSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -214,11 +224,52 @@ object OrbitBackupManager {
             )
         }
 
+        val seenPlaceIds = HashSet<String>()
+        val safePlaceCards = ArrayList<InstantPlaceCard>()
+        for (card in decoded.placeCards) {
+            if (safePlaceCards.size >= MAX_PLACE_CARDS) break
+            val cleanName = card.name.trim().take(60)
+            if (cleanName.isEmpty()) continue
+            val cardId = card.id.trim().takeIf { it.isNotEmpty() && seenPlaceIds.add(it) }
+                ?: UUID.randomUUID().toString().also { seenPlaceIds.add(it) }
+            val lat = card.latitude?.takeIf { it.isFinite() && it in -90.0..90.0 }
+            val lon = card.longitude?.takeIf { it.isFinite() && it in -180.0..180.0 }
+            val safeLat = if (lat != null && lon != null) lat else null
+            val safeLon = if (lat != null && lon != null) lon else null
+            safePlaceCards += card.copy(
+                id = cardId,
+                name = cleanName,
+                subtitle = card.subtitle.trim().take(80),
+                latitude = safeLat,
+                longitude = safeLon,
+                radiusMeters = card.radiusMeters.coerceIn(150, 5000),
+                calendarKeywords = card.calendarKeywords
+                    .asSequence()
+                    .map { it.trim().take(48) }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .take(8)
+                    .toList(),
+                targetPackage = card.targetPackage.trim(),
+                targetShortcutId = card.targetShortcutId.trim().take(128),
+                targetShortcutLabel = card.targetShortcutLabel.trim().take(60),
+                qrContent = card.qrContent.trim().take(1024),
+                passImageFileName = null,
+                extraPins = card.extraPins
+                    .asSequence()
+                    .filter { it.latitude.isFinite() && it.longitude.isFinite() && it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0 }
+                    .take(10)
+                    .map { it.copy(label = it.label.trim().take(60)) }
+                    .toList()
+            )
+        }
+
         return decoded.copy(
             prefs = safePrefs,
             layout = safeLayout,
             notes = safeNotes,
-            snippets = safeSnippets
+            snippets = safeSnippets,
+            placeCards = safePlaceCards
         )
     }
 }

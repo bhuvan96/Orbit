@@ -30,14 +30,19 @@ import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.PlaceCardActionType
 import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.screenshot.ScreenshotHelper
 import com.orbit.launcher.search.ClipboardItem
+import com.orbit.launcher.smartspace.InstantPlaceCardEngine
+import com.orbit.launcher.smartspace.PlacePassStore
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
+import java.util.UUID
 import kotlin.math.roundToInt
 
 /**
@@ -76,7 +81,6 @@ class EdgeFlickController(
     private var foregroundObserverRegistered: Boolean = false
 
     private val foregroundObserver: (String) -> Unit = { pkg ->
-        val changed = currentForegroundPackage != pkg
         currentForegroundPackage = pkg
         if (isSwitchableAppPackage(pkg)) {
             appSwitchTracker.recordForeground(
@@ -85,9 +89,6 @@ class EdgeFlickController(
                 orbitPackage = appContext.packageName,
                 hiddenApps = graph.store.prefs.value.hiddenApps
             )
-        }
-        if (changed) {
-            syncState(previewPulse = false)
         }
     }
 
@@ -280,7 +281,16 @@ class EdgeFlickController(
             onPinText = { title, text -> pinTextCard(title, text) },
             onPinLatestScreenshot = { pinLatestScreenshot() },
             onStartMultiPasteQueue = { items -> startMultiPasteQueue(items) },
-            canPinScreenshot = ScreenshotHelper.hasMediaReadPermission(appContext)
+            canPinScreenshot = ScreenshotHelper.hasMediaReadPermission(appContext),
+            onSavePlaceCaptureScreen = { placeName, targetPackage, matchAnyBranch ->
+                savePlaceCaptureScreen(placeName, targetPackage, matchAnyBranch)
+            },
+            onSavePlaceAppOrShortcut = { placeName, targetPackage, shortcutId, shortcutLabel, matchAnyBranch ->
+                savePlaceAppOrShortcut(placeName, targetPackage, shortcutId, shortcutLabel, matchAnyBranch)
+            },
+            onAddPlaceBranchHere = { existingCardId ->
+                addPlaceBranchHere(existingCardId)
+            }
         )
         panelOverlay = overlay
         syncState(previewPulse = false)
@@ -435,6 +445,122 @@ class EdgeFlickController(
         }
     }
 
+    private fun savePlaceCaptureScreen(
+        placeName: String,
+        targetPackage: String,
+        matchAnyBranch: Boolean
+    ) {
+        if (!OrbitAccessibilityService.isRunning()) {
+            Toast.makeText(
+                appContext,
+                "Enable Orbit Accessibility to capture screen pass",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val cleanName = placeName.trim().ifBlank { targetPackage.trim().ifBlank { "Saved Place" } }
+        val locationFix = InstantPlaceCardEngine.readPassiveLocation(appContext)
+        val hasFine = InstantPlaceCardEngine.hasFineLocationPermission(appContext)
+
+        // Wait ~280ms so EdgePanelOverlay and its dim scrim are completely gone before capturing.
+        mainHandler.postDelayed({
+            OrbitAccessibilityService.captureScreenBitmap { result ->
+                when (result) {
+                    is OrbitAccessibilityService.ScreenCaptureResult.Success -> {
+                        val bmp = result.bitmap
+                        val cardId = UUID.randomUUID().toString()
+                        ioScope.launch {
+                            val fileName = try {
+                                PlacePassStore.savePassBitmap(appContext, cardId, bmp)
+                            } finally {
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                            mainHandler.post {
+                                if (fileName == null) {
+                                    Toast.makeText(appContext, "Unable to save captured pass", Toast.LENGTH_SHORT).show()
+                                    return@post
+                                }
+                                val card = InstantPlaceCardEngine.buildQuickSaveCard(
+                                    id = cardId,
+                                    name = cleanName,
+                                    location = locationFix,
+                                    hasFineLocation = hasFine,
+                                    actionType = PlaceCardActionType.PASS_IMAGE,
+                                    targetPackage = targetPackage,
+                                    passImageFileName = fileName,
+                                    matchAnyBranchOnline = matchAnyBranch
+                                )
+                                graph.store.upsertPlaceCard(card)
+                                Toast.makeText(
+                                    appContext,
+                                    "Saved Instant Place: ${card.name} (Pass captured)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                    is OrbitAccessibilityService.ScreenCaptureResult.Failure -> {
+                        val msg = if (result.isSecureWindow) {
+                            "App blocks screen capture — tap Open App instead"
+                        } else {
+                            result.reason
+                        }
+                        Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }, 280L)
+    }
+
+    private fun savePlaceAppOrShortcut(
+        placeName: String,
+        targetPackage: String,
+        shortcutId: String,
+        shortcutLabel: String,
+        matchAnyBranch: Boolean
+    ) {
+        val cleanName = placeName.trim().ifBlank { targetPackage.trim().ifBlank { "Saved Place" } }
+        val locationFix = InstantPlaceCardEngine.readPassiveLocation(appContext)
+        val hasFine = InstantPlaceCardEngine.hasFineLocationPermission(appContext)
+        val card = InstantPlaceCardEngine.buildQuickSaveCard(
+            name = cleanName,
+            location = locationFix,
+            hasFineLocation = hasFine,
+            actionType = PlaceCardActionType.APP,
+            targetPackage = targetPackage,
+            targetShortcutId = shortcutId,
+            targetShortcutLabel = shortcutLabel,
+            matchAnyBranchOnline = matchAnyBranch
+        )
+        graph.store.upsertPlaceCard(card)
+        val suffix = if (card.targetShortcutId.isNotBlank()) {
+            "Shortcut: ${card.targetShortcutLabel.ifBlank { card.targetPackage }}"
+        } else {
+            "Open App"
+        }
+        Toast.makeText(appContext, "Saved Instant Place: ${card.name} ($suffix)", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun addPlaceBranchHere(existingCardId: String) {
+        val existing = graph.store.placeCards.value.firstOrNull { it.id == existingCardId } ?: return
+        val fix = InstantPlaceCardEngine.readPassiveLocation(appContext)
+        if (fix == null) {
+            Toast.makeText(appContext, "No location fix available yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val updated = InstantPlaceCardEngine.appendBranchPinIfDistinct(
+            existing = existing,
+            lat = fix.latitude,
+            lon = fix.longitude
+        )
+        if (updated == existing) {
+            Toast.makeText(appContext, "This location is already saved on ${existing.name}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        graph.store.upsertPlaceCard(updated)
+        Toast.makeText(appContext, "Added branch to ${existing.name}", Toast.LENGTH_SHORT).show()
+    }
+
     fun trimMemory(level: Int) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND &&
             pinCardOverlay?.isImagePin() == true
@@ -445,6 +571,8 @@ class EdgeFlickController(
     }
 
     private fun teardown() {
+        mainHandler.removeCallbacksAndMessages(null)
+        ioScope.coroutineContext.cancelChildren()
         panelOverlay?.dismiss(immediate = true)
         panelOverlay = null
         pinCardOverlay?.dismiss(immediate = true)

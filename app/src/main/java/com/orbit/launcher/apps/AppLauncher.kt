@@ -47,6 +47,24 @@ class AppLauncher(
         store.recordLaunch(entry.key, audioConnected = isAudioConnectedProvider())
     }
 
+    fun launchPackageShortcut(
+        packageName: String,
+        shortcutId: String,
+        sourceView: View? = null
+    ): Boolean {
+        val pkg = packageName.trim()
+        val id = shortcutId.trim()
+        if (pkg.isEmpty() || id.isEmpty()) return false
+        val la = launcherApps ?: return false
+        val options = sourceView?.let {
+            ActivityOptions.makeClipRevealAnimation(it, 0, 0, it.width, it.height).toBundle()
+        }
+        return runCatching {
+            la.startShortcut(pkg, id, null, options, Process.myUserHandle())
+            true
+        }.getOrDefault(false)
+    }
+
     fun launchShortcut(shortcut: ShortcutInfo, sourceView: View? = null) {
         val options = sourceView?.let {
             ActivityOptions.makeClipRevealAnimation(it, 0, 0, it.width, it.height).toBundle()

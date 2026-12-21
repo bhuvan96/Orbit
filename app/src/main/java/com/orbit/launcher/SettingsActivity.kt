@@ -33,18 +33,23 @@ import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.HomeGestureAction
 import com.orbit.launcher.core.HomeGestureResolver
 import com.orbit.launcher.core.HomeGestureSlot
+import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.OrbitBackupManager
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.PlaceBranchPin
+import com.orbit.launcher.core.PlaceCardActionType
 import com.orbit.launcher.core.SmartspacePosition
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.keepactive.KeepActiveLaunchSheet
 import com.orbit.launcher.screenshot.ScreenshotHelper
 import com.orbit.launcher.search.SnippetManagerSheet
+import com.orbit.launcher.smartspace.InstantPlaceCardEngine
 import com.orbit.launcher.smartspace.OrbitNotificationListener
+import com.orbit.launcher.smartspace.PlacePassStore
 import com.orbit.launcher.workspace.AppPickerSheet
 import com.orbit.launcher.workspace.PrivateVaultController
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +82,17 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var palette: OrbitPalette
     private lateinit var privateVaultController: PrivateVaultController
     private var currentPage: SettingsPage = SettingsPage.HUB
+    private var pendingPlacePassImageCallback: ((Uri) -> Unit)? = null
+
+    private val pickPlacePassImageLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val cb = pendingPlacePassImageCallback
+        pendingPlacePassImageCallback = null
+        if (uri != null) {
+            cb?.invoke(uri)
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -773,6 +789,16 @@ class SettingsActivity : AppCompatActivity() {
             graph.edgeFlickController.syncState()
         }
 
+        ui.addSwitch(
+            iconRes = R.drawable.ic_copy,
+            title = "Intent-Aware Clipboard Actions",
+            subtitle = "Surface 1-tap Clean & Share, Calc/Temp, Maps, Pin Card & QR chips on Edge Flick and Home",
+            checked = prefs.clipboardIntentChipEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(clipboardIntentChipEnabled = on) }
+        }
+
         ui.addActionRow(
             iconRes = R.drawable.ic_open_in_new,
             title = "Preview Edge Panel",
@@ -1049,6 +1075,60 @@ class SettingsActivity : AppCompatActivity() {
             graph.screenshotWatcher.syncRegistration()
         }
 
+        ui.addSectionHeader("Contextual Intelligence (Zero Battery)")
+        ui.addSwitch(
+            iconRes = R.drawable.ic_qr_code,
+            title = "Instant Place Cards",
+            subtitle = "Surface Costco/gym apps or offline full-brightness passes near saved spots or before Calendar events",
+            checked = prefs.instantPlaceCardsEnabled,
+            pos = OrbitUi.SegmentPos.TOP
+        ) { on ->
+            graph.store.updatePrefs { it.copy(instantPlaceCardsEnabled = on) }
+            graph.smartspace.refreshPassiveLocation()
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_pin,
+            title = "Manage Place Cards (${graph.store.placeCards.value.size})",
+            subtitle = "Add memberships, QR codes, or pass images for locations or Calendar events",
+            chipText = "Manage",
+            chipAccent = true,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) {
+            showPlaceCardsManagerSheet()
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_delivery,
+            title = "Pickup & Locker Code Radar",
+            subtitle = "Extract locker PINs, order pickup #s & flight gates into a 1-tap bright display card (2h TTL)",
+            checked = prefs.pickupRadarEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(pickupRadarEnabled = on) }
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_image,
+            title = "Smart Screenshot Radar",
+            subtitle = "Show a quick-action pill on Home return for screenshots taken in the last 90 seconds",
+            checked = prefs.screenshotRadarEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(screenshotRadarEnabled = on) }
+            if (on && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                !ScreenshotHelper.hasMediaReadPermission(this)
+            ) {
+                permissionLauncher.launch(arrayOf(Manifest.permission.READ_MEDIA_IMAGES))
+            }
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_flight,
+            title = "Contextual Ghost Actions",
+            subtitle = "Temporary 1-tap cards for travel events, connected headphones & Work Focus",
+            checked = prefs.ghostActionsEnabled,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) { on ->
+            graph.store.updatePrefs { it.copy(ghostActionsEnabled = on) }
+        }
+
         ui.addSectionHeader("Smart Parked Car (Zero GPS)")
         ui.addSwitch(
             iconRes = R.drawable.ic_ride,
@@ -1249,7 +1329,7 @@ class SettingsActivity : AppCompatActivity() {
             subtitle = "Active between ${formatHour24(prefs.windDownStartHour)} and ${formatHour24(prefs.windDownEndHour)}",
             chipText = "${prefs.windDownStartHour}:00–${prefs.windDownEndHour}:00",
             chipAccent = prefs.contextWindDownEnabled,
-            pos = OrbitUi.SegmentPos.BOTTOM
+            pos = OrbitUi.SegmentPos.MIDDLE
         ) {
             val nextStart = when (prefs.windDownStartHour) {
                 20 -> 21
@@ -1264,6 +1344,15 @@ class SettingsActivity : AppCompatActivity() {
             }
             graph.store.updatePrefs { it.copy(windDownStartHour = nextStart, windDownEndHour = nextEnd) }
             rebuildUi()
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_ride,
+            title = "Before You Leave Card",
+            subtitle = "Morning unplug & 15m pre-event departure brief fusing battery, Watch/Buds, weather & Maps",
+            checked = prefs.departureCardEnabled,
+            pos = OrbitUi.SegmentPos.BOTTOM
+        ) { on ->
+            graph.store.updatePrefs { it.copy(departureCardEnabled = on) }
         }
 
         // Keep-Active Presence Mode controls
@@ -1652,6 +1741,15 @@ class SettingsActivity : AppCompatActivity() {
         ) {
             SnippetManagerSheet.show(this, palette, graph.store)
         }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_sparkle,
+            title = "Catch-Up Capsule (Focus Digest)",
+            subtitle = "Group non-urgent alerts in Feed during Work/Evening Focus while VIPs & OTPs punch through",
+            checked = prefs.catchUpCapsuleEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE
+        ) { on ->
+            graph.store.updatePrefs { it.copy(catchUpCapsuleEnabled = on) }
+        }
         ui.addActionRow(
             iconRes = R.drawable.ic_sparkle,
             title = "Quiet Digest Apps (${prefs.digestOnlyPackages.size})",
@@ -1690,6 +1788,542 @@ class SettingsActivity : AppCompatActivity() {
         ) {
             importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
         }
+    }
+
+    private fun showPlaceCardsManagerSheet() {
+        val currentCards = graph.store.placeCards.value
+        OrbitUi.createBottomSheet(
+            context = this,
+            palette = palette,
+            title = "Instant Place Cards",
+            subtitle = "Zero-GPS unlock check using OS passive location + Calendar events"
+        ) { dialog, col ->
+            col.addView(
+                OrbitUi.sheetActionRow(
+                    context = this,
+                    palette = palette,
+                    iconRes = R.drawable.ic_add,
+                    title = "Add Place Card",
+                    subtitle = "Save current location or Calendar keywords + App / QR / Pass Image",
+                    pos = OrbitUi.SegmentPos.SINGLE,
+                    tintPrimary = true,
+                    bottomMarginDp = if (currentCards.isEmpty()) 0 else 10
+                ) {
+                    dialog.dismiss()
+                    showAddPlaceCardDialog()
+                }
+            )
+
+            if (currentCards.isEmpty()) {
+                col.addView(TextView(this).apply {
+                    text = "No Place Cards yet. Add Costco, Ace Pickleball Club, or any gym/venue!"
+                    textSize = 13f
+                    setTextColor(palette.onSurfaceVariant)
+                    setPadding(dp(4), dp(8), dp(4), dp(4))
+                })
+            } else {
+                currentCards.forEachIndexed { idx, card ->
+                    val pos = when {
+                        currentCards.size == 1 -> OrbitUi.SegmentPos.SINGLE
+                        idx == 0 -> OrbitUi.SegmentPos.TOP
+                        idx == currentCards.lastIndex -> OrbitUi.SegmentPos.BOTTOM
+                        else -> OrbitUi.SegmentPos.MIDDLE
+                    }
+                    val actionSummary = when (card.actionType) {
+                        PlaceCardActionType.APP -> if (card.targetShortcutId.isNotBlank()) {
+                            "Shortcut: ${card.targetShortcutLabel.ifBlank { card.targetPackage }}"
+                        } else {
+                            card.targetPackage.ifBlank { "No app" }
+                        }
+                        PlaceCardActionType.QR_TEXT -> "Offline QR"
+                        PlaceCardActionType.PASS_IMAGE -> "Pass image"
+                    }
+                    val totalPins = (if (card.latitude != null && card.longitude != null) 1 else 0) + card.extraPins.size
+                    val triggerSummary = listOfNotNull(
+                        if (totalPins == 1) "${card.radiusMeters}m" else if (totalPins > 1) "$totalPins locations • ${card.radiusMeters}m" else null,
+                        if (card.matchAnyBranchOnline) "Any branch" else null,
+                        if (card.calendarKeywords.isNotEmpty()) card.calendarKeywords.joinToString(",") else null
+                    ).joinToString(" • ").ifBlank { "Calendar / Nav match" }
+
+                    col.addView(
+                        OrbitUi.sheetActionRow(
+                            context = this,
+                            palette = palette,
+                            iconRes = if (card.actionType == PlaceCardActionType.APP) R.drawable.ic_apps else R.drawable.ic_qr_code,
+                            title = if (card.enabled) card.name else "${card.name} (Paused)",
+                            subtitle = "$actionSummary • $triggerSummary",
+                            pos = pos,
+                            tintPrimary = card.enabled,
+                            bottomMarginDp = if (idx == currentCards.lastIndex) 0 else 2
+                        ) {
+                            val opts = arrayOf(
+                                if (card.enabled) "Pause Card" else "Enable Card",
+                                "+ Add Another Branch",
+                                if (card.matchAnyBranchOnline) "Any Branch Online: ON (tap to turn OFF)" else "Any Branch Online: OFF (tap to turn ON)",
+                                "Delete Card"
+                            )
+                            androidx.appcompat.app.AlertDialog.Builder(this)
+                                .setTitle(card.name)
+                                .setItems(opts) { _, which ->
+                                    when (which) {
+                                        0 -> {
+                                            graph.store.upsertPlaceCard(card.copy(enabled = !card.enabled))
+                                            dialog.dismiss()
+                                            rebuildUi()
+                                            showPlaceCardsManagerSheet()
+                                        }
+                                        1 -> {
+                                            dialog.dismiss()
+                                            showAddBranchDialog(card)
+                                        }
+                                        2 -> {
+                                            val nextOnline = !card.matchAnyBranchOnline
+                                            graph.store.upsertPlaceCard(card.copy(matchAnyBranchOnline = nextOnline))
+                                            if (nextOnline && !graph.store.prefs.value.onlineFeaturesEnabled) {
+                                                Toast.makeText(this, "Enable Online Features in Permissions for Any Branch check", Toast.LENGTH_LONG).show()
+                                            }
+                                            dialog.dismiss()
+                                            rebuildUi()
+                                            showPlaceCardsManagerSheet()
+                                        }
+                                        3 -> {
+                                            PlacePassStore.deletePassImage(this, card.passImageFileName)
+                                            graph.store.deletePlaceCard(card.id)
+                                            dialog.dismiss()
+                                            rebuildUi()
+                                            showPlaceCardsManagerSheet()
+                                        }
+                                    }
+                                }
+                                .setNegativeButton("Close", null)
+                                .show()
+                        }
+                    )
+                }
+            }
+        }.show()
+    }
+
+    private fun showAddPlaceCardDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(4))
+        }
+        val nameInput = android.widget.EditText(this).apply {
+            hint = "Place name (e.g. Costco, Ace Pickleball)"
+            isSingleLine = true
+        }
+        val subtitleInput = android.widget.EditText(this).apply {
+            hint = "Subtitle / note (optional)"
+            isSingleLine = true
+        }
+        val keywordsInput = android.widget.EditText(this).apply {
+            hint = "Calendar keywords (comma-separated)"
+            isSingleLine = true
+        }
+        val locationLookupInput = android.widget.EditText(this).apply {
+            hint = "Paste Google Maps link, address, or place + city"
+            isSingleLine = true
+        }
+        box.addView(nameInput)
+        box.addView(subtitleInput)
+        box.addView(keywordsInput)
+        box.addView(locationLookupInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+
+        var capturedLat: Double? = null
+        var capturedLon: Double? = null
+        var radiusMeters = if (InstantPlaceCardEngine.hasFineLocationPermission(this)) 350 else 1500
+        var matchAnyBranch = false
+        var selectedType = PlaceCardActionType.APP
+        var selectedPackage = ""
+        var pickedImageUri: Uri? = null
+
+        val locBtn = TextView(this).apply {
+            text = "Use Current Passive Location"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(palette.onPrimaryContainer)
+            background = OrbitUi.rippleCard(palette.primaryContainer, dp(12).toFloat(), palette)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val findLocBtn = TextView(this).apply {
+            text = "Find Location from Link / Address"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(palette.onPrimaryContainer)
+            background = OrbitUi.rippleCard(palette.primaryContainer, dp(12).toFloat(), palette)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        findLocBtn.setOnClickListener {
+            val query = locationLookupInput.text?.toString()?.trim().orEmpty()
+            if (query.isEmpty()) {
+                Toast.makeText(this, "Paste a Google Maps link, address, or place + city", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            findLocBtn.text = "Finding…"
+            findLocBtn.isEnabled = false
+            lifecycleScope.launch {
+                val resolved = InstantPlaceCardEngine.resolveLocationInput(this@SettingsActivity, query)
+                findLocBtn.text = "Find Location from Link / Address"
+                findLocBtn.isEnabled = true
+                if (resolved != null) {
+                    capturedLat = resolved.latitude
+                    capturedLon = resolved.longitude
+                    val coordStr = String.format(
+                        java.util.Locale.US,
+                        "%.4f, %.4f",
+                        resolved.latitude,
+                        resolved.longitude
+                    )
+                    locBtn.text = if (!resolved.label.isNullOrBlank()) {
+                        "Saved (${resolved.label}: $coordStr)"
+                    } else {
+                        "Saved ($coordStr)"
+                    }
+                    if (nameInput.text?.toString()?.trim().isNullOrEmpty() && !resolved.label.isNullOrBlank()) {
+                        nameInput.setText(resolved.label)
+                    }
+                    Toast.makeText(this@SettingsActivity, "Location found", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        "Could not resolve — try adding city/zip or pasting a Google Maps link",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+        val radiusBtn = TextView(this).apply {
+            text = "Radius: ${radiusMeters}m"
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setTextColor(palette.onSurface)
+            background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(12).toFloat(), palette)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener {
+                radiusMeters = when (radiusMeters) {
+                    300 -> 800
+                    800 -> 1500
+                    1500 -> 3000
+                    else -> 300
+                }
+                text = "Radius: ${radiusMeters}m"
+            }
+        }
+        locBtn.setOnClickListener {
+            if (!InstantPlaceCardEngine.hasFineLocationPermission(this) &&
+                !InstantPlaceCardEngine.hasCoarseLocationPermission(this)
+            ) {
+                permissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+                Toast.makeText(this, "Grant Location, then tap again (optional if using Calendar)", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            val fix = InstantPlaceCardEngine.readPassiveLocation(this)
+            if (fix != null) {
+                capturedLat = fix.latitude
+                capturedLon = fix.longitude
+                locBtn.text = "Saved (${String.format(java.util.Locale.US, "%.4f, %.4f", fix.latitude, fix.longitude)})"
+            } else {
+                Toast.makeText(this, "No recent passive fix yet — Calendar / Nav still work", Toast.LENGTH_LONG).show()
+            }
+        }
+        val anyBranchBtn = TextView(this).apply {
+            text = "Any Branch Anywhere (Online on Unlock): OFF"
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setTextColor(palette.onSurface)
+            background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(12).toFloat(), palette)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener {
+                matchAnyBranch = !matchAnyBranch
+                text = if (matchAnyBranch) {
+                    "Any Branch Anywhere (Online on Unlock): ON"
+                } else {
+                    "Any Branch Anywhere (Online on Unlock): OFF"
+                }
+                setTextColor(if (matchAnyBranch) palette.onPrimaryContainer else palette.onSurface)
+                background = OrbitUi.rippleCard(
+                    if (matchAnyBranch) palette.primaryContainer else palette.surfaceContainerHighest,
+                    dp(12).toFloat(),
+                    palette
+                )
+            }
+        }
+        box.addView(findLocBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+        box.addView(locBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+        box.addView(radiusBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+        box.addView(anyBranchBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+
+        val qrInput = android.widget.EditText(this).apply {
+            hint = "QR code content (e.g. member ID or URL)"
+            isSingleLine = true
+            visibility = android.view.View.GONE
+        }
+        val targetActionBtn = TextView(this).apply {
+            text = "Choose App to Launch…"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(palette.onPrimaryContainer)
+            background = OrbitUi.rippleCard(palette.primaryContainer, dp(12).toFloat(), palette)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val modeBtn = TextView(this).apply {
+            text = "Action: Open App (tap to switch)"
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setTextColor(palette.onSurface)
+            background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(12).toFloat(), palette)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener {
+                selectedType = when (selectedType) {
+                    PlaceCardActionType.APP -> PlaceCardActionType.QR_TEXT
+                    PlaceCardActionType.QR_TEXT -> PlaceCardActionType.PASS_IMAGE
+                    PlaceCardActionType.PASS_IMAGE -> PlaceCardActionType.APP
+                }
+                when (selectedType) {
+                    PlaceCardActionType.APP -> {
+                        text = "Action: Open App (tap to switch)"
+                        qrInput.visibility = android.view.View.GONE
+                        targetActionBtn.visibility = android.view.View.VISIBLE
+                        targetActionBtn.text = if (selectedPackage.isNotBlank()) "App: $selectedPackage" else "Choose App to Launch…"
+                    }
+                    PlaceCardActionType.QR_TEXT -> {
+                        text = "Action: Offline QR Code (tap to switch)"
+                        qrInput.visibility = android.view.View.VISIBLE
+                        targetActionBtn.visibility = android.view.View.GONE
+                    }
+                    PlaceCardActionType.PASS_IMAGE -> {
+                        text = "Action: Pass Image (tap to switch)"
+                        qrInput.visibility = android.view.View.GONE
+                        targetActionBtn.visibility = android.view.View.VISIBLE
+                        targetActionBtn.text = if (pickedImageUri != null) "Pass Image Selected" else "Pick Pass / QR Image…"
+                    }
+                }
+            }
+        }
+        targetActionBtn.setOnClickListener {
+            when (selectedType) {
+                PlaceCardActionType.APP -> {
+                    val allApps = graph.catalog.snapshot.value.apps
+                    AppPickerSheet.show(
+                        context = this,
+                        title = "Choose App for Place Card",
+                        actionLabel = "Select",
+                        apps = allApps,
+                        iconPipeline = graph.iconPipeline,
+                        showTitleInput = false,
+                        preselectedKeys = emptySet(),
+                        allowEmptyConfirm = false,
+                        singleSelect = true
+                    ) { _, picked ->
+                        val pkg = picked.firstOrNull()?.packageName ?: return@show
+                        selectedPackage = pkg
+                        targetActionBtn.text = "App: ${resolveAppLabel(picked.first())}"
+                    }
+                }
+                PlaceCardActionType.PASS_IMAGE -> {
+                    pendingPlacePassImageCallback = { uri ->
+                        pickedImageUri = uri
+                        targetActionBtn.text = "Pass Image Selected"
+                    }
+                    pickPlacePassImageLauncher.launch("image/*")
+                }
+                PlaceCardActionType.QR_TEXT -> Unit
+            }
+        }
+        box.addView(modeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+        box.addView(targetActionBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+        box.addView(qrInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+
+        val scrollWrapper = ScrollView(this).apply {
+            addView(box)
+        }
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("New Instant Place Card")
+            .setView(scrollWrapper)
+            .setPositiveButton("Save") { _, _ ->
+                val cleanName = nameInput.text?.toString()?.trim().orEmpty()
+                if (cleanName.isEmpty()) {
+                    Toast.makeText(this, "Enter a place name", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val keywords = keywordsInput.text?.toString().orEmpty()
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val cardId = java.util.UUID.randomUUID().toString()
+                val baseCard = InstantPlaceCard(
+                    id = cardId,
+                    name = cleanName,
+                    subtitle = subtitleInput.text?.toString()?.trim().orEmpty(),
+                    latitude = capturedLat,
+                    longitude = capturedLon,
+                    radiusMeters = radiusMeters,
+                    calendarKeywords = keywords,
+                    actionType = selectedType,
+                    targetPackage = if (selectedType == PlaceCardActionType.APP) selectedPackage else "",
+                    qrContent = if (selectedType == PlaceCardActionType.QR_TEXT) qrInput.text?.toString()?.trim().orEmpty() else "",
+                    matchAnyBranchOnline = matchAnyBranch
+                )
+                val imgUri = pickedImageUri
+                if (selectedType == PlaceCardActionType.PASS_IMAGE && imgUri != null) {
+                    lifecycleScope.launch {
+                        val savedName = withContext(Dispatchers.IO) {
+                            PlacePassStore.savePassImageFromUri(this@SettingsActivity, cardId, imgUri)
+                        }
+                        graph.store.upsertPlaceCard(baseCard.copy(passImageFileName = savedName))
+                        graph.smartspace.refreshPassiveLocation()
+                        rebuildUi()
+                        Toast.makeText(this@SettingsActivity, "Saved $cleanName", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    graph.store.upsertPlaceCard(baseCard)
+                    graph.smartspace.refreshPassiveLocation()
+                    rebuildUi()
+                    Toast.makeText(this, "Saved $cleanName", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showAddBranchDialog(card: InstantPlaceCard) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(4))
+        }
+        val labelInput = android.widget.EditText(this).apply {
+            hint = "Branch label (optional, e.g. Cedar Park)"
+            isSingleLine = true
+        }
+        val lookupInput = android.widget.EditText(this).apply {
+            hint = "Paste Google Maps link, address, or city"
+            isSingleLine = true
+        }
+        box.addView(labelInput)
+        box.addView(lookupInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+
+        var branchLat: Double? = null
+        var branchLon: Double? = null
+
+        val statusBtn = TextView(this).apply {
+            text = "Find Location from Link / Address"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(palette.onPrimaryContainer)
+            background = OrbitUi.rippleCard(palette.primaryContainer, dp(12).toFloat(), palette)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val passiveBtn = TextView(this).apply {
+            text = "Use Current Passive Location"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(palette.onSurface)
+            background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(12).toFloat(), palette)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        statusBtn.setOnClickListener {
+            val q = lookupInput.text?.toString()?.trim().orEmpty()
+            if (q.isEmpty()) {
+                Toast.makeText(this, "Enter a Google Maps link or address", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            statusBtn.text = "Finding…"
+            statusBtn.isEnabled = false
+            lifecycleScope.launch {
+                val res = InstantPlaceCardEngine.resolveLocationInput(this@SettingsActivity, q)
+                statusBtn.text = "Find Location from Link / Address"
+                statusBtn.isEnabled = true
+                if (res != null) {
+                    branchLat = res.latitude
+                    branchLon = res.longitude
+                    statusBtn.text = "Found (${String.format(java.util.Locale.US, "%.4f, %.4f", res.latitude, res.longitude)})"
+                    if (labelInput.text?.toString()?.trim().isNullOrEmpty() && !res.label.isNullOrBlank()) {
+                        labelInput.setText(res.label)
+                    }
+                } else {
+                    Toast.makeText(this@SettingsActivity, "Location not found", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        passiveBtn.setOnClickListener {
+            if (!InstantPlaceCardEngine.hasFineLocationPermission(this) &&
+                !InstantPlaceCardEngine.hasCoarseLocationPermission(this)
+            ) {
+                permissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+                return@setOnClickListener
+            }
+            val fix = InstantPlaceCardEngine.readPassiveLocation(this)
+            if (fix != null) {
+                branchLat = fix.latitude
+                branchLon = fix.longitude
+                passiveBtn.text = "Saved (${String.format(java.util.Locale.US, "%.4f, %.4f", fix.latitude, fix.longitude)})"
+            } else {
+                Toast.makeText(this, "No passive fix yet", Toast.LENGTH_SHORT).show()
+            }
+        }
+        box.addView(statusBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+        box.addView(passiveBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Add Branch to ${card.name}")
+            .setView(box)
+            .setPositiveButton("Add") { _, _ ->
+                val lat = branchLat
+                val lon = branchLon
+                if (lat == null || lon == null) {
+                    Toast.makeText(this, "Select or find a location first", Toast.LENGTH_SHORT).show()
+                    showPlaceCardsManagerSheet()
+                    return@setPositiveButton
+                }
+                val newPin = PlaceBranchPin(
+                    latitude = lat,
+                    longitude = lon,
+                    label = labelInput.text?.toString()?.trim().orEmpty()
+                )
+                graph.store.upsertPlaceCard(card.copy(extraPins = card.extraPins + newPin))
+                graph.smartspace.refreshPassiveLocation()
+                Toast.makeText(this, "Branch added to ${card.name}", Toast.LENGTH_SHORT).show()
+                rebuildUi()
+                showPlaceCardsManagerSheet()
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                showPlaceCardsManagerSheet()
+            }
+            .show()
     }
 
     private fun showManualCitySheet(prefs: OrbitPrefs) {

@@ -4,12 +4,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
+import android.content.pm.ShortcutInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Process
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
@@ -24,6 +27,7 @@ import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -50,6 +54,7 @@ import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.ShareHelper
 import com.orbit.launcher.core.SmartAppPredictor
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.search.ClipKind
@@ -59,6 +64,7 @@ import com.orbit.launcher.search.SearchCommandActions
 import com.orbit.launcher.search.SearchResult
 import com.orbit.launcher.search.SharedSearchSession
 import com.orbit.launcher.smartspace.AudioOutputController
+import com.orbit.launcher.smartspace.InstantPlaceCardEngine
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
 import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
@@ -110,7 +116,10 @@ class EdgePanelOverlay(
     private val onPinText: (String, String) -> Unit = { _, _ -> },
     private val onPinLatestScreenshot: () -> Unit = {},
     private val onStartMultiPasteQueue: (List<ClipboardItem>) -> Unit = {},
-    private val canPinScreenshot: Boolean = false
+    private val canPinScreenshot: Boolean = false,
+    private val onSavePlaceCaptureScreen: (placeName: String, targetPackage: String, matchAnyBranch: Boolean) -> Unit = { _, _, _ -> },
+    private val onSavePlaceAppOrShortcut: (placeName: String, targetPackage: String, shortcutId: String, shortcutLabel: String, matchAnyBranch: Boolean) -> Unit = { _, _, _, _, _ -> },
+    private val onAddPlaceBranchHere: (existingCardId: String) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val windowManager = appContext.getSystemService(WindowManager::class.java)
@@ -124,6 +133,8 @@ class EdgePanelOverlay(
     private var resultsRecyclerView: RecyclerView? = null
     private var dashboardScrollView: ScrollView? = null
     private var qrContainerView: LinearLayout? = null
+    private var savePlaceContainerView: LinearLayout? = null
+    private var activeForegroundPackage: String? = null
     private var clipboardItemsContainer: LinearLayout? = null
     private var clipboardQueueBtn: TextView? = null
     private var clipboardClearBtn: TextView? = null
@@ -152,6 +163,7 @@ class EdgePanelOverlay(
 
         val prefs = graph.store.prefs.value
         activeSide = prefs.edgeFlickSide
+        activeForegroundPackage = currentForegroundPackage
 
         val themedCtx = DynamicColors.wrapContextIfAvailable(
             ContextThemeWrapper(appContext, R.style.Theme_Orbit_Settings)
@@ -175,9 +187,11 @@ class EdgePanelOverlay(
             },
             onBackPressed = {
                 val qrVisible = qrContainerView?.visibility == View.VISIBLE
+                val savePlaceVisible = savePlaceContainerView?.visibility == View.VISIBLE
                 val input = searchInputView
                 when {
                     qrVisible -> closeQrView()
+                    savePlaceVisible -> closeSavePlaceView()
                     input != null && !input.text.isNullOrEmpty() -> {
                         input.setText("")
                         hideKeyboard(input)
@@ -520,6 +534,12 @@ class EdgePanelOverlay(
         }
         qrContainerView = qrContainer
 
+        val savePlaceContainer = LinearLayout(themedCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        savePlaceContainerView = savePlaceContainer
+
         card.addView(
             resultsWrap,
             LinearLayout.LayoutParams(
@@ -536,6 +556,13 @@ class EdgePanelOverlay(
         )
         card.addView(
             qrContainer,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        card.addView(
+            savePlaceContainer,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -726,6 +753,9 @@ class EdgePanelOverlay(
         resultsRecyclerView = null
         dashboardScrollView = null
         qrContainerView = null
+        savePlaceContainerView?.removeAllViews()
+        savePlaceContainerView = null
+        activeForegroundPackage = null
         clipboardItemsContainer = null
         clipboardQueueBtn = null
         clipboardClearBtn = null
@@ -1265,6 +1295,120 @@ class EdgePanelOverlay(
             return
         }
 
+        val resolvedIntent = if (!queueSelectionMode && graph.store.prefs.value.clipboardIntentChipEnabled) {
+            ClipboardIntentResolver.resolve(items.first(), graph.store.fxCache.value)
+        } else {
+            null
+        }
+        if (resolvedIntent != null) {
+            val latestItem = items.first()
+            val intentIconRes = when (resolvedIntent.action) {
+                is ClipboardIntentAction.CleanAndShare -> R.drawable.ic_share
+                is ClipboardIntentAction.InstantAnswer -> R.drawable.ic_sparkle
+                is ClipboardIntentAction.NavigateAddress -> R.drawable.ic_north_west
+                is ClipboardIntentAction.PinCode -> R.drawable.ic_pin
+                is ClipboardIntentAction.ShowQr -> R.drawable.ic_qr_code
+            }
+            val triggerIntentAction = {
+                when (val act = resolvedIntent.action) {
+                    is ClipboardIntentAction.CleanAndShare -> {
+                        OrbitUi.haptic(container, HapticPreset.CONFIRM)
+                        graph.clipboardVault.replaceItemText(latestItem.id, act.cleanedUrl)
+                        appContext.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("Cleaned URL", act.cleanedUrl))
+                        dismiss(immediate = true)
+                        ShareHelper.shareText(appContext, act.cleanedUrl, "Share Clean Link")
+                    }
+                    is ClipboardIntentAction.InstantAnswer -> {
+                        OrbitUi.haptic(container, HapticPreset.CONFIRM)
+                        appContext.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("Answer", act.answer))
+                        Toast.makeText(appContext, "Copied ${act.answer}", Toast.LENGTH_SHORT).show()
+                    }
+                    is ClipboardIntentAction.NavigateAddress -> {
+                        OrbitUi.haptic(container, HapticPreset.TAP)
+                        dismiss(immediate = true)
+                        if (!ClipboardIntentResolver.launchAddressNavigation(appContext, act.address)) {
+                            Toast.makeText(appContext, "No maps app available", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    is ClipboardIntentAction.PinCode -> {
+                        OrbitUi.haptic(container, HapticPreset.CONFIRM)
+                        dismiss(immediate = true)
+                        onPinText(act.label, act.code)
+                    }
+                    is ClipboardIntentAction.ShowQr -> {
+                        OrbitUi.haptic(container, HapticPreset.TAP)
+                        showQrView(
+                            rawText = act.content,
+                            title = if (act.isWifi) "Wi-Fi QR" else "Clipboard QR",
+                            clipboardItemId = latestItem.id,
+                            ctx = ctx,
+                            palette = palette,
+                            dp = dp
+                        )
+                    }
+                }
+            }
+            val intentBanner = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(8), dp(8))
+                background = OrbitUi.rippleCard(
+                    fillColor = (0x24 shl 24) or (palette.primary and 0x00FFFFFF),
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette,
+                    strokeColor = (0x55 shl 24) or (palette.primary and 0x00FFFFFF),
+                    strokePx = dp(1)
+                )
+                setOnClickListener { triggerIntentAction() }
+            }
+            intentBanner.addView(ImageView(ctx).apply {
+                setImageDrawable(ContextCompat.getDrawable(ctx, intentIconRes))
+                setColorFilter(palette.primary)
+            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                marginEnd = dp(8)
+            })
+            val bannerTextCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+            }.apply {
+                addView(TextView(ctx).apply {
+                    text = resolvedIntent.title
+                    textSize = 13f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(palette.onSurface)
+                })
+                addView(TextView(ctx).apply {
+                    text = resolvedIntent.subtitle
+                    textSize = 11f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(palette.onSurfaceVariant)
+                })
+            }
+            intentBanner.addView(bannerTextCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            })
+            intentBanner.addView(TextView(ctx).apply {
+                text = resolvedIntent.chipLabel
+                textSize = 11f
+                maxLines = 1
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(palette.onPrimaryContainer)
+                setPadding(dp(9), dp(5), dp(9), dp(5))
+                background = OrbitUi.rippleCard(palette.primaryContainer, dp(11).toFloat(), palette)
+                setOnClickListener { triggerIntentAction() }
+            })
+            container.addView(intentBanner, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(6)
+            })
+        }
+
         items.forEachIndexed { index, item ->
             val iconRes = when (item.kind) {
                 ClipKind.LINK -> R.drawable.ic_open_in_new
@@ -1784,6 +1928,9 @@ class EdgePanelOverlay(
                 searchInput.setText("")
                 focusAndShowKeyboard(searchInput)
             },
+            Triple(R.drawable.ic_pin, "Place") {
+                showSavePlaceView(activeForegroundPackage, ctx, palette, dp)
+            },
             Triple(R.drawable.ic_apps, "Home") {
                 openOrbitHome()
             },
@@ -1814,16 +1961,338 @@ class EdgePanelOverlay(
             }, LinearLayout.LayoutParams(dp(18), dp(18)))
             pill.addView(TextView(ctx).apply {
                 text = label
-                textSize = 11f
+                textSize = 10.5f
+                maxLines = 1
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onSurface)
                 setPadding(0, dp(3), 0, 0)
             })
             row.addView(pill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx < actions.lastIndex) marginEnd = dp(6)
+                if (idx < actions.lastIndex) marginEnd = dp(5)
             })
         }
         return row
+    }
+
+    private fun showSavePlaceView(
+        fgPackage: String?,
+        ctx: Context,
+        palette: OrbitPalette,
+        dp: (Int) -> Int
+    ) {
+        val box = savePlaceContainerView ?: return
+        searchInputView?.let { hideKeyboard(it) }
+        searchBarView?.visibility = View.GONE
+        resultsWrapView?.visibility = View.GONE
+        dashboardScrollView?.visibility = View.GONE
+        qrContainerView?.visibility = View.GONE
+        box.removeAllViews()
+        box.visibility = View.VISIBLE
+
+        val cleanPkg = fgPackage?.trim()?.takeIf { it.isNotEmpty() && it != appContext.packageName }.orEmpty()
+        val resolvedAppLabel = if (cleanPkg.isNotEmpty()) {
+            graph.catalog.snapshot.value.apps.firstOrNull { it.key.packageName == cleanPkg }?.label
+                ?: runCatching {
+                    val ai = appContext.packageManager.getApplicationInfo(cleanPkg, 0)
+                    appContext.packageManager.getApplicationLabel(ai).toString()
+                }.getOrNull().orEmpty()
+        } else {
+            ""
+        }
+        val defaultName = resolvedAppLabel.ifBlank { "" }
+        val passiveFix = InstantPlaceCardEngine.readPassiveLocation(appContext)
+        val hasFine = InstantPlaceCardEngine.hasFineLocationPermission(appContext)
+        var matchAnyBranch = graph.store.prefs.value.onlineFeaturesEnabled
+
+        // Header row with title + Back button
+        val headerRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+        headerRow.addView(TextView(ctx).apply {
+            text = "Save Instant Place"
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(TextView(ctx).apply {
+            text = "Back"
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(10).toFloat(), palette)
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticPreset.TICK)
+                closeSavePlaceView()
+            }
+        })
+        box.addView(headerRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val maxBodyH = (ctx.resources.displayMetrics.heightPixels * 0.54f).roundToInt()
+        val bodyScroll = object : ScrollView(ctx) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val mode = MeasureSpec.getMode(heightMeasureSpec)
+                val size = MeasureSpec.getSize(heightMeasureSpec)
+                val cappedH = if (mode == MeasureSpec.UNSPECIFIED) maxBodyH else min(size, maxBodyH)
+                super.onMeasure(
+                    widthMeasureSpec,
+                    MeasureSpec.makeMeasureSpec(cappedH, MeasureSpec.AT_MOST)
+                )
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val bodyCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        bodyScroll.addView(bodyCol, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ))
+        box.addView(bodyScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        // Editable place name
+        val nameInput = EditText(ctx).apply {
+            setText(defaultName)
+            hint = "Place name (e.g. Costco)"
+            textSize = 14f
+            maxLines = 1
+            isSingleLine = true
+            setTextColor(palette.onSurface)
+            setHintTextColor(palette.onSurfaceVariant)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(palette.surfaceContainerHighest)
+                setStroke(dp(1), OrbitUi.frostedStrokeColor(palette, subtle = true))
+            }
+        }
+        bodyCol.addView(nameInput, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+
+        // Location status + Any Branch toggle row
+        val statusRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(8))
+        }
+        val locStatusText = when {
+            passiveFix != null && hasFine -> "Current location ready (350m)"
+            passiveFix != null -> "Current location ready (1500m)"
+            else -> "No location fix yet — Maps/Any Branch"
+        }
+        statusRow.addView(TextView(ctx).apply {
+            text = locStatusText
+            textSize = 11f
+            setTextColor(palette.onSurfaceVariant)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(6)
+        })
+
+        val anyBranchChip = TextView(ctx).apply {
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+        }
+        fun renderAnyBranchChip() {
+            anyBranchChip.text = if (matchAnyBranch) "Any Branch: ON" else "Any Branch: OFF"
+            anyBranchChip.setTextColor(if (matchAnyBranch) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            anyBranchChip.background = OrbitUi.rippleCard(
+                if (matchAnyBranch) palette.primaryContainer else palette.surfaceContainerHighest,
+                dp(10).toFloat(),
+                palette
+            )
+        }
+        renderAnyBranchChip()
+        anyBranchChip.setOnClickListener {
+            OrbitUi.haptic(it, HapticPreset.TICK)
+            matchAnyBranch = !matchAnyBranch
+            renderAnyBranchChip()
+        }
+        statusRow.addView(anyBranchChip)
+        bodyCol.addView(statusRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        fun currentPlaceName(): String {
+            val typed = nameInput.text?.toString()?.trim().orEmpty()
+            return typed.ifBlank { defaultName.ifBlank { cleanPkg.ifBlank { "My Place" } } }
+        }
+
+        fun buildActionOptionRow(
+            iconRes: Int,
+            title: String,
+            subtitle: String,
+            highlight: Boolean = false,
+            onClick: () -> Unit
+        ): View {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = OrbitUi.rippleCard(
+                    if (highlight) palette.primaryContainer else palette.surfaceContainerHighest,
+                    dp(14).toFloat(),
+                    palette
+                )
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticPreset.CONFIRM)
+                    onClick()
+                }
+            }
+            val fgColor = if (highlight) palette.onPrimaryContainer else palette.onSurface
+            val subColor = if (highlight) palette.onPrimaryContainer else palette.onSurfaceVariant
+            row.addView(ImageView(ctx).apply {
+                setImageDrawable(ContextCompat.getDrawable(ctx, iconRes))
+                setColorFilter(if (highlight) palette.onPrimaryContainer else palette.primary)
+            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) })
+            val textCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            textCol.addView(TextView(ctx).apply {
+                text = title
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(fgColor)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            textCol.addView(TextView(ctx).apply {
+                text = subtitle
+                textSize = 11f
+                setTextColor(subColor)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            return row
+        }
+
+        // If a card already exists for this app or name and we have a passive fix, offer 1-tap Add Branch
+        val existingCard = InstantPlaceCardEngine.findExistingCardForQuickSave(
+            cards = graph.store.placeCards.value,
+            targetPackage = cleanPkg,
+            placeName = defaultName
+        )
+        if (existingCard != null && passiveFix != null) {
+            bodyCol.addView(
+                buildActionOptionRow(
+                    iconRes = R.drawable.ic_pin,
+                    title = "+ Add this location as another branch",
+                    subtitle = "Adds current pin to \"${existingCard.name}\"",
+                    highlight = true
+                ) {
+                    dismiss(immediate = true)
+                    onAddPlaceBranchHere(existingCard.id)
+                },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            )
+        }
+
+        // Option 1: Capture QR / Pass directly from screen (no Gallery clutter)
+        bodyCol.addView(
+            buildActionOptionRow(
+                iconRes = R.drawable.ic_qr_code,
+                title = "Capture QR / Pass on Screen",
+                subtitle = "Saves current screen offline • No Google Photos clutter",
+                highlight = existingCard == null
+            ) {
+                val chosenName = currentPlaceName()
+                dismiss(immediate = true)
+                onSavePlaceCaptureScreen(chosenName, cleanPkg, matchAnyBranch)
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        )
+
+        // Option 2: Foreground app shortcuts (if any)
+        if (cleanPkg.isNotEmpty()) {
+            val shortcuts = loadForegroundAppShortcuts(cleanPkg)
+            shortcuts.forEach { sc ->
+                val scLabel = (sc.shortLabel ?: sc.longLabel)?.toString()?.trim()
+                    .orEmpty()
+                    .ifBlank { sc.id }
+                bodyCol.addView(
+                    buildActionOptionRow(
+                        iconRes = R.drawable.ic_sparkle,
+                        title = "Shortcut: $scLabel",
+                        subtitle = "Jumps directly via ${resolvedAppLabel.ifBlank { cleanPkg }} shortcut"
+                    ) {
+                        val chosenName = currentPlaceName()
+                        dismiss(immediate = true)
+                        onSavePlaceAppOrShortcut(chosenName, cleanPkg, sc.id, scLabel, matchAnyBranch)
+                    },
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                )
+            }
+
+            // Option 3: Open foreground app
+            bodyCol.addView(
+                buildActionOptionRow(
+                    iconRes = R.drawable.ic_apps,
+                    title = "Open ${resolvedAppLabel.ifBlank { cleanPkg }}",
+                    subtitle = "1-tap launch whenever you're nearby"
+                ) {
+                    val chosenName = currentPlaceName()
+                    dismiss(immediate = true)
+                    onSavePlaceAppOrShortcut(chosenName, cleanPkg, "", "", matchAnyBranch)
+                },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(4) }
+            )
+        }
+    }
+
+    private fun closeSavePlaceView() {
+        val box = savePlaceContainerView ?: return
+        box.removeAllViews()
+        box.visibility = View.GONE
+        searchBarView?.visibility = View.VISIBLE
+        val hasQuery = !searchInputView?.text.isNullOrBlank()
+        if (hasQuery) {
+            resultsWrapView?.visibility = View.VISIBLE
+            resultsRecyclerView?.visibility = View.VISIBLE
+            dashboardScrollView?.visibility = View.GONE
+        } else {
+            resultsWrapView?.visibility = View.VISIBLE
+            resultsRecyclerView?.visibility = View.GONE
+            dashboardScrollView?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun loadForegroundAppShortcuts(packageName: String): List<ShortcutInfo> {
+        val la = appContext.getSystemService(LauncherApps::class.java) ?: return emptyList()
+        if (!la.hasShortcutHostPermission()) return emptyList()
+        val query = LauncherApps.ShortcutQuery().apply {
+            setPackage(packageName)
+            setQueryFlags(
+                LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC
+            )
+        }
+        return runCatching {
+            la.getShortcuts(query, Process.myUserHandle()).orEmpty().take(3)
+        }.getOrDefault(emptyList())
     }
 
     private fun openOrbitHome() {

@@ -38,6 +38,7 @@ import com.orbit.launcher.core.FocusTimerMode
 import com.orbit.launcher.core.FocusTimerSession
 import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.ParkedCarSession
@@ -51,6 +52,10 @@ import com.orbit.launcher.smartspace.AudioOutputSnapshot
 import com.orbit.launcher.smartspace.AudioRouteKind
 import com.orbit.launcher.smartspace.BluetoothDeviceBattery
 import com.orbit.launcher.smartspace.CalendarEventItem
+import com.orbit.launcher.smartspace.CatchUpCapsuleEngine
+import com.orbit.launcher.smartspace.CatchUpPartition
+import com.orbit.launcher.smartspace.DepartureBrief
+import com.orbit.launcher.smartspace.DepartureTriggerReason
 import com.orbit.launcher.smartspace.FocusTimerParser
 import com.orbit.launcher.smartspace.MediaInfo
 import com.orbit.launcher.smartspace.OrbitNotificationListener
@@ -81,6 +86,14 @@ class FeedPaneView @JvmOverloads constructor(
     private val headerSettingsBtn = ImageView(context)
 
     private val statusStrip = WrapChipLayout(context)
+
+    private val departureCard = LinearLayout(context)
+    private val departureIcon = ImageView(context)
+    private val departureTitle = TextView(context)
+    private val departureSubtitle = TextView(context)
+    private val departureMetaStrip = WrapChipLayout(context)
+    private val departureActionRow = LinearLayout(context)
+    private var currentDepartureBrief: DepartureBrief? = null
 
     private val parkedCarCard = LinearLayout(context)
     private val parkedCarTitle = TextView(context)
@@ -121,9 +134,11 @@ class FeedPaneView @JvmOverloads constructor(
     private val digestCard = LinearLayout(context)
     private val digestHeaderTitle = TextView(context)
     private val digestClearBtn = TextView(context)
+    private val digestClearWrap = FrameLayout(context)
     private val digestList = LinearLayout(context)
     private var digestExpanded = false
-    private var currentDigestItems: List<ActiveNotificationItem> = emptyList()
+    private var currentCapsulePartition = CatchUpPartition(emptyList(), emptyList(), 0, false)
+    private var currentCapsuleFocusMode: FocusMode = FocusMode.ALL
 
     private val notesCard = LinearLayout(context)
     private val notesHeaderTitle = TextView(context)
@@ -203,6 +218,9 @@ class FeedPaneView @JvmOverloads constructor(
     var onParkedCarQuickMeter: ((Int) -> Unit)? = null
     var onParkedCarClear: (() -> Unit)? = null
     var parkedPhotoLoader: ((String) -> Bitmap?)? = null
+    var onDepartureNavigate: ((String) -> Unit)? = null
+    var onDepartureOpenEvent: ((Long) -> Unit)? = null
+    var onDepartureDismiss: ((String) -> Unit)? = null
 
     private val feedTimerTickRunnable = object : Runnable {
         override fun run() {
@@ -234,6 +252,7 @@ class FeedPaneView @JvmOverloads constructor(
 
         buildHeader()
         buildStatusStrip()
+        buildDepartureCard()
         buildParkedCarCard()
         buildMediaCard()
         buildAudioOutputCard()
@@ -273,6 +292,7 @@ class FeedPaneView @JvmOverloads constructor(
         }.getOrNull()
         readBattery(sticky)
         renderDeviceStrip()
+        renderDepartureCard()
         renderParkedCarCard()
         onRefreshAudioOutput?.invoke()
         renderTimerCard()
@@ -339,7 +359,7 @@ class FeedPaneView @JvmOverloads constructor(
 
         val cardBg = (0xDA shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
         val stroke = (0x2A shl 24) or (palette.outlineVariant and 0x00FFFFFF)
-        listOf(parkedCarCard, focusCard, timerCard, agendaCard, digestCard, notesCard, widgetCard).forEach { card ->
+        listOf(departureCard, parkedCarCard, focusCard, timerCard, agendaCard, digestCard, notesCard, widgetCard).forEach { card ->
             card.background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
                 setColor(cardBg)
@@ -412,6 +432,7 @@ class FeedPaneView @JvmOverloads constructor(
         widgetPlaceholder.setCompoundDrawablesRelative(widgetIcon, null, null, null)
 
         renderDeviceStrip()
+        renderDepartureCard()
         renderParkedCarCard()
         renderAudioOutput()
         renderFocusChips()
@@ -426,6 +447,143 @@ class FeedPaneView @JvmOverloads constructor(
     fun updateParkedCar(session: ParkedCarSession?) {
         currentParkedCar = session
         renderParkedCarCard()
+    }
+
+    fun updateDepartureBrief(brief: DepartureBrief?) {
+        currentDepartureBrief = brief
+        renderDepartureCard()
+    }
+
+    private fun buildDepartureCard() {
+        departureCard.apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            visibility = GONE
+        }
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        departureTitle.apply {
+            textSize = 14f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        departureSubtitle.apply {
+            textSize = 12f
+            setPadding(0, dp(2), 0, 0)
+        }
+        textCol.addView(departureTitle)
+        textCol.addView(departureSubtitle)
+        topRow.addView(departureIcon, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) })
+        topRow.addView(textCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        departureCard.addView(topRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        departureMetaStrip.apply {
+            setPadding(0, dp(10), 0, 0)
+        }
+        departureCard.addView(departureMetaStrip, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        departureActionRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        departureCard.addView(departureActionRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        contentCol.addView(departureCard, cardLp())
+    }
+
+    private fun renderDepartureCard() {
+        val brief = currentDepartureBrief
+        if (brief == null) {
+            departureCard.visibility = GONE
+            return
+        }
+        departureCard.visibility = VISIBLE
+        departureIcon.setImageDrawable(
+            ContextCompat.getDrawable(
+                context,
+                if (brief.hasWeatherAlert) R.drawable.ic_weather else R.drawable.ic_ride
+            )
+        )
+        departureIcon.setColorFilter(if (brief.hasWeatherAlert) palette.error else palette.primary)
+        departureTitle.text = brief.headline
+        departureTitle.setTextColor(palette.onSurface)
+
+        val detail = listOfNotNull(
+            brief.nextEventTitle,
+            brief.nextEventRelativeLabel,
+            brief.nextEventLocation
+        ).joinToString(" • ").ifBlank {
+            if (brief.reason == DepartureTriggerReason.MORNING_UNPLUG) {
+                "Morning readiness snapshot"
+            } else {
+                "Ready to head out"
+            }
+        }
+        departureSubtitle.text = detail
+        departureSubtitle.setTextColor(palette.onSurfaceVariant)
+
+        departureMetaStrip.removeAllViews()
+        brief.phoneBatteryPct?.let { pct ->
+            departureMetaStrip.addView(buildStatusPill(R.drawable.ic_battery, "Phone $pct%"))
+        }
+        brief.accessoryBatteries.forEach { (name, pct) ->
+            val iconRes = OrbitUi.audioKindIconRes(
+                if (name.lowercase().contains("watch")) AudioRouteKind.WATCH else AudioRouteKind.BLUETOOTH_AUDIO,
+                name
+            )
+            departureMetaStrip.addView(buildStatusPill(iconRes, "$name $pct%"))
+        }
+        brief.weatherLabel?.let { label ->
+            val pill = buildStatusPill(R.drawable.ic_weather, label)
+            if (brief.hasWeatherAlert) {
+                pill.setTextColor(palette.error)
+            }
+            departureMetaStrip.addView(pill)
+        }
+        departureMetaStrip.visibility = if (departureMetaStrip.childCount > 0) VISIBLE else GONE
+
+        departureActionRow.removeAllViews()
+        fun addChip(label: String, accent: Boolean, last: Boolean, onClick: () -> Unit) {
+            val chip = TextView(context).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = OrbitUi.rippleCard(
+                    fillColor = if (accent) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = dp(14).toFloat(),
+                    palette = palette
+                )
+                setTextColor(if (accent) palette.onPrimaryContainer else palette.onSurface)
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
+                    onClick()
+                }
+            }
+            departureActionRow.addView(
+                chip,
+                LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (!last) marginEnd = dp(6)
+                }
+            )
+        }
+        val navLoc = brief.nextEventLocation
+        val eventId = brief.nextEventId
+        val hasPrimary = !navLoc.isNullOrBlank() || eventId != null
+        if (!navLoc.isNullOrBlank()) {
+            addChip("Navigate", accent = true, last = false) { onDepartureNavigate?.invoke(navLoc) }
+        } else if (eventId != null) {
+            addChip("Open Event", accent = true, last = false) { onDepartureOpenEvent?.invoke(eventId) }
+        }
+        addChip("Dismiss", accent = false, last = !hasPrimary || true) {
+            onDepartureDismiss?.invoke(brief.triggerId)
+        }
     }
 
     private fun buildParkedCarCard() {
@@ -700,33 +858,42 @@ class FeedPaneView @JvmOverloads constructor(
         renderNotes()
     }
 
-    fun updateQuietDigest(notifications: List<ActiveNotificationItem>, digestPackages: Set<String>) {
-        currentDigestItems = if (digestPackages.isEmpty()) {
-            emptyList()
-        } else {
-            notifications.filter { it.packageName in digestPackages }
-        }
+    fun updateQuietDigest(
+        notifications: List<ActiveNotificationItem>,
+        prefs: OrbitPrefs,
+        effectiveFocusMode: FocusMode
+    ) {
+        currentCapsuleFocusMode = effectiveFocusMode
+        currentCapsulePartition = CatchUpCapsuleEngine.partition(
+            notifications = notifications,
+            prefs = prefs,
+            effectiveFocusMode = effectiveFocusMode
+        )
         renderDigest()
     }
 
     private fun renderDigest() {
-        if (currentDigestItems.isEmpty()) {
+        val groups = currentCapsulePartition.capsuleGroups
+        if (groups.isEmpty()) {
             digestCard.visibility = GONE
             digestList.removeAllViews()
             return
         }
         digestCard.visibility = VISIBLE
-        val count = currentDigestItems.size
-        digestHeaderTitle.text = if (digestExpanded) {
-            "Quiet Digest • $count ▴"
+        val count = currentCapsulePartition.totalCapsuleCount
+        val arrow = if (digestExpanded) "▴" else "▾"
+        digestHeaderTitle.text = if (currentCapsulePartition.isFocusCaptureActive) {
+            "Catch-Up Capsule • $count (${FocusModeFilter.label(currentCapsuleFocusMode)}) $arrow"
         } else {
-            "Quiet Digest • $count ▾"
+            "Quiet Digest • $count $arrow"
         }
+        val anyClearable = groups.any { it.hasAnyClearable }
+        digestClearWrap.visibility = if (anyClearable) VISIBLE else GONE
         digestList.removeAllViews()
         if (!digestExpanded) {
-            val summaryApps = currentDigestItems.map { it.appLabel }.distinct().take(3).joinToString(", ")
+            val summaryApps = groups.take(3).joinToString(", ") { "${it.appLabel} (${it.items.size})" }
             val preview = TextView(context).apply {
-                text = "Tap to view quiet updates from $summaryApps"
+                text = "${groups.size} app${if (groups.size == 1) "" else "s"} held quietly: $summaryApps"
                 textSize = 13f
                 setTextColor(palette.onSurfaceVariant)
             }
@@ -734,7 +901,19 @@ class FeedPaneView @JvmOverloads constructor(
             return
         }
 
-        for (item in currentDigestItems.take(12)) {
+        for (group in groups.take(10)) {
+            val lead = group.items.first()
+            val openLatest = { anchor: View ->
+                OrbitUi.haptic(anchor, HapticFeedbackConstants.KEYBOARD_TAP)
+                val launched = PendingIntentHelper.sendOrLaunchPackage(
+                    context = context,
+                    pendingIntent = lead.contentIntent,
+                    packageName = group.packageName
+                )
+                if (launched && lead.autoCancel && lead.key.isNotBlank()) {
+                    OrbitNotificationListener.dismissNotification(lead.key)
+                }
+            }
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -742,21 +921,11 @@ class FeedPaneView @JvmOverloads constructor(
                 isClickable = true
                 isFocusable = true
                 background = OrbitUi.rippleCard(palette.surface, dp(14).toFloat(), palette)
-                setOnClickListener {
-                    OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
-                    val launched = PendingIntentHelper.sendOrLaunchPackage(
-                        context = context,
-                        pendingIntent = item.contentIntent,
-                        packageName = item.packageName
-                    )
-                    if (launched && item.autoCancel && item.key.isNotBlank()) {
-                        OrbitNotificationListener.dismissNotification(item.key)
-                    }
-                }
+                setOnClickListener { openLatest(it) }
             }
             val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             val title = TextView(context).apply {
-                text = "${item.appLabel} • ${item.title.ifBlank { item.text }}"
+                text = "${group.appLabel} • ${group.items.size}"
                 textSize = 13.5f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -764,9 +933,13 @@ class FeedPaneView @JvmOverloads constructor(
                 setTextColor(palette.onSurface)
             }
             col.addView(title)
-            if (item.text.isNotBlank() && item.title.isNotBlank()) {
+            val previewText = listOfNotNull(
+                lead.title.takeIf { it.isNotBlank() },
+                lead.text.takeIf { it.isNotBlank() }
+            ).joinToString(": ")
+            if (previewText.isNotBlank()) {
                 val sub = TextView(context).apply {
-                    text = item.text
+                    text = previewText
                     textSize = 12f
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
@@ -776,29 +949,70 @@ class FeedPaneView @JvmOverloads constructor(
             }
             row.addView(col, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
 
-            val unmuteWrap = FrameLayout(context).apply {
-                minimumWidth = dp(48)
-                minimumHeight = dp(48)
-                isClickable = true
-                isFocusable = true
-                contentDescription = "Remove ${item.appLabel} from Quiet Digest"
-                setOnClickListener {
-                    OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
-                    onRemoveDigestPackage?.invoke(item.packageName)
-                    Toast.makeText(context, "${item.appLabel} restored to Smartspace", Toast.LENGTH_SHORT).show()
+            fun addCapsuleActionPill(
+                label: String,
+                cd: String,
+                accent: Boolean,
+                onClick: (View) -> Unit
+            ) {
+                val wrap = FrameLayout(context).apply {
+                    minimumWidth = dp(44)
+                    minimumHeight = dp(48)
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = cd
+                    setOnClickListener(onClick)
+                }
+                val pill = TextView(context).apply {
+                    text = label
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    isDuplicateParentStateEnabled = true
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                    setTextColor(if (accent) palette.onPrimaryContainer else palette.primary)
+                    background = OrbitUi.rippleCard(
+                        if (accent) palette.primaryContainer else palette.surfaceContainerHighest,
+                        dp(10).toFloat(),
+                        palette
+                    )
+                }
+                wrap.addView(pill, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+                row.addView(wrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+            }
+
+            addCapsuleActionPill(
+                label = "Open",
+                cd = "Open ${group.appLabel}",
+                accent = true,
+                onClick = openLatest
+            )
+            if (group.hasAnyClearable) {
+                addCapsuleActionPill(
+                    label = "Clear",
+                    cd = "Clear ${group.appLabel} notifications",
+                    accent = false
+                ) { v ->
+                    OrbitUi.haptic(v, HapticFeedbackConstants.CONFIRM)
+                    val keys = group.items.mapNotNull { item ->
+                        item.key.takeIf { k -> k.isNotBlank() && (item.isClearable || item.autoCancel) }
+                    }
+                    if (keys.isNotEmpty()) {
+                        OrbitNotificationListener.dismissNotifications(keys)
+                    }
                 }
             }
-            val unmutePill = TextView(context).apply {
-                text = "Restore"
-                textSize = 11f
-                gravity = Gravity.CENTER
-                isDuplicateParentStateEnabled = true
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                setTextColor(palette.primary)
-                background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(10).toFloat(), palette)
+            if (group.isManualDigest) {
+                addCapsuleActionPill(
+                    label = "Restore",
+                    cd = "Remove ${group.appLabel} from Quiet Digest",
+                    accent = false
+                ) { v ->
+                    OrbitUi.haptic(v, HapticFeedbackConstants.KEYBOARD_TAP)
+                    onRemoveDigestPackage?.invoke(group.packageName)
+                    Toast.makeText(context, "${group.appLabel} restored to Smartspace", Toast.LENGTH_SHORT).show()
+                }
             }
-            unmuteWrap.addView(unmutePill, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-            row.addView(unmuteWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
 
             digestList.addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(6)
@@ -1578,37 +1792,40 @@ class FeedPaneView @JvmOverloads constructor(
             }
         }
         digestHeaderTitle.apply {
-            text = "Quiet Digest"
+            text = "Catch-Up Capsule"
             textSize = 13f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
         digestClearBtn.apply {
-            text = "Clear"
+            text = "Clear All"
             textSize = 12f
             gravity = Gravity.CENTER
             isDuplicateParentStateEnabled = true
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setPadding(dp(12), dp(5), dp(12), dp(5))
         }
-        val clearWrap = FrameLayout(context).apply {
+        digestClearWrap.apply {
             minimumWidth = dp(48)
             minimumHeight = dp(48)
             isClickable = true
             isFocusable = true
-            contentDescription = "Clear all Quiet Digest notifications"
+            contentDescription = "Clear all Catch-Up Capsule notifications"
             setOnClickListener {
                 OrbitUi.haptic(it, HapticFeedbackConstants.CONFIRM)
-                val keys = currentDigestItems.mapNotNull { item ->
-                    item.key.takeIf { k -> k.isNotBlank() && (item.isClearable || item.autoCancel) }
-                }
+                val keys = currentCapsulePartition.capsuleGroups
+                    .flatMap { group -> group.items }
+                    .mapNotNull { item ->
+                        item.key.takeIf { k -> k.isNotBlank() && (item.isClearable || item.autoCancel) }
+                    }
                 if (keys.isNotEmpty()) {
                     OrbitNotificationListener.dismissNotifications(keys)
                 }
             }
+            removeAllViews()
             addView(digestClearBtn, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
         header.addView(digestHeaderTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(clearWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+        header.addView(digestClearWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
         digestCard.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         digestList.orientation = LinearLayout.VERTICAL
         digestCard.addView(digestList, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))

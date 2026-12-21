@@ -35,6 +35,12 @@ class LocalSystemSignalsSource(private val context: Context) {
     private val _battery = MutableStateFlow<BatteryStatusInfo?>(null)
     val battery: StateFlow<BatteryStatusInfo?> = _battery.asStateFlow()
 
+    private val _lastUnpluggedAtMs = MutableStateFlow(0L)
+    val lastUnpluggedAtMs: StateFlow<Long> = _lastUnpluggedAtMs.asStateFlow()
+
+    @Volatile
+    private var lastObservedCharging: Boolean? = null
+
     @Volatile
     private var registered = false
 
@@ -96,6 +102,10 @@ class LocalSystemSignalsSource(private val context: Context) {
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL ||
             plugged != 0
+        if (lastObservedCharging == true && !charging) {
+            _lastUnpluggedAtMs.value = System.currentTimeMillis()
+        }
+        lastObservedCharging = charging
         val rawEtaMs = if (charging && pct < 100 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching {
                 appContext.getSystemService(BatteryManager::class.java)?.computeChargeTimeRemaining() ?: -1L

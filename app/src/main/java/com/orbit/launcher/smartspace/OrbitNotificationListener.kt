@@ -116,6 +116,11 @@ data class NowPlayingSong(
     val capturedAtMs: Long
 )
 
+data class NavigationDestinationMemory(
+    val text: String,
+    val capturedAtMs: Long
+)
+
 data class NotificationSnapshot(
     val badgeCounts: Map<String, Int> = emptyMap(),
     val notifications: List<ActiveNotificationItem> = emptyList(),
@@ -163,10 +168,13 @@ class OrbitNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
-        if (sbn != null &&
-            (sbn.notification.category == Notification.CATEGORY_CALL || sbn.packageName == PIXEL_ASI_PACKAGE)
-        ) {
-            workerScope.launch { checkOtpAndAmbient(sbn) }
+        if (sbn != null) {
+            if (sbn.packageName in NAV_PACKAGES) {
+                captureNavigationDestination(sbn)
+            }
+            if (sbn.notification.category == Notification.CATEGORY_CALL || sbn.packageName == PIXEL_ASI_PACKAGE) {
+                workerScope.launch { checkOtpAndAmbient(sbn) }
+            }
         }
         if (!uiActive) {
             snapshotDirtyWhileBackground = true
@@ -530,10 +538,70 @@ class OrbitNotificationListener : NotificationListenerService() {
     companion object {
         private const val RECENT_DISMISS_TTL_MS = 2500L
         private const val PIXEL_ASI_PACKAGE = "com.google.android.as"
+        internal const val NAV_CAPTURE_THROTTLE_MS = 20_000L
+        private val NAV_PACKAGES = setOf(
+            "com.google.android.apps.maps",
+            "com.waze"
+        )
 
         private val dismissScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
         private val _snapshot = MutableStateFlow(NotificationSnapshot())
         val snapshot: StateFlow<NotificationSnapshot> = _snapshot.asStateFlow()
+
+        private val _navMemory = MutableStateFlow<NavigationDestinationMemory?>(null)
+        val navMemory: StateFlow<NavigationDestinationMemory?> = _navMemory.asStateFlow()
+
+        @Volatile
+        private var lastNavCaptureAtMs: Long = 0L
+
+        @Volatile
+        private var lastNavTitle: String = ""
+
+        internal fun shouldRecordNavMemoryUpdate(
+            prevTitle: String?,
+            newTitle: String,
+            prevCapturedAtMs: Long,
+            nowMs: Long
+        ): Boolean {
+            if (prevCapturedAtMs <= 0L) return true
+            if ((nowMs - prevCapturedAtMs) >= NAV_CAPTURE_THROTTLE_MS) return true
+            val prevClean = prevTitle?.trim().orEmpty()
+            val newClean = newTitle.trim()
+            return newClean.isNotEmpty() && !newClean.equals(prevClean, ignoreCase = true)
+        }
+
+        private fun captureNavigationDestination(sbn: StatusBarNotification) {
+            val n = sbn.notification ?: return
+            val extras = n.extras ?: return
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+            val combined = listOf(title, text, subText)
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString(" ")
+                .trim()
+            if (combined.isEmpty()) return
+            val lower = combined.lowercase()
+            val isNav = n.category == Notification.CATEGORY_NAVIGATION ||
+                sbn.isOngoing ||
+                lower.contains("min") ||
+                lower.contains("arrived") ||
+                lower.contains("toward") ||
+                lower.contains("destination")
+            if (isNav) {
+                val nowMs = System.currentTimeMillis()
+                if (!shouldRecordNavMemoryUpdate(lastNavTitle, title, lastNavCaptureAtMs, nowMs)) {
+                    return
+                }
+                lastNavTitle = title
+                lastNavCaptureAtMs = nowMs
+                _navMemory.value = NavigationDestinationMemory(
+                    text = combined.take(160),
+                    capturedAtMs = nowMs
+                )
+            }
+        }
 
         @Volatile
         private var ambientSong: NowPlayingSong? = null

@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import com.orbit.launcher.R
@@ -33,6 +34,7 @@ class ScreenshotWatcher(
     private val prefsProvider: () -> OrbitPrefs
 ) {
     private val appContext = context.applicationContext
+    private val powerManager = appContext.getSystemService(PowerManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val handledIds = LinkedHashSet<Long>(32)
 
@@ -50,6 +52,7 @@ class ScreenshotWatcher(
 
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
+            if (powerManager?.isInteractive == false) return
             if (!prefsProvider().screenshotActionsEnabled) return
             if (!ScreenshotHelper.hasScreenshotPermissions(appContext)) return
             val targetUri = synchronized(this@ScreenshotWatcher) {

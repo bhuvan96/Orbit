@@ -4,6 +4,9 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 enum class ClipKind {
     LINK,
@@ -27,6 +30,8 @@ class ClipboardVault(private val maxItems: Int = 8) {
 
     private val entries = ArrayList<ClipboardItem>(maxItems)
     private var seq = 0L
+    private val _latestItem = MutableStateFlow<ClipboardItem?>(null)
+    val latestItem: StateFlow<ClipboardItem?> = _latestItem.asStateFlow()
 
     @Synchronized
     fun captureFromClipboard(context: Context, nowMs: Long = System.currentTimeMillis()) {
@@ -50,6 +55,7 @@ class ClipboardVault(private val maxItems: Int = 8) {
         while (entries.size > maxItems) {
             entries.removeAt(entries.lastIndex)
         }
+        _latestItem.value = entries.firstOrNull()
     }
 
     @Synchronized
@@ -70,6 +76,7 @@ class ClipboardVault(private val maxItems: Int = 8) {
                 timestampMs = nowMs
             )
             entries[existingIdx] = updated
+            _latestItem.value = entries.firstOrNull()
             updated
         } else {
             seq++
@@ -78,6 +85,7 @@ class ClipboardVault(private val maxItems: Int = 8) {
             while (entries.size > maxItems) {
                 entries.removeAt(entries.lastIndex)
             }
+            _latestItem.value = entries.firstOrNull()
             inserted
         }
     }
@@ -88,11 +96,13 @@ class ClipboardVault(private val maxItems: Int = 8) {
     @Synchronized
     fun clear() {
         entries.clear()
+        _latestItem.value = null
     }
 
     @Synchronized
     fun remove(id: String) {
         entries.removeAll { it.id == id }
+        _latestItem.value = entries.firstOrNull()
     }
 
     private fun isSensitiveClip(desc: ClipDescription): Boolean {

@@ -47,6 +47,9 @@ class EdgeFlickHandleView(
     private var currentSide: EdgeSide = EdgeSide.RIGHT
     private var restingAlpha: Float = 0.52f
     private var cmdTabEnabled: Boolean = true
+    private var lastAppliedFillColor: Int = 0
+    private var lastAppliedStrokeColor: Int = 0
+    private var hasAppliedVisuals: Boolean = false
     private var downX: Float = 0f
     private var downY: Float = 0f
     private var movedBeyondSlop: Boolean = false
@@ -80,14 +83,29 @@ class EdgeFlickHandleView(
         opacityPercent: Int,
         cmdTabEnabled: Boolean = true
     ) {
-        currentSide = side
-        this.cmdTabEnabled = cmdTabEnabled
-        restingAlpha = (EdgeFlickPolicy.clampOpacityPercent(opacityPercent) / 100f).coerceIn(0.20f, 0.92f)
-
+        val nextAlpha = (EdgeFlickPolicy.clampOpacityPercent(opacityPercent) / 100f).coerceIn(0.20f, 0.92f)
         val fillBase = blendColors(palette.onSurface, palette.primary, 0.35f)
         val fillColor = (0xE8 shl 24) or (fillBase and 0x00FFFFFF)
         val strokeBase = if (palette.isNightMode) palette.outlineVariant else palette.surface
         val strokeColor = (0x70 shl 24) or (strokeBase and 0x00FFFFFF)
+
+        if (hasAppliedVisuals &&
+            currentSide == side &&
+            restingAlpha == nextAlpha &&
+            this.cmdTabEnabled == cmdTabEnabled &&
+            lastAppliedFillColor == fillColor &&
+            lastAppliedStrokeColor == strokeColor
+        ) {
+            return
+        }
+
+        hasAppliedVisuals = true
+        currentSide = side
+        this.cmdTabEnabled = cmdTabEnabled
+        restingAlpha = nextAlpha
+        lastAppliedFillColor = fillColor
+        lastAppliedStrokeColor = strokeColor
+
         pillBg.setColor(fillColor)
         pillBg.setStroke(dp(1), strokeColor)
 

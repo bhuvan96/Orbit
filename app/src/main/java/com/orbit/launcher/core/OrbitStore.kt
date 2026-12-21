@@ -100,11 +100,14 @@ class OrbitStore internal constructor(
         const val KEY_FX_CACHE = "orbit_fx_cache_v1"
         const val KEY_FOCUS_TIMER = "orbit_focus_timer_v1"
         const val KEY_PARKED_CAR = "orbit_parked_car_v1"
+        const val KEY_PLACE_CARDS = "orbit_place_cards_v1"
         const val MAX_NOTE_TEXT_CHARS = 4_000
+        const val MAX_PLACE_CARDS = 30
 
         val ALL_KEY_NAMES = listOf(
             KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS,
-            KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE, KEY_FOCUS_TIMER, KEY_PARKED_CAR
+            KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE, KEY_FOCUS_TIMER, KEY_PARKED_CAR,
+            KEY_PLACE_CARDS
         )
     }
 
@@ -151,6 +154,9 @@ class OrbitStore internal constructor(
 
     private val _parkedCar = MutableStateFlow<ParkedCarSession?>(null)
     val parkedCar: StateFlow<ParkedCarSession?> = _parkedCar.asStateFlow()
+
+    private val _placeCards = MutableStateFlow<List<InstantPlaceCard>>(emptyList())
+    val placeCards: StateFlow<List<InstantPlaceCard>> = _placeCards.asStateFlow()
 
     @Volatile
     private var isHydrated: Boolean = false
@@ -227,6 +233,10 @@ class OrbitStore internal constructor(
                     runCatching { json.decodeFromString<ParkedCarSession>(it) }.getOrNull()
                 }
 
+                val decodedPlaceCards = snapshot[KEY_PLACE_CARDS]?.takeIf { it.isNotBlank() }?.let {
+                    runCatching { json.decodeFromString<List<InstantPlaceCard>>(it) }.getOrNull()
+                }?.take(MAX_PLACE_CARDS) ?: emptyList()
+
                 synchronized(stateLock) {
                     _prefs.value = decodedPrefs
                     OrbitUi.hapticsEnabled = decodedPrefs.hapticsEnabled
@@ -241,6 +251,7 @@ class OrbitStore internal constructor(
                     _fxCache.value = decodedFx
                     _focusTimer.value = decodedFocusTimer
                     _parkedCar.value = decodedParkedCar
+                    _placeCards.value = decodedPlaceCards
                     isHydrated = true
                 }
             } finally {
@@ -564,8 +575,84 @@ class OrbitStore internal constructor(
                 prefs = _prefs.value,
                 layout = _layout.value,
                 notes = _notes.value,
-                snippets = _snippets.value
+                snippets = _snippets.value,
+                placeCards = _placeCards.value
             )
+        }
+    }
+
+    fun upsertPlaceCard(card: InstantPlaceCard) {
+        val cleanName = card.name.trim().take(60)
+        if (cleanName.isEmpty()) return
+        val normalized = card.copy(
+            id = card.id.trim().ifEmpty { UUID.randomUUID().toString() },
+            name = cleanName,
+            subtitle = card.subtitle.trim().take(80),
+            radiusMeters = card.radiusMeters.coerceIn(150, 5000),
+            calendarKeywords = card.calendarKeywords.map { it.trim().take(48) }.filter { it.isNotEmpty() }.distinct().take(8),
+            targetPackage = card.targetPackage.trim(),
+            targetShortcutId = card.targetShortcutId.trim().take(128),
+            targetShortcutLabel = card.targetShortcutLabel.trim().take(60),
+            qrContent = card.qrContent.trim().take(1024),
+            passImageFileName = card.passImageFileName?.trim()?.takeIf { it.isNotEmpty() },
+            extraPins = card.extraPins
+                .asSequence()
+                .filter { it.latitude.isFinite() && it.longitude.isFinite() && it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0 }
+                .take(10)
+                .map { it.copy(label = it.label.trim().take(60)) }
+                .toList()
+        )
+        mutateAndPersist {
+            val existing = _placeCards.value
+            val idx = existing.indexOfFirst { it.id == normalized.id }
+            val updated = if (idx >= 0) {
+                existing.map { if (it.id == normalized.id) normalized else it }
+            } else {
+                (listOf(normalized) + existing).take(MAX_PLACE_CARDS)
+            }
+            _placeCards.value = updated
+            { mapOf(KEY_PLACE_CARDS to json.encodeToString(updated)) }
+        }
+    }
+
+    fun deletePlaceCard(id: String) {
+        mutateAndPersist {
+            val updated = _placeCards.value.filterNot { it.id == id }
+            if (updated.size == _placeCards.value.size) return@mutateAndPersist null
+            _placeCards.value = updated
+            { mapOf(KEY_PLACE_CARDS to json.encodeToString(updated)) }
+        }
+    }
+
+    fun setPlaceCards(cards: List<InstantPlaceCard>) {
+        val safe = cards
+            .asSequence()
+            .filter { it.name.isNotBlank() }
+            .take(MAX_PLACE_CARDS)
+            .map { card ->
+                card.copy(
+                    id = card.id.trim().ifEmpty { UUID.randomUUID().toString() },
+                    name = card.name.trim().take(60),
+                    subtitle = card.subtitle.trim().take(80),
+                    radiusMeters = card.radiusMeters.coerceIn(150, 5000),
+                    calendarKeywords = card.calendarKeywords.map { it.trim().take(48) }.filter { it.isNotEmpty() }.distinct().take(8),
+                    targetPackage = card.targetPackage.trim(),
+                    targetShortcutId = card.targetShortcutId.trim().take(128),
+                    targetShortcutLabel = card.targetShortcutLabel.trim().take(60),
+                    qrContent = card.qrContent.trim().take(1024),
+                    passImageFileName = card.passImageFileName?.trim()?.takeIf { it.isNotEmpty() },
+                    extraPins = card.extraPins
+                        .asSequence()
+                        .filter { it.latitude.isFinite() && it.longitude.isFinite() && it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0 }
+                        .take(10)
+                        .map { it.copy(label = it.label.trim().take(60)) }
+                        .toList()
+                )
+            }
+            .toList()
+        mutateAndPersist {
+            _placeCards.value = safe
+            { mapOf(KEY_PLACE_CARDS to json.encodeToString(safe)) }
         }
     }
 
@@ -624,6 +711,8 @@ class OrbitStore internal constructor(
             _layout.value = sanitizedLayout
             _notes.value = mergedNotes
             _snippets.value = payload.snippets
+            val safePlaceCards = payload.placeCards.take(MAX_PLACE_CARDS)
+            _placeCards.value = safePlaceCards
             _weatherCache.value = null
             _fxCache.value = null
             _focusTimer.value = null
@@ -633,6 +722,7 @@ class OrbitStore internal constructor(
                     KEY_LAYOUT to json.encodeToString(sanitizedLayout),
                     KEY_NOTES to json.encodeToString(mergedNotes),
                     KEY_SNIPPETS to json.encodeToString(payload.snippets),
+                    KEY_PLACE_CARDS to json.encodeToString(safePlaceCards),
                     KEY_WEATHER_CACHE to "",
                     KEY_FX_CACHE to "",
                     KEY_FOCUS_TIMER to ""

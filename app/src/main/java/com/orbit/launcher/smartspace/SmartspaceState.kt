@@ -1,16 +1,23 @@
 package com.orbit.launcher.smartspace
 
 import android.app.PendingIntent
+import com.orbit.launcher.core.CachedFxRates
 import com.orbit.launcher.core.CachedWeatherSnapshot
+import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusTimerMode
 import com.orbit.launcher.core.FocusTimerSession
+import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.ParkedCarSession
 import com.orbit.launcher.core.QuickNote
+import com.orbit.launcher.edge.ClipboardIntentAction
+import com.orbit.launcher.edge.ClipboardIntentResolver
 import com.orbit.launcher.keepactive.KeepActiveSession
 import com.orbit.launcher.keepactive.KeepActiveStatus
 import com.orbit.launcher.mindful.MindfulTimerSession
+import com.orbit.launcher.screenshot.FreshScreenshotItem
+import com.orbit.launcher.search.ClipboardItem
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -207,6 +214,58 @@ sealed interface SmartspaceCard {
         override val priorityRank: Int = if (meterUrgent) 1 else 3
         override val id: String = "parked_car_$parkedAtMs"
     }
+
+    data class ClipboardActionCard(
+        val clipText: String,
+        val title: String,
+        val subtitle: String,
+        val chipLabel: String,
+        val action: ClipboardIntentAction,
+        val capturedAtMs: Long
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 2
+        override val id: String = "clip_action_${clipText.hashCode()}"
+    }
+
+    data class DepartureCard(
+        val brief: DepartureBrief
+    ) : SmartspaceCard {
+        override val priorityRank: Int =
+            if (brief.reason == DepartureTriggerReason.EVENT_DEPARTURE) 1 else 2
+        override val id: String = "departure_${brief.triggerId}"
+    }
+
+    data class PlacePassCard(
+        val match: ActivePlaceMatch
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 1
+        override val id: String = "place_pass_${match.card.id}"
+    }
+
+    data class PickupCodeCard(
+        val item: PickupCodeItem
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 1
+        override val id: String = "pickup_${item.key}"
+    }
+
+    data class ScreenshotRadarCard(
+        val item: FreshScreenshotItem
+    ) : SmartspaceCard {
+        override val priorityRank: Int = 2
+        override val id: String = "screenshot_${item.mediaId}"
+    }
+
+    data class GhostActionCard(
+        val brief: GhostActionBrief
+    ) : SmartspaceCard {
+        override val priorityRank: Int = when (brief.kind) {
+            GhostContextKind.TRAVEL_EVENT -> 2
+            GhostContextKind.AUDIO_CONNECTED -> 4
+            GhostContextKind.WORK_FOCUS -> 5
+        }
+        override val id: String = "ghost_${brief.id}"
+    }
 }
 
 object SmartspaceSelection {
@@ -337,6 +396,7 @@ object SmartspacePrioritizer {
 
     const val MEETING_NOW_LEAD_MS = 15 * 60 * 1000L
     const val AMBIENT_SONG_TTL_MS = 10 * 60 * 1000L
+    const val CLIPBOARD_ACTION_TTL_MS = 2 * 60 * 1000L
     const val OTP_URGENT_WINDOW_MS = 10 * 60 * 1000L
     const val NEXT_ALARM_WINDOW_MS = 12L * 60L * 60L * 1000L
     const val WEATHER_MAX_AGE_MS = 6L * 60L * 60L * 1000L
@@ -418,7 +478,21 @@ object SmartspacePrioritizer {
         quickNotes: List<QuickNote> = emptyList(),
         weatherSnapshot: CachedWeatherSnapshot? = null,
         focusTimerSession: FocusTimerSession? = null,
-        parkedCar: ParkedCarSession? = null
+        parkedCar: ParkedCarSession? = null,
+        effectiveFocusMode: FocusMode = prefs.focusMode,
+        lastUnpluggedAtMs: Long = 0L,
+        dismissedDepartureId: String? = null,
+        latestClipboardItem: ClipboardItem? = null,
+        dismissedClipboardText: String? = null,
+        fxRates: CachedFxRates? = null,
+        placeCards: List<InstantPlaceCard> = emptyList(),
+        passiveLocation: PassiveLocationFix? = null,
+        dismissedPlaceCardIds: Set<String> = emptySet(),
+        dismissedPickupKeys: Set<String> = emptySet(),
+        freshScreenshot: FreshScreenshotItem? = null,
+        dismissedGhostIds: Set<String> = emptySet(),
+        navMemory: NavigationDestinationMemory? = null,
+        nearbyBrandHit: NearbyBrandHit? = null
     ): List<SmartspaceCard> {
         val cards = ArrayList<SmartspaceCard>(10)
 
@@ -528,6 +602,36 @@ object SmartspacePrioritizer {
             }
         }
 
+        // 1c. Instant Place Card (Saved branches -> Nav memory -> Calendar -> Any Branch Online)
+        if (prefs.instantPlaceCardsEnabled && placeCards.isNotEmpty()) {
+            InstantPlaceCardEngine.evaluate(
+                cards = placeCards,
+                location = passiveLocation,
+                calendarEvents = calendarEvents,
+                nowMs = nowMs,
+                dismissedCardIds = dismissedPlaceCardIds,
+                navMemory = navMemory,
+                nearbyBrandHit = nearbyBrandHit
+            )?.let { match ->
+                cards += SmartspaceCard.PlacePassCard(match)
+            }
+        }
+
+        // 1d. Pickup / Locker / Gate Code Radar
+        if (prefs.pickupRadarEnabled &&
+            prefs.smartspaceShowNotifications &&
+            notifSnapshot.notifications.isNotEmpty()
+        ) {
+            PickupCodeRadarEngine.extract(
+                notifications = notifSnapshot.notifications,
+                hiddenPackages = hiddenPackages + digestSet,
+                nowMs = nowMs,
+                dismissedKeys = dismissedPickupKeys
+            )?.let { pickup ->
+                cards += SmartspaceCard.PickupCodeCard(pickup)
+            }
+        }
+
         // 2. Active MediaSession
         if (prefs.smartspaceShowMedia && media != null) {
             cards += SmartspaceCard.MediaCard(
@@ -541,12 +645,57 @@ object SmartspacePrioritizer {
             )
         }
 
-        // 3a. Up to 3 distinct apps as swipeable notification cards, excluding Quiet Digest packages,
+        // 2b. "Before You Leave" Departure Card (morning unplug or 15m before located event)
+        DepartureCardEngine.evaluate(
+            nowMs = nowMs,
+            prefs = prefs,
+            battery = batteryStatus,
+            lastUnpluggedAtMs = lastUnpluggedAtMs,
+            btDevices = btDevices,
+            weather = weatherSnapshot,
+            calendarEvents = calendarEvents,
+            dismissedTriggerId = dismissedDepartureId
+        )?.let { brief ->
+            cards += SmartspaceCard.DepartureCard(brief)
+        }
+
+        // 2c. Intent-Aware Clipboard Contextual Chip (foreground-only, 2-min TTL)
+        if (prefs.clipboardIntentChipEnabled &&
+            latestClipboardItem != null &&
+            latestClipboardItem.text != dismissedClipboardText &&
+            (nowMs - latestClipboardItem.timestampMs) in 0L..CLIPBOARD_ACTION_TTL_MS
+        ) {
+            ClipboardIntentResolver.resolve(latestClipboardItem, fxRates)?.let { resolved ->
+                cards += SmartspaceCard.ClipboardActionCard(
+                    clipText = latestClipboardItem.text,
+                    title = resolved.title,
+                    subtitle = resolved.subtitle,
+                    chipLabel = resolved.chipLabel,
+                    action = resolved.action,
+                    capturedAtMs = latestClipboardItem.timestampMs
+                )
+            }
+        }
+
+        // 2d. Foreground-only Fresh Screenshot Radar (<= 90s old)
+        if (prefs.screenshotRadarEnabled && freshScreenshot != null) {
+            val ageMs = nowMs - freshScreenshot.capturedAtMs
+            if (ageMs in -5_000L..(90L * 1000L)) {
+                cards += SmartspaceCard.ScreenshotRadarCard(freshScreenshot)
+            }
+        }
+
+        // 3a. Up to 3 distinct apps as swipeable notification cards, excluding Quiet Digest & Catch-Up Capsule packages,
         //     curated strictly by Important (Communication -> Normal) -> News -> Suggested -> Promotions -> Other.
         if (prefs.smartspaceShowNotifications && notifSnapshot.notifications.isNotEmpty()) {
+            val partition = CatchUpCapsuleEngine.partition(
+                notifications = notifSnapshot.notifications,
+                prefs = prefs,
+                effectiveFocusMode = effectiveFocusMode,
+                nowMs = nowMs
+            )
             val groupedByApp = LinkedHashMap<String, MutableList<ActiveNotificationItem>>()
-            for (item in notifSnapshot.notifications) {
-                if (item.packageName in digestSet || item.packageName in hiddenPackages) continue
+            for (item in partition.urgentNotifications) {
                 val bucket = item.packageName.ifBlank { item.key }
                 groupedByApp.getOrPut(bucket) { ArrayList() }.add(item)
             }
@@ -677,6 +826,22 @@ object SmartspacePrioritizer {
             ?.let { if (it.subtitle.isNotBlank()) "${it.title} • ${it.subtitle}" else it.title }
         if (!song.isNullOrBlank()) {
             cards += SmartspaceCard.AmbientSongCard(songText = song)
+        }
+
+        // 7. Contextual Ghost Actions (travel event, audio connected, work focus)
+        if (prefs.ghostActionsEnabled) {
+            GhostActionEngine.evaluate(
+                prefs = prefs,
+                nowMs = nowMs,
+                calendarEvents = calendarEvents,
+                placeCards = placeCards,
+                audioOutput = audioOutput,
+                media = media,
+                effectiveFocusMode = effectiveFocusMode,
+                dismissedIds = dismissedGhostIds
+            )?.let { ghost ->
+                cards += SmartspaceCard.GhostActionCard(ghost)
+            }
         }
 
         return cards.sortedBy { it.priorityRank }

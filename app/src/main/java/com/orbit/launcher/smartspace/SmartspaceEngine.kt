@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import com.orbit.launcher.core.ActiveContextModes
 import com.orbit.launcher.core.ContextModeEngine
 import com.orbit.launcher.core.FocusTimerSession
+import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.core.ParkedCarSession
@@ -17,14 +18,20 @@ import com.orbit.launcher.keepactive.KeepActiveRegistry
 import com.orbit.launcher.keepactive.KeepActiveSession
 import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.mindful.MindfulTimerSession
+import com.orbit.launcher.screenshot.FreshScreenshotItem
+import com.orbit.launcher.screenshot.ScreenshotRadarSource
+import com.orbit.launcher.search.ClipboardItem
+import com.orbit.launcher.search.ClipboardVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -48,6 +55,11 @@ object SmartspaceBoundaryScheduler {
         nextAlarm: NextAlarmInfo? = null,
         focusTimerSession: FocusTimerSession? = null,
         parkedCar: ParkedCarSession? = null,
+        lastUnpluggedAtMs: Long = 0L,
+        latestClipboardItem: ClipboardItem? = null,
+        placeCards: List<InstantPlaceCard> = emptyList(),
+        freshScreenshot: FreshScreenshotItem? = null,
+        navMemory: NavigationDestinationMemory? = null,
         timeZone: TimeZone = TimeZone.getDefault()
     ): Long {
         var earliest = nextMidnightMs(nowMs, timeZone)
@@ -151,6 +163,65 @@ object SmartspaceBoundaryScheduler {
             }
         }
 
+        if (prefs.departureCardEnabled) {
+            if (lastUnpluggedAtMs > 0L) {
+                val unplugExp = lastUnpluggedAtMs + DepartureCardEngine.UNPLUG_CARD_TTL_MS + 1L
+                if (unplugExp > nowMs && unplugExp < earliest) earliest = unplugExp
+            }
+            for (ev in calendarEvents) {
+                if (!DepartureCardEngine.isPhysicalLocation(ev.location)) continue
+                val leadEnter = ev.startMs - DepartureCardEngine.EVENT_DEPARTURE_LEAD_MS + 1L
+                if (leadEnter > nowMs && leadEnter < earliest) earliest = leadEnter
+                val evStart = ev.startMs + 1L
+                if (evStart > nowMs && evStart < earliest) earliest = evStart
+            }
+        }
+
+        if (prefs.clipboardIntentChipEnabled && latestClipboardItem != null) {
+            val clipExp = latestClipboardItem.timestampMs + SmartspacePrioritizer.CLIPBOARD_ACTION_TTL_MS + 1L
+            if (clipExp > nowMs && clipExp < earliest) earliest = clipExp
+        }
+
+        if (prefs.pickupRadarEnabled && prefs.smartspaceShowNotifications) {
+            val hiddenPackages = SmartspacePrioritizer.extractHiddenPackages(prefs.hiddenApps)
+            PickupCodeRadarEngine.extract(
+                notifications = notifSnapshot.notifications,
+                hiddenPackages = hiddenPackages + prefs.digestOnlyPackages,
+                nowMs = nowMs
+            )?.let { pickup ->
+                val pickupExp = pickup.postTimeMs + PickupCodeRadarEngine.TTL_MS + 1L
+                if (pickupExp > nowMs && pickupExp < earliest) earliest = pickupExp
+            }
+        }
+
+        if (prefs.screenshotRadarEnabled && freshScreenshot != null) {
+            val shotExp = freshScreenshot.capturedAtMs + (ScreenshotRadarSource.MAX_AGE_SEC * 1000L) + 1L
+            if (shotExp > nowMs && shotExp < earliest) earliest = shotExp
+        }
+
+        if (prefs.instantPlaceCardsEnabled && placeCards.isNotEmpty()) {
+            if (navMemory != null) {
+                val navExp = navMemory.capturedAtMs + InstantPlaceCardEngine.NAV_MEMORY_TTL_MS + 1L
+                if (navExp > nowMs && navExp < earliest) earliest = navExp
+            }
+            for (ev in calendarEvents) {
+                val enter = ev.startMs - InstantPlaceCardEngine.CALENDAR_LEAD_MS + 1L
+                if (enter > nowMs && enter < earliest) earliest = enter
+                val end = ev.endMs + 1L
+                if (end > nowMs && end < earliest) earliest = end
+            }
+        }
+
+        if (prefs.ghostActionsEnabled) {
+            for (ev in calendarEvents) {
+                if (!GhostActionEngine.isTravelEvent(ev)) continue
+                val enter = ev.startMs - GhostActionEngine.TRAVEL_LEAD_MS + 1L
+                if (enter > nowMs && enter < earliest) earliest = enter
+                val end = ev.endMs + 1L
+                if (end > nowMs && end < earliest) earliest = end
+            }
+        }
+
         return earliest
     }
 
@@ -179,7 +250,9 @@ class SmartspaceEngine(
     val audioOutputSource: AudioOutputSource,
     val localSignalsSource: LocalSystemSignalsSource? = null,
     val mindfulTimer: MindfulTimerManager? = null,
-    private val context: Context? = null
+    private val context: Context? = null,
+    private val clipboardVault: ClipboardVault? = null,
+    private val screenshotRadarSource: ScreenshotRadarSource? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -215,6 +288,117 @@ class SmartspaceEngine(
 
     private val batteryFlow: StateFlow<BatteryStatusInfo?> =
         localSignalsSource?.battery ?: MutableStateFlow(null)
+
+    private val lastUnpluggedFlow: StateFlow<Long> =
+        localSignalsSource?.lastUnpluggedAtMs ?: MutableStateFlow(0L)
+
+    private val latestClipFlow: StateFlow<ClipboardItem?> =
+        clipboardVault?.latestItem ?: MutableStateFlow(null)
+
+    private val freshScreenshotFlow: StateFlow<FreshScreenshotItem?> =
+        screenshotRadarSource?.latestScreenshot ?: MutableStateFlow(null)
+
+    private val passiveLocation = MutableStateFlow<PassiveLocationFix?>(null)
+    private val nearbyBrandHit = MutableStateFlow<NearbyBrandHit?>(null)
+    private var lastBrandCheckFix: PassiveLocationFix? = null
+    private var brandCheckJob: Job? = null
+    private val dismissedDepartureId = MutableStateFlow<String?>(null)
+    private val dismissedClipboardText = MutableStateFlow<String?>(null)
+    private val dismissedPlaceIds = MutableStateFlow<Set<String>>(emptySet())
+    private val dismissedPickupKeys = MutableStateFlow<Set<String>>(emptySet())
+    private val dismissedGhostIds = MutableStateFlow<Set<String>>(emptySet())
+
+    private data class Wave4CombineState(
+        val placeCards: List<InstantPlaceCard>,
+        val passiveLocation: PassiveLocationFix?,
+        val dismissedPlaceIds: Set<String>,
+        val dismissedPickupKeys: Set<String>,
+        val freshScreenshot: FreshScreenshotItem?,
+        val dismissedGhostIds: Set<String>,
+        val navMemory: NavigationDestinationMemory?,
+        val nearbyBrandHit: NearbyBrandHit?
+    )
+
+    private val wave4Flow = combine(
+        combine(store.placeCards, passiveLocation, dismissedPlaceIds, ::Triple),
+        combine(dismissedPickupKeys, freshScreenshotFlow, dismissedGhostIds, ::Triple),
+        combine(OrbitNotificationListener.navMemory, nearbyBrandHit, ::Pair)
+    ) { (places, loc, dPlaces), (dPickups, shot, dGhosts), (nav, brandHit) ->
+        Wave4CombineState(
+            placeCards = places,
+            passiveLocation = loc,
+            dismissedPlaceIds = dPlaces,
+            dismissedPickupKeys = dPickups,
+            freshScreenshot = shot,
+            dismissedGhostIds = dGhosts,
+            navMemory = nav,
+            nearbyBrandHit = brandHit
+        )
+    }
+
+    fun dismissDepartureCard(triggerId: String) {
+        dismissedDepartureId.value = triggerId
+    }
+
+    fun dismissClipboardAction(clipText: String) {
+        dismissedClipboardText.value = clipText
+    }
+
+    fun dismissPlaceCard(cardId: String) {
+        dismissedPlaceIds.value = dismissedPlaceIds.value + cardId
+    }
+
+    fun dismissPickupCode(key: String) {
+        dismissedPickupKeys.value = dismissedPickupKeys.value + key
+    }
+
+    fun dismissGhostAction(id: String) {
+        dismissedGhostIds.value = dismissedGhostIds.value + id
+    }
+
+    fun refreshPassiveLocation() {
+        val ctx = context ?: return
+        val prefs = store.prefs.value
+        val placeList = store.placeCards.value
+        if (!prefs.instantPlaceCardsEnabled || placeList.isEmpty()) {
+            if (passiveLocation.value != null) passiveLocation.value = null
+            if (nearbyBrandHit.value != null) nearbyBrandHit.value = null
+            return
+        }
+        val fix = InstantPlaceCardEngine.readPassiveLocation(ctx)
+        passiveLocation.value = fix
+
+        if (fix != null &&
+            prefs.onlineFeaturesEnabled &&
+            placeList.any { it.enabled && it.matchAnyBranchOnline }
+        ) {
+            val nowMs = System.currentTimeMillis()
+            val offlineMatch = InstantPlaceCardEngine.evaluate(
+                cards = placeList,
+                location = fix,
+                calendarEvents = calendarSource.events.value,
+                nowMs = nowMs,
+                dismissedCardIds = dismissedPlaceIds.value,
+                navMemory = OrbitNotificationListener.navMemory.value,
+                nearbyBrandHit = null
+            )
+            if (offlineMatch == null &&
+                InstantPlaceCardEngine.shouldRunOnlineBrandCheck(lastBrandCheckFix, fix, nowMs)
+            ) {
+                brandCheckJob?.cancel()
+                brandCheckJob = scope.launch {
+                    val checkTimeMs = System.currentTimeMillis()
+                    lastBrandCheckFix = PassiveLocationFix(fix.latitude, fix.longitude, checkTimeMs)
+                    nearbyBrandHit.value = InstantPlaceCardEngine.queryAnyBranchNearby(
+                        context = ctx,
+                        cards = store.placeCards.value,
+                        location = fix,
+                        nowMs = checkTimeMs
+                    )
+                }
+            }
+        }
+    }
 
     val contextModes: StateFlow<ActiveContextModes> = combine(
         store.prefs,
@@ -261,14 +445,50 @@ class SmartspaceEngine(
             combine(store.weatherCache, store.focusTimer, store.parkedCar, ::Triple),
             ::Triple
         ),
-        clockTick
-    ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), (batt, notes, extraTriple), _ ->
+        combine(
+            clockTick,
+            combine(lastUnpluggedFlow, dismissedDepartureId, ::Pair),
+            combine(latestClipFlow, dismissedClipboardText, store.fxCache, ::Triple),
+            wave4Flow
+        ) { tick, dep, clip, w4 ->
+            arrayOf(tick, dep, clip, w4)
+        }
+    ) { (prefs, notifs, events), (media, bt, audioOut), (mindful, keepActive, alarm), (batt, notes, extraTriple), tailArr ->
         val (weather, focusTimer, parkedCar) = extraTriple
+        @Suppress("UNCHECKED_CAST")
+        val departurePair = tailArr[1] as Pair<Long, String?>
+        @Suppress("UNCHECKED_CAST")
+        val clipTriple = tailArr[2] as Triple<ClipboardItem?, String?, com.orbit.launcher.core.CachedFxRates?>
+        val w4 = tailArr[3] as Wave4CombineState
+        val (lastUnpluggedAtMs, dismissedDepId) = departurePair
+        val (latestClip, dismissedClipText, fxRates) = clipTriple
         val nowMs = System.currentTimeMillis()
         if (active) {
             audioOutputSource.setMediaDiscoveryActive(media != null)
         }
-        scheduleNextBoundary(nowMs, prefs, notifs, events, mindful, keepActive, alarm, focusTimer, parkedCar)
+        val audioConnected = audioOut.activeKind != AudioRouteKind.PHONE || bt.isNotEmpty()
+        val effectiveFocus = ContextModeEngine.evaluate(
+            prefs = prefs,
+            nowMs = nowMs,
+            audioConnected = audioConnected,
+            calendarEvents = events
+        ).effectiveFocusMode
+        scheduleNextBoundary(
+            nowMs = nowMs,
+            prefs = prefs,
+            notifs = notifs,
+            events = events,
+            mindful = mindful,
+            keepActive = keepActive,
+            alarm = alarm,
+            focusTimer = focusTimer,
+            parkedCar = parkedCar,
+            lastUnpluggedAtMs = lastUnpluggedAtMs,
+            latestClipboardItem = latestClip,
+            placeCards = w4.placeCards,
+            freshScreenshot = w4.freshScreenshot,
+            navMemory = w4.navMemory
+        )
         SmartspacePrioritizer.buildCards(
             nowMs = nowMs,
             prefs = prefs,
@@ -284,7 +504,21 @@ class SmartspaceEngine(
             quickNotes = notes,
             weatherSnapshot = weather,
             focusTimerSession = focusTimer,
-            parkedCar = parkedCar
+            parkedCar = parkedCar,
+            effectiveFocusMode = effectiveFocus,
+            lastUnpluggedAtMs = lastUnpluggedAtMs,
+            dismissedDepartureId = dismissedDepId,
+            latestClipboardItem = latestClip,
+            dismissedClipboardText = dismissedClipText,
+            fxRates = fxRates,
+            placeCards = w4.placeCards,
+            passiveLocation = w4.passiveLocation,
+            dismissedPlaceCardIds = w4.dismissedPlaceIds,
+            dismissedPickupKeys = w4.dismissedPickupKeys,
+            freshScreenshot = w4.freshScreenshot,
+            dismissedGhostIds = w4.dismissedGhostIds,
+            navMemory = w4.navMemory,
+            nearbyBrandHit = w4.nearbyBrandHit
         )
     }.stateIn(
         scope = scope,
@@ -295,19 +529,29 @@ class SmartspaceEngine(
     fun onActive() {
         active = true
         val prefs = store.prefs.value
-        if (prefs.smartspaceShowCalendar) calendarSource.onActive()
-        if (prefs.smartspaceShowMedia) mediaSource.onActive()
-        if (prefs.smartspaceShowBluetooth) bluetoothSource.onActive()
-        if (prefs.smartspaceShowAlarm || prefs.smartspaceShowBattery) {
+        if (prefs.smartspaceShowCalendar ||
+            prefs.departureCardEnabled ||
+            (prefs.instantPlaceCardsEnabled && store.placeCards.value.isNotEmpty()) ||
+            prefs.ghostActionsEnabled
+        ) {
+            calendarSource.onActive()
+        }
+        if (prefs.smartspaceShowMedia || prefs.ghostActionsEnabled) mediaSource.onActive()
+        if (prefs.smartspaceShowBluetooth || prefs.departureCardEnabled) bluetoothSource.onActive()
+        if (prefs.smartspaceShowAlarm || prefs.smartspaceShowBattery || prefs.departureCardEnabled) {
             localSignalsSource?.onActive()
         }
         audioOutputSource.onActive(fullDiscovery = mediaSource.media.value != null)
+        refreshPassiveLocation()
+        screenshotRadarSource?.refreshIfFresh(prefs.screenshotRadarEnabled)
         registerTimeReceiver()
         clockTick.value = System.currentTimeMillis()
     }
 
     fun onInactive() {
         active = false
+        brandCheckJob?.cancel()
+        brandCheckJob = null
         mainHandler.removeCallbacks(boundaryRunnable)
         unregisterTimeReceiver()
         calendarSource.onInactive()
@@ -315,6 +559,7 @@ class SmartspaceEngine(
         bluetoothSource.onInactive()
         localSignalsSource?.onInactive()
         audioOutputSource.onInactive()
+        screenshotRadarSource?.onInactive()
     }
 
     fun refreshPermissions() {
@@ -331,7 +576,12 @@ class SmartspaceEngine(
         keepActive: KeepActiveSession?,
         alarm: NextAlarmInfo?,
         focusTimer: FocusTimerSession?,
-        parkedCar: ParkedCarSession?
+        parkedCar: ParkedCarSession?,
+        lastUnpluggedAtMs: Long,
+        latestClipboardItem: ClipboardItem?,
+        placeCards: List<InstantPlaceCard>,
+        freshScreenshot: FreshScreenshotItem?,
+        navMemory: NavigationDestinationMemory?
     ) {
         mainHandler.removeCallbacks(boundaryRunnable)
         if (!active) return
@@ -344,7 +594,12 @@ class SmartspaceEngine(
             keepActiveSession = keepActive,
             nextAlarm = alarm,
             focusTimerSession = focusTimer,
-            parkedCar = parkedCar
+            parkedCar = parkedCar,
+            lastUnpluggedAtMs = lastUnpluggedAtMs,
+            latestClipboardItem = latestClipboardItem,
+            placeCards = placeCards,
+            freshScreenshot = freshScreenshot,
+            navMemory = navMemory
         )
         val delayMs = (nextAt - nowMs + 250L).coerceIn(500L, 6L * 60L * 60L * 1000L)
         mainHandler.postDelayed(boundaryRunnable, delayMs)

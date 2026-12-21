@@ -39,7 +39,9 @@ import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PendingIntentHelper
+import com.orbit.launcher.core.PlaceCardActionType
 import com.orbit.launcher.core.SpringPhysics
+import com.orbit.launcher.edge.ClipboardIntentAction
 import com.orbit.launcher.keepactive.KeepActiveStatus
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -129,6 +131,18 @@ class SmartspaceView @JvmOverloads constructor(
     var onNextFocusTimerPhase: (() -> Unit)? = null
     var onParkedCarClick: (() -> Unit)? = null
     var onParkedCarClear: (() -> Unit)? = null
+    var onClipboardAction: ((SmartspaceCard.ClipboardActionCard) -> Unit)? = null
+    var onClipboardDismiss: ((String) -> Unit)? = null
+    var onDepartureNavigate: ((String) -> Unit)? = null
+    var onDepartureDismiss: ((String) -> Unit)? = null
+    var onPlacePassClick: ((SmartspaceCard.PlacePassCard) -> Unit)? = null
+    var onPlacePassDismiss: ((String) -> Unit)? = null
+    var onPickupCodeClick: ((SmartspaceCard.PickupCodeCard) -> Unit)? = null
+    var onPickupCodeDismiss: ((String) -> Unit)? = null
+    var onScreenshotRadarClick: ((SmartspaceCard.ScreenshotRadarCard) -> Unit)? = null
+    var onScreenshotRadarDismiss: ((Long) -> Unit)? = null
+    var onGhostActionClick: ((SmartspaceCard.GhostActionCard) -> Unit)? = null
+    var onGhostActionDismiss: ((String) -> Unit)? = null
 
     private var hostActive = true
     private var timerTickScheduled = false
@@ -1202,7 +1216,7 @@ class SmartspaceView @JvmOverloads constructor(
                 subtitleView.visibility = VISIBLE
 
                 actionChipWrap.visibility = VISIBLE
-                actionChip.text = if (card.note.isBlank() && !card.hasPhoto) "Add Note" else "Details"
+                actionChip.text = if (card.note.isBlank() && !card.hasPhoto) "Snap / Tag" else "Details"
                 actionChipWrap.contentDescription = "Open parked car details"
                 actionChipWrap.setOnClickListener {
                     OrbitUi.haptic(it, HapticPreset.TAP)
@@ -1219,6 +1233,223 @@ class SmartspaceView @JvmOverloads constructor(
                     if (!pillContainer.wasRecentHorizontalMotion()) {
                         OrbitUi.haptic(it, HapticPreset.TICK)
                         onParkedCarClear?.invoke()
+                    }
+                }
+            }
+
+            is SmartspaceCard.ClipboardActionCard -> {
+                val iconRes = when (card.action) {
+                    is ClipboardIntentAction.CleanAndShare -> R.drawable.ic_share
+                    is ClipboardIntentAction.InstantAnswer -> R.drawable.ic_sparkle
+                    is ClipboardIntentAction.NavigateAddress -> R.drawable.ic_north_west
+                    is ClipboardIntentAction.PinCode -> R.drawable.ic_pin
+                    is ClipboardIntentAction.ShowQr -> R.drawable.ic_qr_code
+                }
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+                titleView.text = card.title
+                subtitleView.text = card.subtitle
+                subtitleView.visibility = VISIBLE
+
+                actionChipWrap.visibility = VISIBLE
+                actionChip.text = card.chipLabel
+                actionChipWrap.contentDescription = card.chipLabel
+                val trigger = {
+                    OrbitUi.haptic(actionChipWrap, HapticPreset.CONFIRM)
+                    onClipboardAction?.invoke(card)
+                    Unit
+                }
+                actionChipWrap.setOnClickListener { trigger() }
+                pillContainer.setOnClickListener { trigger() }
+
+                dismissChipWrap.visibility = VISIBLE
+                dismissChipWrap.contentDescription = "Dismiss clipboard action"
+                dismissChipWrap.setOnClickListener {
+                    if (!pillContainer.wasRecentHorizontalMotion()) {
+                        OrbitUi.haptic(it, HapticPreset.TICK)
+                        onClipboardDismiss?.invoke(card.clipText)
+                    }
+                }
+            }
+
+            is SmartspaceCard.DepartureCard -> {
+                val brief = card.brief
+                iconView.setImageDrawable(
+                    ContextCompat.getDrawable(
+                        context,
+                        if (brief.hasWeatherAlert) R.drawable.ic_weather else R.drawable.ic_ride
+                    )
+                )
+                titleView.text = brief.headline
+                subtitleView.text = brief.summaryLine
+                subtitleView.visibility = VISIBLE
+
+                val navLocation = brief.nextEventLocation
+                val eventId = brief.nextEventId
+                if (!navLocation.isNullOrBlank()) {
+                    actionChipWrap.visibility = VISIBLE
+                    actionChip.text = "Navigate"
+                    actionChipWrap.contentDescription = "Navigate to $navLocation"
+                    val openNav = {
+                        OrbitUi.haptic(actionChipWrap, HapticPreset.TAP)
+                        onDepartureNavigate?.invoke(navLocation)
+                        Unit
+                    }
+                    actionChipWrap.setOnClickListener { openNav() }
+                    pillContainer.setOnClickListener { openNav() }
+                } else if (eventId != null) {
+                    actionChipWrap.visibility = VISIBLE
+                    actionChip.text = "Event"
+                    actionChipWrap.contentDescription = "Open ${brief.nextEventTitle ?: "event"}"
+                    actionChipWrap.setOnClickListener { openCalendarEvent(eventId) }
+                    pillContainer.setOnClickListener { openCalendarEvent(eventId) }
+                }
+
+                dismissChipWrap.visibility = VISIBLE
+                dismissChipWrap.contentDescription = "Dismiss Before You Leave card"
+                dismissChipWrap.setOnClickListener {
+                    if (!pillContainer.wasRecentHorizontalMotion()) {
+                        OrbitUi.haptic(it, HapticPreset.TICK)
+                        onDepartureDismiss?.invoke(brief.triggerId)
+                    }
+                }
+            }
+
+            is SmartspaceCard.PlacePassCard -> {
+                val match = card.match
+                val place = match.card
+                val iconRes = when (place.actionType) {
+                    PlaceCardActionType.APP -> R.drawable.ic_north_west
+                    PlaceCardActionType.QR_TEXT, PlaceCardActionType.PASS_IMAGE -> R.drawable.ic_qr_code
+                }
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+                titleView.text = place.name
+                val reasonLabel = when (match.reason) {
+                    PlaceMatchReason.NEARBY -> buildString {
+                        if (!match.matchedBranchLabel.isNullOrBlank()) {
+                            append(match.matchedBranchLabel).append(" • ")
+                        }
+                        append(match.distanceMeters?.let { "Nearby (~${it}m)" } ?: "Nearby")
+                    }
+                    PlaceMatchReason.NAVIGATED_TO -> "Navigated here"
+                    PlaceMatchReason.CALENDAR_EVENT -> match.matchedEventTitle?.takeIf { it.isNotBlank() }
+                        ?.let { "For $it" } ?: "Scheduled"
+                    PlaceMatchReason.ANY_BRANCH_NEARBY -> "Nearby • ${match.matchedBranchLabel ?: "Branch"}"
+                }
+                subtitleView.text = listOfNotNull(
+                    reasonLabel,
+                    place.subtitle.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
+                subtitleView.visibility = VISIBLE
+
+                actionChipWrap.visibility = VISIBLE
+                actionChip.text = if (place.actionType == PlaceCardActionType.APP) "Open App" else "Show Pass"
+                actionChipWrap.contentDescription = "${actionChip.text} for ${place.name}"
+                val openPlace = {
+                    OrbitUi.haptic(actionChipWrap, HapticPreset.CONFIRM)
+                    onPlacePassClick?.invoke(card)
+                    Unit
+                }
+                actionChipWrap.setOnClickListener { openPlace() }
+                pillContainer.setOnClickListener { openPlace() }
+
+                dismissChipWrap.visibility = VISIBLE
+                dismissChipWrap.contentDescription = "Dismiss ${place.name}"
+                dismissChipWrap.setOnClickListener {
+                    if (!pillContainer.wasRecentHorizontalMotion()) {
+                        OrbitUi.haptic(it, HapticPreset.TICK)
+                        onPlacePassDismiss?.invoke(place.id)
+                    }
+                }
+            }
+
+            is SmartspaceCard.PickupCodeCard -> {
+                val item = card.item
+                val iconRes = if (item.kindLabel == "Gate") R.drawable.ic_flight else R.drawable.ic_delivery
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+                titleView.text = "${item.kindLabel}: ${item.code}"
+                subtitleView.text = listOf(item.appLabel, item.summary)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" • ")
+                subtitleView.visibility = VISIBLE
+
+                actionChipWrap.visibility = VISIBLE
+                actionChip.text = "Show Large"
+                actionChipWrap.contentDescription = "Show ${item.code} large"
+                val openCode = {
+                    OrbitUi.haptic(actionChipWrap, HapticPreset.CONFIRM)
+                    onPickupCodeClick?.invoke(card)
+                    Unit
+                }
+                actionChipWrap.setOnClickListener { openCode() }
+                pillContainer.setOnClickListener { openCode() }
+
+                dismissChipWrap.visibility = VISIBLE
+                dismissChipWrap.contentDescription = "Dismiss pickup code"
+                dismissChipWrap.setOnClickListener {
+                    if (!pillContainer.wasRecentHorizontalMotion()) {
+                        OrbitUi.haptic(it, HapticPreset.TICK)
+                        onPickupCodeDismiss?.invoke(item.key)
+                    }
+                }
+            }
+
+            is SmartspaceCard.ScreenshotRadarCard -> {
+                val shot = card.item
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_image))
+                titleView.text = "Recent Screenshot"
+                subtitleView.text = "${shot.displayName} • Pass, share, or delete"
+                subtitleView.visibility = VISIBLE
+
+                actionChipWrap.visibility = VISIBLE
+                actionChip.text = "Actions"
+                actionChipWrap.contentDescription = "Open screenshot quick actions"
+                val openShot = {
+                    OrbitUi.haptic(actionChipWrap, HapticPreset.TAP)
+                    onScreenshotRadarClick?.invoke(card)
+                    Unit
+                }
+                actionChipWrap.setOnClickListener { openShot() }
+                pillContainer.setOnClickListener { openShot() }
+
+                dismissChipWrap.visibility = VISIBLE
+                dismissChipWrap.contentDescription = "Dismiss screenshot radar"
+                dismissChipWrap.setOnClickListener {
+                    if (!pillContainer.wasRecentHorizontalMotion()) {
+                        OrbitUi.haptic(it, HapticPreset.TICK)
+                        onScreenshotRadarDismiss?.invoke(shot.mediaId)
+                    }
+                }
+            }
+
+            is SmartspaceCard.GhostActionCard -> {
+                val brief = card.brief
+                val iconRes = when (brief.kind) {
+                    GhostContextKind.TRAVEL_EVENT -> R.drawable.ic_flight
+                    GhostContextKind.AUDIO_CONNECTED -> R.drawable.ic_headphones
+                    GhostContextKind.WORK_FOCUS -> R.drawable.ic_sparkle
+                }
+                iconView.setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+                titleView.text = brief.title
+                subtitleView.text = brief.subtitle
+                subtitleView.visibility = VISIBLE
+
+                actionChipWrap.visibility = VISIBLE
+                actionChip.text = brief.primaryLabel
+                actionChipWrap.contentDescription = brief.primaryLabel
+                val triggerGhost = {
+                    OrbitUi.haptic(actionChipWrap, HapticPreset.TAP)
+                    onGhostActionClick?.invoke(card)
+                    Unit
+                }
+                actionChipWrap.setOnClickListener { triggerGhost() }
+                pillContainer.setOnClickListener { triggerGhost() }
+
+                dismissChipWrap.visibility = VISIBLE
+                dismissChipWrap.contentDescription = "Dismiss ${brief.title}"
+                dismissChipWrap.setOnClickListener {
+                    if (!pillContainer.wasRecentHorizontalMotion()) {
+                        OrbitUi.haptic(it, HapticPreset.TICK)
+                        onGhostActionDismiss?.invoke(brief.id)
                     }
                 }
             }
