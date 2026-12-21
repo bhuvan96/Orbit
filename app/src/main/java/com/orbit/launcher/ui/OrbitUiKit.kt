@@ -242,7 +242,7 @@ class SettingsSearchBarView @JvmOverloads constructor(
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
             contentDescription = "Clear search"
             visibility = View.GONE
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(14), dp(14), dp(14), dp(14))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 setQuery("", notify = true)
@@ -251,7 +251,7 @@ class SettingsSearchBarView @JvmOverloads constructor(
 
         addView(searchIcon, LayoutParams(dp(20), dp(20)))
         addView(input, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        addView(clearBtn, LayoutParams(dp(40), dp(40)))
+        addView(clearBtn, LayoutParams(dp(OrbitSpacing.MIN_TOUCH_DP), dp(OrbitSpacing.MIN_TOUCH_DP)))
     }
 
     fun applyPalette(palette: OrbitPalette) {
@@ -267,7 +267,7 @@ class SettingsSearchBarView @JvmOverloads constructor(
         clearBtn.setColorFilter(palette.onSurfaceVariant)
         clearBtn.background = OrbitUi.rippleCard(
             fillColor = 0,
-            radiusPx = dp(20).toFloat(),
+            radiusPx = dp(24).toFloat(),
             palette = palette
         )
     }

@@ -16,7 +16,7 @@ import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
-import kotlin.math.roundToInt
+import com.orbit.launcher.ui.dp
 
 /**
  * Compact Orbit bottom sheet to configure and launch a Pocket-Safe Keep-Active session
@@ -32,7 +32,6 @@ object KeepActiveLaunchSheet {
         if (!com.orbit.launcher.core.OrbitCapabilities.canUseKeepActive) return
         val palette = OrbitTheme.resolve(context)
         val initialPrefs: OrbitPrefs = store.prefs.value
-        fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
 
         var selectedMinutes = initialPrefs.keepActiveDefaultMinutes.takeIf { it in listOf(10, 15, 30, 60) } ?: 15
         var pocketShield = initialPrefs.keepActivePocketShield
@@ -56,7 +55,7 @@ object KeepActiveLaunchSheet {
                 letterSpacing = 0.08f
                 setTextColor(palette.primary)
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                setPadding(dp(4), 0, dp(4), dp(8))
+                setPadding(context.dp(4), 0, context.dp(4), context.dp(8))
             }
             col.addView(durLabel)
 
@@ -73,7 +72,7 @@ object KeepActiveLaunchSheet {
                     val active = mins == selectedMinutes
                     tv.background = OrbitUi.rippleCard(
                         fillColor = if (active) palette.primaryContainer else palette.surfaceContainerHighest,
-                        radiusPx = dp(16).toFloat(),
+                        radiusPx = context.dp(16).toFloat(),
                         palette = palette
                     )
                     tv.setTextColor(if (active) palette.onPrimaryContainer else palette.onSurfaceVariant)
@@ -86,7 +85,7 @@ object KeepActiveLaunchSheet {
                     textSize = 13.5f
                     gravity = Gravity.CENTER
                     typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                    setPadding(dp(8), dp(11), dp(8), dp(11))
+                    setPadding(context.dp(8), context.dp(11), context.dp(8), context.dp(11))
                     setOnClickListener {
                         OrbitUi.haptic(this, HapticPreset.TICK)
                         selectedMinutes = mins
@@ -95,12 +94,12 @@ object KeepActiveLaunchSheet {
                 }
                 chipViews += chip
                 chipRow.addView(chip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < durations.lastIndex) marginEnd = dp(8)
+                    if (idx < durations.lastIndex) marginEnd = context.dp(8)
                 })
             }
             styleChips()
             col.addView(chipRow, LinearLayout.LayoutParams(LayoutParamsMatch, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
+                bottomMargin = context.dp(14)
             })
 
             // Toggle helper rows
@@ -119,12 +118,12 @@ object KeepActiveLaunchSheet {
                 val row = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(14), dp(12), dp(14), dp(12))
+                    setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
                     background = OrbitUi.segmentedCard(
                         fillColor = palette.surfaceContainerHigh,
                         pos = pos,
-                        largePx = dp(20).toFloat(),
-                        smallPx = dp(6).toFloat(),
+                        largePx = context.dp(20).toFloat(),
+                        smallPx = context.dp(6).toFloat(),
                         palette = palette
                     )
                     setOnClickListener {
@@ -148,16 +147,16 @@ object KeepActiveLaunchSheet {
                     text = pillText
                     textSize = 11.5f
                     typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    setPadding(context.dp(10), context.dp(5), context.dp(10), context.dp(5))
                     background = OrbitUi.rippleCard(
                         fillColor = if (checked) palette.primaryContainer else palette.surfaceContainerHighest,
-                        radiusPx = dp(12).toFloat(),
+                        radiusPx = context.dp(12).toFloat(),
                         palette = palette
                     )
                     setTextColor(if (checked) palette.onPrimaryContainer else palette.onSurfaceVariant)
                 }
                 row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(10)
+                    marginEnd = context.dp(10)
                 })
                 row.addView(badge)
                 return row
@@ -198,7 +197,7 @@ object KeepActiveLaunchSheet {
                     renderToggles()
                 }
                 togglesHost.addView(shieldRow, LinearLayout.LayoutParams(LayoutParamsMatch, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(2)
+                    bottomMargin = context.dp(2)
                 })
 
                 val pulseSub = when {
@@ -227,7 +226,7 @@ object KeepActiveLaunchSheet {
                     renderToggles()
                 }
                 togglesHost.addView(pulseRow, LinearLayout.LayoutParams(LayoutParamsMatch, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(2)
+                    bottomMargin = context.dp(2)
                 })
 
                 val lockSub = if (lockOnFinish) {
@@ -250,14 +249,14 @@ object KeepActiveLaunchSheet {
 
             renderToggles()
             col.addView(togglesHost, LinearLayout.LayoutParams(LayoutParamsMatch, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                bottomMargin = context.dp(10)
             })
 
             val tipText = TextView(context).apply {
                 text = "Tip: Leave ${entry.label} on its main chat list for safe micro-scrolling. Auto-pauses for incoming calls or app switches."
                 textSize = 11.5f
                 setTextColor(palette.onSurfaceVariant)
-                setPadding(dp(4), 0, dp(4), dp(14))
+                setPadding(context.dp(4), 0, context.dp(4), context.dp(14))
             }
             col.addView(tipText)
 
@@ -266,8 +265,8 @@ object KeepActiveLaunchSheet {
                 textSize = 15f
                 gravity = Gravity.CENTER
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = OrbitUi.rippleCard(palette.primaryContainer, dp(18).toFloat(), palette)
+                setPadding(context.dp(16), context.dp(14), context.dp(16), context.dp(14))
+                background = OrbitUi.rippleCard(palette.primaryContainer, context.dp(18).toFloat(), palette)
                 setTextColor(palette.onPrimaryContainer)
                 setOnClickListener {
                     OrbitUi.haptic(this, HapticPreset.CONFIRM)

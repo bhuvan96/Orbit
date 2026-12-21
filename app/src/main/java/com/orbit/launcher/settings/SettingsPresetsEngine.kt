@@ -56,7 +56,12 @@ object SettingsPresetsEngine {
         )
     )
 
-    fun apply(presetId: StarterPresetId, current: OrbitPrefs): OrbitPrefs = when (presetId) {
+    fun apply(
+        presetId: StarterPresetId,
+        current: OrbitPrefs,
+        hasOverlayPermission: Boolean = true,
+        hasLocationPermission: Boolean = true
+    ): OrbitPrefs = when (presetId) {
         StarterPresetId.CLEAN_PIXEL -> current.copy(
             gridColumns = 4,
             gridRows = 4,
@@ -85,17 +90,27 @@ object SettingsPresetsEngine {
             gridRows = 5,
             showHomeLabels = true,
             blurEnabled = true,
-            edgeFlickEnabled = true,
+            edgeFlickEnabled = if (hasOverlayPermission) true else current.edgeFlickEnabled,
             clipboardIntentChipEnabled = true,
-            instantPlaceCardsEnabled = true,
+            instantPlaceCardsEnabled = if (hasLocationPermission) true else current.instantPlaceCardsEnabled,
             pickupRadarEnabled = true,
             departureCardEnabled = true,
             ghostActionsEnabled = true
         )
     }
 
-    fun describeChanges(presetId: StarterPresetId, current: OrbitPrefs): List<PresetChange> {
-        val next = apply(presetId, current)
+    fun describeChanges(
+        presetId: StarterPresetId,
+        current: OrbitPrefs,
+        hasOverlayPermission: Boolean = true,
+        hasLocationPermission: Boolean = true
+    ): List<PresetChange> {
+        val next = apply(
+            presetId = presetId,
+            current = current,
+            hasOverlayPermission = hasOverlayPermission,
+            hasLocationPermission = hasLocationPermission
+        )
         val changes = ArrayList<PresetChange>()
 
         if (current.gridColumns != next.gridColumns || current.gridRows != next.gridRows) {

@@ -69,6 +69,7 @@ After building Play Debug, inspect `app/build/intermediates/merged_manifests/deb
 3. **Notification Listener (`BIND_NOTIFICATION_LISTENER_SERVICE`):**
    - **Prompt Behavior:** Strictly opt-in; users manually toggle Notification Access in Android Settings.
    - **Justification:** Surfaces unread notification dots, Smartspace priority alerts, delivery/ride Live Activities, OTP copy chips, and Quiet Digest grouping locally on-device without uploading notification contents.
+   - **Play Policy Note:** `BIND_NOTIFICATION_LISTENER_SERVICE` requires a strong core-functionality justification during Play review, and is restricted under the **Google Play Creator Program** if you publish via that track.
 
 4. **Foreground-Only Fine Location (`ACCESS_FINE_LOCATION`):**
    - **Zero Background Access:** `ACCESS_BACKGROUND_LOCATION` is **not** declared. Orbit never registers background location polling listeners.
@@ -86,3 +87,4 @@ Orbit includes **zero analytics SDKs, zero ad SDKs, zero crash reporters, and ze
 | **Precise / Approximate Location** | Ephemeral / On-device only (Not stored on servers or shared) | Unless the user explicitly enables **Online Features → Weather**: only then are coordinates sent directly from device to Open-Meteo (`api.open-meteo.com`) when Home resumes to fetch weather forecast. User-controlled toggle (OFF by default). |
 | **Calendar Events / Contacts / Photos (Photo Picker)** | Processed on-device only | User-initiated Smartspace calendar meetings, Command Palette contact search, and user-picked Place Card pass images. Zero server upload. |
 | **Notifications / App Activity** | Processed on-device only | User-enabled Smartspace alerts, OTP chips, and Usage Access MRU/Mindful Pause. Zero telemetry. |
+| **`.orbit.json` Layout & Prefs Backups** | Exported/imported strictly on user action | Manual, local-only Storage Access Framework file chosen by the user (`ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT`). Never uploaded automatically. |

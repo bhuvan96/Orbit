@@ -21,7 +21,7 @@ import com.orbit.launcher.core.IconShape
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
-import kotlin.math.roundToInt
+import com.orbit.launcher.ui.dp
 
 /**
  * Material 3 Expressive segmented card component builders for SettingsActivity.
@@ -40,7 +40,7 @@ internal class SettingsComponents(
             letterSpacing = 0.08f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(palette.primary)
-            setPadding(dp(8), dp(18), dp(8), dp(8))
+            setPadding(context.dp(8), context.dp(18), context.dp(8), context.dp(8))
         }
         contentCol.addView(
             header,
@@ -60,12 +60,12 @@ internal class SettingsComponents(
         val card = LinearLayout(context).apply {
             tag = itemId
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(14))
+            setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(14))
             background = OrbitUi.segmentedCard(
                 fillColor = palette.surfaceContainerHigh,
                 pos = pos,
-                largePx = dp(22).toFloat(),
-                smallPx = dp(6).toFloat(),
+                largePx = context.dp(22).toFloat(),
+                smallPx = context.dp(6).toFloat(),
                 palette = palette
             )
             layoutParams = rowLp(pos)
@@ -74,8 +74,8 @@ internal class SettingsComponents(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        labelRow.addView(iconBadge(R.drawable.ic_sparkle), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
-            marginEnd = dp(12)
+        labelRow.addView(iconBadge(R.drawable.ic_sparkle), LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply {
+            marginEnd = context.dp(12)
         })
         val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         col.addView(TextView(context).apply {
@@ -96,7 +96,7 @@ internal class SettingsComponents(
         val segRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, context.dp(10), 0, 0)
         }
         val modes = FocusMode.values()
         var currentActive = active
@@ -109,7 +109,7 @@ internal class SettingsComponents(
                 val selected = m == selectedMode
                 chipView.background = OrbitUi.rippleCard(
                     fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
-                    radiusPx = dp(14).toFloat(),
+                    radiusPx = context.dp(14).toFloat(),
                     palette = palette
                 )
                 chipView.setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
@@ -122,7 +122,7 @@ internal class SettingsComponents(
                 textSize = 12.5f
                 gravity = Gravity.CENTER
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(8))
                 setOnClickListener {
                     if (currentActive == mode) return@setOnClickListener
                     OrbitUi.haptic(this, HapticPreset.TAP)
@@ -132,7 +132,7 @@ internal class SettingsComponents(
             }
             chips += mode to chip
             segRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx < modes.lastIndex) marginEnd = dp(6)
+                if (idx < modes.lastIndex) marginEnd = context.dp(6)
             })
         }
         syncFocusChips(active)
@@ -153,15 +153,15 @@ internal class SettingsComponents(
             tag = itemId
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
+            minimumHeight = context.dp(48)
             isClickable = true
             isFocusable = true
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setPadding(context.dp(14), context.dp(14), context.dp(14), context.dp(14))
             background = OrbitUi.segmentedCard(
                 fillColor = palette.surfaceContainerHigh,
                 pos = pos,
-                largePx = dp(22).toFloat(),
-                smallPx = dp(6).toFloat(),
+                largePx = context.dp(22).toFloat(),
+                smallPx = context.dp(6).toFloat(),
                 palette = palette
             )
             layoutParams = rowLp(pos)
@@ -185,11 +185,11 @@ internal class SettingsComponents(
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_chevron_right))
             setColorFilter(palette.onSurfaceVariant)
         }
-        row.addView(iconBadge(iconRes, accentPrimary = accentPrimary), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
+        row.addView(iconBadge(iconRes, accentPrimary = accentPrimary), LinearLayout.LayoutParams(context.dp(40), context.dp(40)).apply { marginEnd = context.dp(12) })
         row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(8)
+            marginEnd = context.dp(8)
         })
-        row.addView(chevron, LinearLayout.LayoutParams(dp(20), dp(20)))
+        row.addView(chevron, LinearLayout.LayoutParams(context.dp(20), context.dp(20)))
         contentCol.addView(row)
     }
 
@@ -203,12 +203,12 @@ internal class SettingsComponents(
         val card = LinearLayout(context).apply {
             tag = itemId
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
             background = OrbitUi.segmentedCard(
                 fillColor = palette.surfaceContainerHigh,
                 pos = pos,
-                largePx = dp(22).toFloat(),
-                smallPx = dp(6).toFloat(),
+                largePx = context.dp(22).toFloat(),
+                smallPx = context.dp(6).toFloat(),
                 palette = palette
             )
             layoutParams = rowLp(pos)
@@ -217,8 +217,8 @@ internal class SettingsComponents(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        labelRow.addView(iconBadge(R.drawable.ic_apps), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
-            marginEnd = dp(12)
+        labelRow.addView(iconBadge(R.drawable.ic_apps), LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply {
+            marginEnd = context.dp(12)
         })
         val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         col.addView(TextView(context).apply {
@@ -240,7 +240,7 @@ internal class SettingsComponents(
         val segRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, context.dp(10), 0, 0)
         }
         var activePair = cols to rows
         val chips = ArrayList<Pair<Pair<Int, Int>, TextView>>(options.size)
@@ -253,7 +253,7 @@ internal class SettingsComponents(
                 val selected = opt == selectedPair
                 chipView.background = OrbitUi.rippleCard(
                     fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
-                    radiusPx = dp(14).toFloat(),
+                    radiusPx = context.dp(14).toFloat(),
                     palette = palette
                 )
                 chipView.setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
@@ -267,7 +267,7 @@ internal class SettingsComponents(
                 textSize = 13f
                 gravity = Gravity.CENTER
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setPadding(context.dp(10), context.dp(8), context.dp(10), context.dp(8))
                 setOnClickListener {
                     if (activePair == opt) return@setOnClickListener
                     OrbitUi.haptic(this, HapticPreset.TAP)
@@ -277,7 +277,7 @@ internal class SettingsComponents(
             }
             chips += opt to chip
             segRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx < options.lastIndex) marginEnd = dp(6)
+                if (idx < options.lastIndex) marginEnd = context.dp(6)
             })
         }
         syncGridChips(activePair)
@@ -294,12 +294,12 @@ internal class SettingsComponents(
         val card = LinearLayout(context).apply {
             tag = itemId
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(14))
+            setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(14))
             background = OrbitUi.segmentedCard(
                 fillColor = palette.surfaceContainerHigh,
                 pos = pos,
-                largePx = dp(22).toFloat(),
-                smallPx = dp(6).toFloat(),
+                largePx = context.dp(22).toFloat(),
+                smallPx = context.dp(6).toFloat(),
                 palette = palette
             )
             layoutParams = rowLp(pos)
@@ -308,8 +308,8 @@ internal class SettingsComponents(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        labelRow.addView(iconBadge(R.drawable.ic_apps), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
-            marginEnd = dp(12)
+        labelRow.addView(iconBadge(R.drawable.ic_apps), LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply {
+            marginEnd = context.dp(12)
         })
         val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         col.addView(TextView(context).apply {
@@ -339,17 +339,17 @@ internal class SettingsComponents(
                 val selected = shape == selectedShape
                 container.background = OrbitUi.rippleCard(
                     fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
-                    radiusPx = dp(16).toFloat(),
+                    radiusPx = context.dp(16).toFloat(),
                     palette = palette,
                     strokeColor = if (selected) palette.primary else 0,
-                    strokePx = if (selected) dp(1) else 0
+                    strokePx = if (selected) context.dp(1) else 0
                 )
                 previewView.setImageDrawable(
                     ExpressiveIconShapes.previewDrawable(
                         shape = shape,
                         fillColor = if (selected) palette.primary else ((0x38 shl 24) or (palette.primary and 0x00FFFFFF)),
                         strokeColor = if (selected) palette.onPrimaryContainer else palette.outlineVariant,
-                        strokeWidthPx = dp(1).toFloat()
+                        strokeWidthPx = context.dp(1).toFloat()
                     )
                 )
                 titleView.setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
@@ -361,7 +361,7 @@ internal class SettingsComponents(
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), 0, 0)
+                setPadding(0, context.dp(10), 0, 0)
             }
             for (c in 0 until 3) {
                 val idx = rowStart + c
@@ -378,8 +378,8 @@ internal class SettingsComponents(
                 val tile = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    setPadding(dp(8), dp(10), dp(8), dp(8))
-                    addView(preview, LinearLayout.LayoutParams(dp(30), dp(30)).apply { bottomMargin = dp(6) })
+                    setPadding(context.dp(8), context.dp(10), context.dp(8), context.dp(8))
+                    addView(preview, LinearLayout.LayoutParams(context.dp(30), context.dp(30)).apply { bottomMargin = context.dp(6) })
                     addView(label)
                     setOnClickListener {
                         if (currentActive == shape) return@setOnClickListener
@@ -393,7 +393,7 @@ internal class SettingsComponents(
                 }
                 tileRefs += Triple(shape, tile, preview to label)
                 row.addView(tile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (c < 2) marginEnd = dp(8)
+                    if (c < 2) marginEnd = context.dp(8)
                 })
             }
             card.addView(row)
@@ -411,12 +411,12 @@ internal class SettingsComponents(
         val card = LinearLayout(context).apply {
             tag = itemId
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(14))
+            setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(14))
             background = OrbitUi.segmentedCard(
                 fillColor = palette.surfaceContainerHigh,
                 pos = pos,
-                largePx = dp(22).toFloat(),
-                smallPx = dp(6).toFloat(),
+                largePx = context.dp(22).toFloat(),
+                smallPx = context.dp(6).toFloat(),
                 palette = palette
             )
             layoutParams = rowLp(pos)
@@ -425,8 +425,8 @@ internal class SettingsComponents(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        labelRow.addView(iconBadge(R.drawable.ic_search), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
-            marginEnd = dp(12)
+        labelRow.addView(iconBadge(R.drawable.ic_search), LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply {
+            marginEnd = context.dp(12)
         })
         val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         col.addView(TextView(context).apply {
@@ -456,7 +456,7 @@ internal class SettingsComponents(
                 val selected = act == selectedAction
                 container.background = OrbitUi.rippleCard(
                     fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
-                    radiusPx = dp(14).toFloat(),
+                    radiusPx = context.dp(14).toFloat(),
                     palette = palette
                 )
                 val fg = if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant
@@ -469,7 +469,7 @@ internal class SettingsComponents(
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(8), 0, 0)
+                setPadding(0, context.dp(8), 0, 0)
             }
             for (c in 0 until 3) {
                 val idx = rowStart + c
@@ -487,8 +487,8 @@ internal class SettingsComponents(
                 val chip = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER
-                    setPadding(dp(8), dp(9), dp(8), dp(9))
-                    addView(iv, LinearLayout.LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(5) })
+                    setPadding(context.dp(8), context.dp(9), context.dp(8), context.dp(9))
+                    addView(iv, LinearLayout.LayoutParams(context.dp(15), context.dp(15)).apply { marginEnd = context.dp(5) })
                     addView(tv)
                     setOnClickListener {
                         if (currentActive == action) return@setOnClickListener
@@ -499,7 +499,7 @@ internal class SettingsComponents(
                 }
                 chipRefs += Triple(action, chip, iv to tv)
                 row.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (c < 2) marginEnd = dp(6)
+                    if (c < 2) marginEnd = context.dp(6)
                 })
             }
             card.addView(row)
@@ -521,13 +521,13 @@ internal class SettingsComponents(
             tag = itemId
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            minimumHeight = context.dp(48)
+            setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
             background = OrbitUi.segmentedCard(
                 fillColor = palette.surfaceContainerHigh,
                 pos = pos,
-                largePx = dp(22).toFloat(),
-                smallPx = dp(6).toFloat(),
+                largePx = context.dp(22).toFloat(),
+                smallPx = context.dp(6).toFloat(),
                 palette = palette
             )
             layoutParams = rowLp(pos)
@@ -550,9 +550,9 @@ internal class SettingsComponents(
             setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
         }
         row.setOnClickListener { sw.toggle() }
-        row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) })
+        row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply { marginEnd = context.dp(12) })
         row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(10)
+            marginEnd = context.dp(10)
         })
         row.addView(sw)
         contentCol.addView(row)
@@ -573,15 +573,15 @@ internal class SettingsComponents(
             tag = itemId
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
+            minimumHeight = context.dp(48)
             isClickable = true
             isFocusable = true
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
             background = OrbitUi.segmentedCard(
                 fillColor = palette.surfaceContainerHigh,
                 pos = pos,
-                largePx = dp(22).toFloat(),
-                smallPx = dp(6).toFloat(),
+                largePx = context.dp(22).toFloat(),
+                smallPx = context.dp(6).toFloat(),
                 palette = palette
             )
             layoutParams = rowLp(pos)
@@ -604,16 +604,16 @@ internal class SettingsComponents(
             text = chipText
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
             background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
+                cornerRadius = context.dp(16).toFloat()
                 setColor(if (chipAccent) palette.primaryContainer else palette.surfaceContainerHighest)
             }
             setTextColor(if (chipAccent) palette.onPrimaryContainer else palette.onSurfaceVariant)
         }
-        row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) })
+        row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply { marginEnd = context.dp(12) })
         row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(10)
+            marginEnd = context.dp(10)
         })
         row.addView(chip)
         contentCol.addView(row)
@@ -630,7 +630,7 @@ internal class SettingsComponents(
             setImageDrawable(ContextCompat.getDrawable(context, iconRes))
             setColorFilter(if (accentPrimary) palette.onPrimaryContainer else palette.primary)
         }
-        badge.addView(icon, FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+        badge.addView(icon, FrameLayout.LayoutParams(context.dp(19), context.dp(19), Gravity.CENTER))
         return badge
     }
 
@@ -638,8 +638,6 @@ internal class SettingsComponents(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT
     ).apply {
-        bottomMargin = if (pos == OrbitUi.SegmentPos.BOTTOM || pos == OrbitUi.SegmentPos.SINGLE) dp(8) else dp(2)
+        bottomMargin = if (pos == OrbitUi.SegmentPos.BOTTOM || pos == OrbitUi.SegmentPos.SINGLE) context.dp(8) else context.dp(2)
     }
-
-    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
 }

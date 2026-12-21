@@ -57,6 +57,7 @@ import com.orbit.launcher.settings.SettingsPlaceAndLocationSheets
 import com.orbit.launcher.settings.SettingsPresetsEngine
 import com.orbit.launcher.settings.SettingsSearchEngine
 import com.orbit.launcher.settings.SettingsSearchItem
+import com.orbit.launcher.settings.StarterPresetId
 import com.orbit.launcher.settings.StarterPresetSpec
 import com.orbit.launcher.smartspace.InstantPlaceCardEngine
 import com.orbit.launcher.smartspace.OrbitNotificationListener
@@ -67,12 +68,12 @@ import com.orbit.launcher.ui.OrbitUiKit
 import com.orbit.launcher.ui.PermissionDisclosureSheet
 import com.orbit.launcher.ui.PermissionDisclosureSpec
 import com.orbit.launcher.ui.SettingsSearchBarView
+import com.orbit.launcher.ui.dp
 import com.orbit.launcher.workspace.AppPickerSheet
 import com.orbit.launcher.workspace.PrivateVaultController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 /**
  * Material 3 Expressive Settings Hub with clean categorized sub-pages,
@@ -698,7 +699,15 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun showStarterPresetSheet(spec: StarterPresetSpec, currentPrefs: OrbitPrefs) {
-        val changes = SettingsPresetsEngine.describeChanges(spec.id, currentPrefs)
+        val hasOverlay = Settings.canDrawOverlays(this)
+        val hasLocation = SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ||
+            SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+        val changes = SettingsPresetsEngine.describeChanges(
+            presetId = spec.id,
+            current = currentPrefs,
+            hasOverlayPermission = hasOverlay,
+            hasLocationPermission = hasLocation
+        )
         OrbitUi.createBottomSheet(
             context = this,
             palette = palette,
@@ -748,6 +757,19 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
 
+            if (spec.id == StarterPresetId.POWER_COCKPIT && (!hasOverlay || !hasLocation)) {
+                val skipped = buildList {
+                    if (!hasOverlay) add("Edge Flick (needs Display over other apps)")
+                    if (!hasLocation) add("Instant Place Cards (needs Location permission)")
+                }.joinToString(" and ")
+                col.addView(TextView(this).apply {
+                    text = "Optional features left off until permission is granted in Settings: $skipped."
+                    textSize = 12.5f
+                    setTextColor(palette.onSurfaceVariant)
+                    setPadding(dp(4), 0, dp(4), dp(12))
+                })
+            }
+
             val applyBtn = TextView(this).apply {
                 text = if (changes.isEmpty()) "Done" else "Apply ${spec.title}"
                 textSize = 14.5f
@@ -766,7 +788,14 @@ class SettingsActivity : AppCompatActivity() {
                     sheet.dismiss()
                     if (changes.isNotEmpty()) {
                         val previousPrefs = graph.store.prefs.value
-                        graph.store.updatePrefs { SettingsPresetsEngine.apply(spec.id, it) }
+                        graph.store.updatePrefs {
+                            SettingsPresetsEngine.apply(
+                                presetId = spec.id,
+                                current = it,
+                                hasOverlayPermission = hasOverlay,
+                                hasLocationPermission = hasLocation
+                            )
+                        }
                         syncIconPipelineStyle()
                         graph.edgeFlickController.syncState(previewPulse = false)
                         rebuildUi()
@@ -880,7 +909,7 @@ class SettingsActivity : AppCompatActivity() {
         ui.addSwitch(
             iconRes = R.drawable.ic_tune,
             title = "Show Home App Labels",
-            subtitle = "Turn off for a clean Android 17 minimalist icon-only Home grid",
+            subtitle = "Turn off for a clean minimalist icon-only Home grid",
             checked = prefs.showHomeLabels,
             pos = OrbitUi.SegmentPos.MIDDLE,
             itemId = "appearance_home_labels"
@@ -912,7 +941,7 @@ class SettingsActivity : AppCompatActivity() {
         ui.addSwitch(
             iconRes = R.drawable.ic_sparkle,
             title = "Frosted Glass & Blur Effects",
-            subtitle = "Android 17 translucent surfaces & hardware blur behind Search, Drawer & Sheets",
+            subtitle = "Translucent surfaces & hardware blur behind Search, Drawer & Sheets",
             checked = prefs.blurEnabled,
             pos = OrbitUi.SegmentPos.BOTTOM,
             itemId = "appearance_blur"
@@ -1253,7 +1282,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun showGestureActionPicker(slot: HomeGestureSlot, prefs: OrbitPrefs) {
         val activeAction = HomeGestureResolver.resolve(prefs, slot)
         val actions = HomeGestureAction.values().filter { action ->
-            OrbitCapabilities.canUseAccessibility || action !in ACCESSIBILITY_GESTURE_ACTIONS
+            OrbitCapabilities.canUseAccessibility || action !in HomeGestureResolver.accessibilityActions
         }
         val sheet = OrbitUi.createBottomSheet(
             context = this,
@@ -1567,7 +1596,7 @@ class SettingsActivity : AppCompatActivity() {
                 context = this,
                 palette = palette,
                 title = "Car Bluetooth Device",
-                subtitle = "Choose your car (e.g. Hyundai Tucson) or keep Auto-detect"
+                subtitle = "Choose your car Bluetooth or keep Auto-detect"
             ) { dialog, col ->
                 val options = listOf("" to "Auto-detect Any Car Bluetooth") + bonded.map { it to it }
                 options.forEachIndexed { idx, (storedVal, label) ->
@@ -1604,7 +1633,7 @@ class SettingsActivity : AppCompatActivity() {
             chipAccent = true,
             pos = OrbitUi.SegmentPos.BOTTOM
         ) {
-            val deviceLabel = prefs.parkedCarDeviceName.ifBlank { "Hyundai Tucson" }
+            val deviceLabel = prefs.parkedCarDeviceName.ifBlank { "My Car" }
             if (!prefs.parkedCarEnabled) {
                 graph.store.updatePrefs { it.copy(parkedCarEnabled = true) }
             }
@@ -1666,19 +1695,10 @@ class SettingsActivity : AppCompatActivity() {
             },
             chipText = if (overlayOn) "Active" else "Enable",
             chipAccent = !overlayOn,
-            pos = OrbitUi.SegmentPos.MIDDLE,
+            pos = OrbitUi.SegmentPos.BOTTOM,
             itemId = "focus_blurred_overlay"
         ) {
             openOverlayWithDisclosure()
-        }
-        ui.addSwitch(
-            iconRes = R.drawable.ic_headphones,
-            title = "Context-Aware Audio Dock",
-            subtitle = "Auto-surface music app in Dock when Bluetooth audio connects",
-            checked = prefs.smartAudioDockEnabled,
-            pos = OrbitUi.SegmentPos.BOTTOM
-        ) { on ->
-            graph.store.updatePrefs { it.copy(smartAudioDockEnabled = on) }
         }
 
         ui.addSectionHeader("Context Modes (Zero Polling)")
@@ -1719,19 +1739,7 @@ class SettingsActivity : AppCompatActivity() {
             chipAccent = prefs.contextWindDownEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE
         ) {
-            val nextStart = when (prefs.windDownStartHour) {
-                20 -> 21
-                21 -> 22
-                22 -> 23
-                else -> 20
-            }
-            val nextEnd = when (prefs.windDownEndHour) {
-                5 -> 6
-                6 -> 7
-                else -> 5
-            }
-            graph.store.updatePrefs { it.copy(windDownStartHour = nextStart, windDownEndHour = nextEnd) }
-            rebuildUi()
+            showWindDownScheduleSheet(prefs)
         }
         ui.addSwitch(
             iconRes = R.drawable.ic_ride,
@@ -2414,6 +2422,112 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun showWindDownScheduleSheet(prefs: OrbitPrefs) {
+        var selectedStart = prefs.windDownStartHour
+        var selectedEnd = prefs.windDownEndHour
+        val startOptions = listOf(20, 21, 22, 23, 0)
+        val endOptions = listOf(5, 6, 7, 8)
+        val startButtons = ArrayList<TextView>(startOptions.size)
+        val endButtons = ArrayList<TextView>(endOptions.size)
+
+        fun styleChips() {
+            startOptions.forEachIndexed { idx, hour ->
+                val active = hour == selectedStart
+                startButtons[idx].apply {
+                    background = OrbitUi.rippleCard(
+                        fillColor = if (active) palette.primaryContainer else palette.surfaceContainerHighest,
+                        radiusPx = dp(OrbitRadii.CHIP).toFloat(),
+                        palette = palette
+                    )
+                    setTextColor(if (active) palette.onPrimaryContainer else palette.onSurfaceVariant)
+                }
+            }
+            endOptions.forEachIndexed { idx, hour ->
+                val active = hour == selectedEnd
+                endButtons[idx].apply {
+                    background = OrbitUi.rippleCard(
+                        fillColor = if (active) palette.primaryContainer else palette.surfaceContainerHighest,
+                        radiusPx = dp(OrbitRadii.CHIP).toFloat(),
+                        palette = palette
+                    )
+                    setTextColor(if (active) palette.onPrimaryContainer else palette.onSurfaceVariant)
+                }
+            }
+        }
+
+        OrbitUi.createBottomSheet(
+            context = this,
+            palette = palette,
+            title = "Wind-Down Schedule",
+            subtitle = "Choose start and end hours independently"
+        ) { sheet, col ->
+            fun addHourSection(label: String, hours: List<Int>, isStart: Boolean, buttons: MutableList<TextView>) {
+                col.addView(TextView(this).apply {
+                    text = label
+                    textSize = 11.5f
+                    letterSpacing = 0.08f
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    setTextColor(palette.primary)
+                    setPadding(dp(4), dp(4), dp(4), dp(8))
+                })
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                hours.forEachIndexed { idx, hour ->
+                    val btn = TextView(this).apply {
+                        text = formatHour24(hour).replace(":00 ", "\n")
+                        textSize = 12f
+                        gravity = Gravity.CENTER
+                        minHeight = dp(OrbitSpacing.MIN_TOUCH_DP)
+                        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                        setPadding(dp(6), dp(8), dp(6), dp(8))
+                        setOnClickListener {
+                            OrbitUi.haptic(this, HapticPreset.TAP)
+                            if (isStart) selectedStart = hour else selectedEnd = hour
+                            styleChips()
+                        }
+                    }
+                    buttons += btn
+                    row.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx < hours.lastIndex) marginEnd = dp(6)
+                    })
+                }
+                col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(14)
+                })
+            }
+
+            addHourSection("START HOUR", startOptions, isStart = true, buttons = startButtons)
+            addHourSection("END HOUR", endOptions, isStart = false, buttons = endButtons)
+            styleChips()
+
+            val saveBtn = TextView(this).apply {
+                text = "Save Schedule"
+                textSize = 14.5f
+                gravity = Gravity.CENTER
+                minHeight = dp(OrbitSpacing.MIN_TOUCH_DP)
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setTextColor(palette.onPrimaryContainer)
+                background = OrbitUi.rippleCard(
+                    fillColor = palette.primaryContainer,
+                    radiusPx = dp(OrbitRadii.PILL).toFloat(),
+                    palette = palette
+                )
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    sheet.dismiss()
+                    graph.store.updatePrefs {
+                        it.copy(windDownStartHour = selectedStart, windDownEndHour = selectedEnd)
+                    }
+                    rebuildUi()
+                }
+            }
+            col.addView(saveBtn)
+        }.show()
+    }
+
     private fun formatHour24(hour: Int): String {
         val h = hour.coerceIn(0, 23)
         return when {
@@ -2437,8 +2551,6 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
-
     private data class HubCategory(
         val page: SettingsPage,
         val iconRes: Int,
@@ -2449,12 +2561,5 @@ class SettingsActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_INITIAL_PAGE = "orbit_initial_page"
-
-        private val ACCESSIBILITY_GESTURE_ACTIONS = setOf(
-            HomeGestureAction.QUICK_SETTINGS,
-            HomeGestureAction.LOCK_SCREEN,
-            HomeGestureAction.RECENT_APPS,
-            HomeGestureAction.TAKE_SCREENSHOT
-        )
     }
 }

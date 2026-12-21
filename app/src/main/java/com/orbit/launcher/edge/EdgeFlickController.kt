@@ -389,6 +389,7 @@ class EdgeFlickController(
     }
 
     fun pinLatestScreenshot() {
+        if (!OrbitCapabilities.canUseScreenshotStorage) return
         if (!ScreenshotHelper.hasMediaReadPermission(appContext)) {
             Toast.makeText(appContext, "Grant Photos permission in Settings to pin screenshots", Toast.LENGTH_SHORT).show()
             return

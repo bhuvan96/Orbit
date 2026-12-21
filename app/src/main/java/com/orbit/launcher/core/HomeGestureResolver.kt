@@ -6,29 +6,51 @@ package com.orbit.launcher.core
  */
 object HomeGestureResolver {
 
+    val accessibilityActions: Set<HomeGestureAction> = setOf(
+        HomeGestureAction.QUICK_SETTINGS,
+        HomeGestureAction.LOCK_SCREEN,
+        HomeGestureAction.RECENT_APPS,
+        HomeGestureAction.TAKE_SCREENSHOT
+    )
+
     fun defaultAction(slot: HomeGestureSlot): HomeGestureAction = when (slot) {
         HomeGestureSlot.SWIPE_UP -> HomeGestureAction.APP_DRAWER
         HomeGestureSlot.SWIPE_DOWN -> HomeGestureAction.COMMAND_PALETTE
-        HomeGestureSlot.DOUBLE_TAP -> HomeGestureAction.LOCK_SCREEN
-        HomeGestureSlot.TWO_FINGER_DOWN -> HomeGestureAction.QUICK_SETTINGS
-        HomeGestureSlot.TWO_FINGER_UP -> HomeGestureAction.CYCLE_FOCUS_MODE
-        HomeGestureSlot.PINCH_IN -> HomeGestureAction.EDIT_MODE
-    }
-
-    fun resolve(prefs: OrbitPrefs, slot: HomeGestureSlot): HomeGestureAction = when (slot) {
-        HomeGestureSlot.SWIPE_UP -> prefs.gestureSwipeUp ?: HomeGestureAction.APP_DRAWER
-        HomeGestureSlot.SWIPE_DOWN -> prefs.gestureSwipeDown ?: when (prefs.swipeDownAction) {
-            SwipeDownAction.COMMAND_PALETTE -> HomeGestureAction.COMMAND_PALETTE
-            SwipeDownAction.NOTIFICATION_SHADE -> HomeGestureAction.NOTIFICATION_SHADE
-        }
-        HomeGestureSlot.DOUBLE_TAP -> prefs.gestureDoubleTap ?: if (prefs.doubleTapLock) {
+        HomeGestureSlot.DOUBLE_TAP -> if (OrbitCapabilities.canUseAccessibility) {
             HomeGestureAction.LOCK_SCREEN
         } else {
             HomeGestureAction.NONE
         }
-        HomeGestureSlot.TWO_FINGER_DOWN -> prefs.gestureTwoFingerDown ?: HomeGestureAction.QUICK_SETTINGS
-        HomeGestureSlot.TWO_FINGER_UP -> prefs.gestureTwoFingerUp ?: HomeGestureAction.CYCLE_FOCUS_MODE
-        HomeGestureSlot.PINCH_IN -> prefs.gesturePinchIn ?: HomeGestureAction.EDIT_MODE
+        HomeGestureSlot.TWO_FINGER_DOWN -> if (OrbitCapabilities.canUseAccessibility) {
+            HomeGestureAction.QUICK_SETTINGS
+        } else {
+            HomeGestureAction.AUDIO_OUTPUT
+        }
+        HomeGestureSlot.TWO_FINGER_UP -> HomeGestureAction.CYCLE_FOCUS_MODE
+        HomeGestureSlot.PINCH_IN -> HomeGestureAction.EDIT_MODE
+    }
+
+    fun resolve(prefs: OrbitPrefs, slot: HomeGestureSlot): HomeGestureAction {
+        val raw = when (slot) {
+            HomeGestureSlot.SWIPE_UP -> prefs.gestureSwipeUp ?: HomeGestureAction.APP_DRAWER
+            HomeGestureSlot.SWIPE_DOWN -> prefs.gestureSwipeDown ?: when (prefs.swipeDownAction) {
+                SwipeDownAction.COMMAND_PALETTE -> HomeGestureAction.COMMAND_PALETTE
+                SwipeDownAction.NOTIFICATION_SHADE -> HomeGestureAction.NOTIFICATION_SHADE
+            }
+            HomeGestureSlot.DOUBLE_TAP -> prefs.gestureDoubleTap ?: if (prefs.doubleTapLock) {
+                HomeGestureAction.LOCK_SCREEN
+            } else {
+                HomeGestureAction.NONE
+            }
+            HomeGestureSlot.TWO_FINGER_DOWN -> prefs.gestureTwoFingerDown ?: HomeGestureAction.QUICK_SETTINGS
+            HomeGestureSlot.TWO_FINGER_UP -> prefs.gestureTwoFingerUp ?: HomeGestureAction.CYCLE_FOCUS_MODE
+            HomeGestureSlot.PINCH_IN -> prefs.gesturePinchIn ?: HomeGestureAction.EDIT_MODE
+        }
+        return if (!OrbitCapabilities.canUseAccessibility && raw in accessibilityActions) {
+            defaultAction(slot)
+        } else {
+            raw
+        }
     }
 
     fun appTargetKey(prefs: OrbitPrefs, slot: HomeGestureSlot): AppKey? =
@@ -80,7 +102,7 @@ object HomeGestureResolver {
 
     fun resetToDefaults(prefs: OrbitPrefs): OrbitPrefs = prefs.copy(
         swipeDownAction = SwipeDownAction.COMMAND_PALETTE,
-        doubleTapLock = true,
+        doubleTapLock = OrbitCapabilities.canUseAccessibility,
         gestureSwipeUp = null,
         gestureSwipeDown = null,
         gestureDoubleTap = null,

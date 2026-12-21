@@ -1,5 +1,6 @@
 package com.orbit.launcher.search
 
+import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.smartspace.FocusTimerParser
 import com.orbit.launcher.smartspace.TimerSlashCommand
 import java.util.Locale
@@ -10,7 +11,8 @@ data class SlashCommandSpec(
     val aliases: List<String>,
     val title: String,
     val subtitle: String,
-    val featuredOrder: Int = Int.MAX_VALUE
+    val featuredOrder: Int = Int.MAX_VALUE,
+    val requiresAccessibility: Boolean = false
 )
 
 /**
@@ -109,7 +111,8 @@ object SlashCommandRegistry {
             aliases = listOf("lock", "sleep"),
             title = "/lock — Lock Screen",
             subtitle = "Biometric-safe lock via Orbit Accessibility",
-            featuredOrder = 4
+            featuredOrder = 4,
+            requiresAccessibility = true
         ),
         SlashCommandSpec(
             commandId = CMD_TOGGLE_EDIT,
@@ -125,28 +128,32 @@ object SlashCommandRegistry {
             aliases = listOf("shade", "notif", "notifications"),
             title = "/shade — Notification Shade",
             subtitle = "Pull down the system notification shade",
-            featuredOrder = 6
+            featuredOrder = 6,
+            requiresAccessibility = true
         ),
         SlashCommandSpec(
             commandId = CMD_QUICK_SETTINGS,
             primarySlash = "/qs",
             aliases = listOf("qs", "quick", "quicksettings", "tiles"),
             title = "/qs — Quick Settings",
-            subtitle = "Expand system Quick Settings tiles"
+            subtitle = "Expand system Quick Settings tiles",
+            requiresAccessibility = true
         ),
         SlashCommandSpec(
             commandId = CMD_RECENTS,
             primarySlash = "/recents",
             aliases = listOf("recents", "overview", "switcher"),
             title = "/recents — Recent Apps",
-            subtitle = "Open Android app switcher"
+            subtitle = "Open Android app switcher",
+            requiresAccessibility = true
         ),
         SlashCommandSpec(
             commandId = CMD_SCREENSHOT,
             primarySlash = "/screenshot",
             aliases = listOf("screenshot", "shot", "capture"),
             title = "/screenshot — Take Screenshot",
-            subtitle = "Capture current screen via Accessibility"
+            subtitle = "Capture current screen via Accessibility",
+            requiresAccessibility = true
         ),
         SlashCommandSpec(
             commandId = CMD_AUDIO_OUTPUT,
@@ -203,6 +210,9 @@ object SlashCommandRegistry {
 
     private val pageNumberRegex = Regex("""^(?:page|p)\s*(\d+)?$""", RegexOption.IGNORE_CASE)
 
+    private fun availableSpecs(): List<SlashCommandSpec> =
+        if (OrbitCapabilities.canUseAccessibility) specs else specs.filterNot { it.requiresAccessibility }
+
     fun isSlashQuery(rawQuery: String): Boolean = rawQuery.trimStart().startsWith("/")
 
     fun match(rawQuery: String, pageCount: Int = 1, limit: Int = 6): List<SearchResult.SystemCommand> {
@@ -210,9 +220,10 @@ object SlashCommandRegistry {
         if (!trimmed.startsWith("/")) return emptyList()
         val body = trimmed.removePrefix("/").trim().lowercase(Locale.US)
         val safePageCount = pageCount.coerceAtLeast(1)
+        val activeSpecs = availableSpecs()
 
         if (body.isEmpty()) {
-            return specs
+            return activeSpecs
                 .filter { it.featuredOrder != Int.MAX_VALUE }
                 .sortedBy { it.featuredOrder }
                 .take(limit)
@@ -248,7 +259,7 @@ object SlashCommandRegistry {
             }
         }
 
-        for (spec in specs) {
+        for (spec in activeSpecs) {
             if (parsedTimer != null &&
                 (spec.commandId == CMD_TIMER_DEFAULT || spec.commandId == CMD_POMO_DEFAULT)
             ) {

@@ -103,5 +103,15 @@ class SettingsHubAndPresetsTest {
         assertTrue(powerCockpit.instantPlaceCardsEnabled)
         assertTrue(powerCockpit.departureCardEnabled)
         assertEquals(base.hiddenApps, powerCockpit.hiddenApps)
+
+        val gatedPowerCockpit = SettingsPresetsEngine.apply(
+            presetId = StarterPresetId.POWER_COCKPIT,
+            current = cleanPixel.copy(edgeFlickEnabled = false, instantPlaceCardsEnabled = false),
+            hasOverlayPermission = false,
+            hasLocationPermission = false
+        )
+        assertFalse(gatedPowerCockpit.edgeFlickEnabled)
+        assertFalse(gatedPowerCockpit.instantPlaceCardsEnabled)
+        assertTrue(gatedPowerCockpit.departureCardEnabled)
     }
 }

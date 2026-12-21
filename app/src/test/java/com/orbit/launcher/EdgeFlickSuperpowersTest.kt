@@ -314,7 +314,7 @@ class EdgeFlickSuperpowersTest {
     }
 
     @Test
-    fun accessibilityIgnoreAndBackupRoundTrip_includeWave1Flags() {
+    fun accessibilityIgnoreAndBackupRoundTrip_includeEdgeAndAccessibilityFlags() {
         val orbitPkg = "com.orbit.launcher"
         assertTrue(
             OrbitAccessibilityService.shouldIgnoreWindowStateEvent(

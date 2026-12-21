@@ -100,7 +100,7 @@ internal class HomeGestureDispatcher(
 
     private fun promptAccessibility(message: String) {
         if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility) {
-            Toast.makeText(context, "Gesture requires full edition accessibility support", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Reassign this gesture in Orbit Settings", Toast.LENGTH_SHORT).show()
             return
         }
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()

@@ -1,12 +1,16 @@
 package com.orbit.launcher
 
 import com.orbit.launcher.core.FocusMode
+import com.orbit.launcher.core.HomeGestureAction
+import com.orbit.launcher.core.HomeGestureResolver
+import com.orbit.launcher.core.HomeGestureSlot
 import com.orbit.launcher.core.OrbitBackupManager
 import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.core.SmartspacePosition
+import com.orbit.launcher.search.SlashCommandRegistry
 import com.orbit.launcher.settings.SettingCapability
 import com.orbit.launcher.settings.SettingsCategory
 import com.orbit.launcher.settings.SettingsPresetsEngine
@@ -125,5 +129,51 @@ class ArchitectureGuardrailTest {
         assertTrue(restored.prefs.edgeFlickEnabled)
         assertTrue(restored.prefs.instantPlaceCardsEnabled)
         assertTrue(restored.prefs.clipboardIntentChipEnabled)
+    }
+
+    @Test
+    fun playEditionExcludesAccessibilitySlashCommandsAndAccessibilityDefaultGestures() {
+        val accessibilitySlashIds = setOf(
+            SlashCommandRegistry.CMD_LOCK,
+            SlashCommandRegistry.CMD_EXPAND_SHADE,
+            SlashCommandRegistry.CMD_QUICK_SETTINGS,
+            SlashCommandRegistry.CMD_RECENTS,
+            SlashCommandRegistry.CMD_SCREENSHOT
+        )
+        try {
+            OrbitCapabilities.overrideForTests(sideloadEnabled = false)
+
+            val featured = SlashCommandRegistry.match("/", pageCount = 2, limit = 20)
+            assertTrue(
+                "Play Edition featured slash commands must exclude Accessibility actions",
+                featured.none { it.commandId in accessibilitySlashIds }
+            )
+            for (query in listOf("/lock", "/qs", "/recents", "/screenshot", "/shade")) {
+                val results = SlashCommandRegistry.match(query, pageCount = 2, limit = 20)
+                assertTrue(
+                    "Play Edition query '$query' must not return Accessibility actions",
+                    results.none { it.commandId in accessibilitySlashIds }
+                )
+            }
+
+            val defaultPrefs = OrbitPrefs()
+            val resetPrefs = HomeGestureResolver.resetToDefaults(defaultPrefs)
+            for (slot in HomeGestureSlot.values()) {
+                assertFalse(
+                    "Play defaultAction($slot) must not use Accessibility",
+                    HomeGestureResolver.defaultAction(slot) in HomeGestureResolver.accessibilityActions
+                )
+                assertFalse(
+                    "Play resolve(OrbitPrefs(), $slot) must not use Accessibility",
+                    HomeGestureResolver.resolve(defaultPrefs, slot) in HomeGestureResolver.accessibilityActions
+                )
+                assertFalse(
+                    "Play resolve(resetToDefaults, $slot) must not use Accessibility",
+                    HomeGestureResolver.resolve(resetPrefs, slot) in HomeGestureResolver.accessibilityActions
+                )
+            }
+        } finally {
+            OrbitCapabilities.resetForTests()
+        }
     }
 }

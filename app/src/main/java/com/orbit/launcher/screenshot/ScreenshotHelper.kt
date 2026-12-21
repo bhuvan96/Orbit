@@ -12,19 +12,22 @@ import android.provider.MediaStore
 import android.util.Size
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.orbit.launcher.core.OrbitCapabilities
 import java.io.File
 
 object ScreenshotHelper {
 
     private const val CLIP_DIR = "clipboard_screenshots"
 
-    fun hasMediaReadPermission(context: Context): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    fun hasMediaReadPermission(context: Context): Boolean {
+        if (!OrbitCapabilities.canUseScreenshotStorage) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
                 PackageManager.PERMISSION_GRANTED
         } else {
             true
         }
+    }
 
     fun hasNotificationPermission(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -37,8 +40,10 @@ object ScreenshotHelper {
     fun hasScreenshotPermissions(context: Context): Boolean =
         hasMediaReadPermission(context) && hasNotificationPermission(context)
 
-    fun hasSilentDeleteAccess(context: Context): Boolean =
-        runCatching { MediaStore.canManageMedia(context) }.getOrDefault(false)
+    fun hasSilentDeleteAccess(context: Context): Boolean {
+        if (!OrbitCapabilities.canUseScreenshotStorage) return false
+        return runCatching { MediaStore.canManageMedia(context) }.getOrDefault(false)
+    }
 
     fun isScreenshotMetadata(
         relativePath: String?,

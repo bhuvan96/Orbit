@@ -337,7 +337,7 @@ class ContextualPlaceAndRadarTest {
     }
 
     @Test
-    fun smartspacePrioritizerAndBoundaryScheduler_emitWave4CardsAndScheduleBoundaries() {
+    fun smartspacePrioritizerAndBoundaryScheduler_emitContextualCardsAndScheduleBoundaries() {
         com.orbit.launcher.core.OrbitCapabilities.overrideForTests(sideloadEnabled = true)
         try {
             val now = 200_000_000L

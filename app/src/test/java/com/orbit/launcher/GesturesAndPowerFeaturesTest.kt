@@ -7,6 +7,7 @@ import com.orbit.launcher.core.HomeGestureResolver
 import com.orbit.launcher.core.HomeGestureSlot
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.OrbitBackupManager
+import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.SwipeDownAction
@@ -186,45 +187,50 @@ class GesturesAndPowerFeaturesTest {
 
     @Test
     fun `home gesture resolver migrates legacy preferences and persists overrides`() {
-        val legacyShade = OrbitPrefs(
-            swipeDownAction = SwipeDownAction.NOTIFICATION_SHADE,
-            doubleTapLock = false
-        )
-        assertEquals(HomeGestureAction.NOTIFICATION_SHADE, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.SWIPE_DOWN))
-        assertEquals(HomeGestureAction.NONE, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.DOUBLE_TAP))
-        assertEquals(HomeGestureAction.QUICK_SETTINGS, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.TWO_FINGER_DOWN))
-        assertEquals(HomeGestureAction.CYCLE_FOCUS_MODE, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.TWO_FINGER_UP))
-        assertEquals(HomeGestureAction.EDIT_MODE, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.PINCH_IN))
+        OrbitCapabilities.overrideForTests(sideloadEnabled = true)
+        try {
+            val legacyShade = OrbitPrefs(
+                swipeDownAction = SwipeDownAction.NOTIFICATION_SHADE,
+                doubleTapLock = false
+            )
+            assertEquals(HomeGestureAction.NOTIFICATION_SHADE, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.SWIPE_DOWN))
+            assertEquals(HomeGestureAction.NONE, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.DOUBLE_TAP))
+            assertEquals(HomeGestureAction.QUICK_SETTINGS, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.TWO_FINGER_DOWN))
+            assertEquals(HomeGestureAction.CYCLE_FOCUS_MODE, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.TWO_FINGER_UP))
+            assertEquals(HomeGestureAction.EDIT_MODE, HomeGestureResolver.resolve(legacyShade, HomeGestureSlot.PINCH_IN))
 
-        val cameraKey = AppKey("com.google.android.GoogleCamera", "com.android.camera.CameraLauncher", 0L)
-        val withCamera = HomeGestureResolver.withGesture(
-            legacyShade,
-            HomeGestureSlot.TWO_FINGER_UP,
-            HomeGestureAction.OPEN_APP,
-            cameraKey
-        )
-        assertEquals(HomeGestureAction.OPEN_APP, HomeGestureResolver.resolve(withCamera, HomeGestureSlot.TWO_FINGER_UP))
-        assertEquals(cameraKey, HomeGestureResolver.appTargetKey(withCamera, HomeGestureSlot.TWO_FINGER_UP))
-        assertEquals(
-            "Open Camera",
-            HomeGestureResolver.actionSummary(withCamera, HomeGestureSlot.TWO_FINGER_UP) { "Camera" }
-        )
+            val cameraKey = AppKey("com.google.android.GoogleCamera", "com.android.camera.CameraLauncher", 0L)
+            val withCamera = HomeGestureResolver.withGesture(
+                legacyShade,
+                HomeGestureSlot.TWO_FINGER_UP,
+                HomeGestureAction.OPEN_APP,
+                cameraKey
+            )
+            assertEquals(HomeGestureAction.OPEN_APP, HomeGestureResolver.resolve(withCamera, HomeGestureSlot.TWO_FINGER_UP))
+            assertEquals(cameraKey, HomeGestureResolver.appTargetKey(withCamera, HomeGestureSlot.TWO_FINGER_UP))
+            assertEquals(
+                "Open Camera",
+                HomeGestureResolver.actionSummary(withCamera, HomeGestureSlot.TWO_FINGER_UP) { "Camera" }
+            )
 
-        // Switching away from OPEN_APP clears target key
-        val switched = HomeGestureResolver.withGesture(withCamera, HomeGestureSlot.TWO_FINGER_UP, HomeGestureAction.TOGGLE_FLASHLIGHT)
-        assertNull(HomeGestureResolver.appTargetKey(switched, HomeGestureSlot.TWO_FINGER_UP))
+            // Switching away from OPEN_APP clears target key
+            val switched = HomeGestureResolver.withGesture(withCamera, HomeGestureSlot.TWO_FINGER_UP, HomeGestureAction.TOGGLE_FLASHLIGHT)
+            assertNull(HomeGestureResolver.appTargetKey(switched, HomeGestureSlot.TWO_FINGER_UP))
 
-        // Reset restores defaults cleanly
-        val reset = HomeGestureResolver.resetToDefaults(switched)
-        assertEquals(HomeGestureAction.COMMAND_PALETTE, HomeGestureResolver.resolve(reset, HomeGestureSlot.SWIPE_DOWN))
-        assertEquals(HomeGestureAction.LOCK_SCREEN, HomeGestureResolver.resolve(reset, HomeGestureSlot.DOUBLE_TAP))
-        assertTrue(reset.gestureAppTargets.isEmpty())
+            // Reset restores defaults cleanly
+            val reset = HomeGestureResolver.resetToDefaults(switched)
+            assertEquals(HomeGestureAction.COMMAND_PALETTE, HomeGestureResolver.resolve(reset, HomeGestureSlot.SWIPE_DOWN))
+            assertEquals(HomeGestureAction.LOCK_SCREEN, HomeGestureResolver.resolve(reset, HomeGestureSlot.DOUBLE_TAP))
+            assertTrue(reset.gestureAppTargets.isEmpty())
 
-        // Focus mode cycle
-        assertEquals(FocusMode.WORK, HomeGestureResolver.nextFocusMode(FocusMode.ALL))
-        assertEquals(FocusMode.PERSONAL, HomeGestureResolver.nextFocusMode(FocusMode.WORK))
-        assertEquals(FocusMode.EVENING, HomeGestureResolver.nextFocusMode(FocusMode.PERSONAL))
-        assertEquals(FocusMode.ALL, HomeGestureResolver.nextFocusMode(FocusMode.EVENING))
+            // Focus mode cycle
+            assertEquals(FocusMode.WORK, HomeGestureResolver.nextFocusMode(FocusMode.ALL))
+            assertEquals(FocusMode.PERSONAL, HomeGestureResolver.nextFocusMode(FocusMode.WORK))
+            assertEquals(FocusMode.EVENING, HomeGestureResolver.nextFocusMode(FocusMode.PERSONAL))
+            assertEquals(FocusMode.ALL, HomeGestureResolver.nextFocusMode(FocusMode.EVENING))
+        } finally {
+            OrbitCapabilities.resetForTests()
+        }
     }
 
     // ── Drawer-to-Home Drop, Pinned Shortcuts, & Backup Round-Trip ───────────

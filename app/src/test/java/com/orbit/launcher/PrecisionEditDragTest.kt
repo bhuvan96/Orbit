@@ -12,7 +12,7 @@ import org.junit.Test
 class PrecisionEditDragTest {
 
     @Test
-    fun phase6TimingAndGeometryConstantsMatchSpec() {
+    fun precisionDragTimingAndGeometryConstantsMatchSpec() {
         assertEquals(0.32f, HomeDragMath.MERGE_CORE_ENTER_FACTOR, 0.0001f)
         assertEquals(0.38f, HomeDragMath.MERGE_CORE_EXIT_FACTOR, 0.0001f)
         assertEquals(720f, HomeDragMath.DEFAULT_SPEED_DEFER_DP_PER_SEC, 0.0001f)

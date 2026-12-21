@@ -1806,7 +1806,9 @@ class EdgePanelOverlay(
 
     private fun openOrbitHome() {
         dismiss(immediate = true)
-        if (!OrbitAccessibilityService.goHome()) {
+        if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
+            !OrbitAccessibilityService.goHome()
+        ) {
             graph.appLauncher.safeStartIntent(
                 Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_HOME)

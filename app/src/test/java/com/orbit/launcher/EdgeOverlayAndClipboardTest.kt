@@ -212,7 +212,7 @@ class EdgeOverlayAndClipboardTest {
     }
 
     @Test
-    fun backupManager_roundTripsWave2PrefsAndSmartFolder() {
+    fun backupManager_roundTripsEdgeOverlayPrefsAndSmartFolder() {
         val smartFolder = WorkspaceItem.Folder(
             id = "smart_1",
             title = "Inbox Zero",

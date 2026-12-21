@@ -260,12 +260,12 @@ class ExpressiveThemeAndBackupTest {
     }
 
     // -------------------------------------------------------------------------
-    // 6. Phase 1 -> Phase 2 Backup Backward Compatibility
+    // 6. Legacy -> Current Backup Backward Compatibility
     // -------------------------------------------------------------------------
 
     @Test
-    fun legacyPhase1BackupDecodesWithPhase2DefaultsAndRoundTrips() {
-        val phase1Json = """
+    fun legacyMinimalBackupDecodesWithCurrentDefaultsAndRoundTrips() {
+        val legacyJson = """
             {
               "version": 1,
               "exportedAtMs": 1730000000000,
@@ -284,8 +284,8 @@ class ExpressiveThemeAndBackupTest {
             }
         """.trimIndent()
 
-        val decoded = OrbitBackupManager.decodeBackup(phase1Json)
-        assertNotNull("Legacy Phase 1 backup must decode cleanly", decoded)
+        val decoded = OrbitBackupManager.decodeBackup(legacyJson)
+        assertNotNull("Legacy backup must decode cleanly", decoded)
         val prefs = decoded!!.prefs
         assertEquals(IconShape.SQUIRCLE, prefs.iconShape)
         assertTrue(prefs.showHomeLabels)
@@ -293,8 +293,8 @@ class ExpressiveThemeAndBackupTest {
         assertTrue(prefs.wallpaperParallaxEnabled)
         assertTrue(prefs.themedIcons)
 
-        // Round-trip Phase 2 customized prefs
-        val phase2Prefs = OrbitPrefs(
+        // Round-trip current customized prefs
+        val currentPrefs = OrbitPrefs(
             iconShape = IconShape.COOKIE_7,
             themedIcons = true,
             autoMonochrome = true,
@@ -302,7 +302,7 @@ class ExpressiveThemeAndBackupTest {
             dockSearchAction = DockSearchAction.SONG_SEARCH,
             wallpaperParallaxEnabled = false
         )
-        val encoded = OrbitBackupManager.encodeBackup(phase2Prefs, OrbitLayout(), emptyList(), nowMs = 1740000000000L)
+        val encoded = OrbitBackupManager.encodeBackup(currentPrefs, OrbitLayout(), emptyList(), nowMs = 1740000000000L)
         val restored = OrbitBackupManager.decodeBackup(encoded)
         assertNotNull(restored)
         assertEquals(IconShape.COOKIE_7, restored!!.prefs.iconShape)
