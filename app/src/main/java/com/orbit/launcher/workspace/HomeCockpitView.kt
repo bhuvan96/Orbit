@@ -47,6 +47,7 @@ import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspaceView
 import com.orbit.launcher.widgets.OrbitWidgetHost
+import com.orbit.launcher.widgets.WidgetStackSwipeMath
 import com.orbit.launcher.widgets.WidgetStackView
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -1455,7 +1456,7 @@ class HomeCockpitView @JvmOverloads constructor(
                                 }
 
                                 // Stacked/scrollable widgets claim vertical swipes cleanly without hijacking taps or horizontal swipes
-                                interceptDownInWidget && abs(dy) > touchSlop * 0.68f && abs(dy) >= abs(dx) * 0.95f -> {
+                                interceptDownInWidget && WidgetStackSwipeMath.shouldInterceptVertical(dx, dy, touchSlop.toFloat()) -> {
                                     touchMode = TouchMode.WIDGET_VERTICAL
                                     cancelGestureDetector(ev)
                                     parent?.requestDisallowInterceptTouchEvent(true)

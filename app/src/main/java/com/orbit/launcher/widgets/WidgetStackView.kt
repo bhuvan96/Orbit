@@ -56,7 +56,7 @@ object WidgetStackSwipeMath {
     fun shouldInterceptVertical(dx: Float, dy: Float, touchSlopPx: Float): Boolean {
         val absDx = abs(dx)
         val absDy = abs(dy)
-        return absDy > touchSlopPx * 0.68f && absDy >= absDx * 0.95f
+        return absDy > touchSlopPx * 0.55f && absDy >= absDx * 0.72f
     }
 
     fun isInSwipeEdgeRail(
@@ -83,7 +83,11 @@ object WidgetStackSwipeMath {
         val distThreshold = (stageHeightPx * 0.14f).coerceIn(minFlickDistancePx * 1.5f, minDistanceCapPx)
         if (absDy >= distThreshold) return true
         val velocityAgrees = (velocityY < 0f && rawDy < 0f) || (velocityY > 0f && rawDy > 0f)
-        return velocityAgrees && abs(velocityY) >= minFlickVelocityPxPerSec && absDy >= minFlickDistancePx
+        if (velocityAgrees && abs(velocityY) >= minFlickVelocityPxPerSec && absDy >= minFlickDistancePx) {
+            return true
+        }
+        val velocityOpposes = (velocityY > 0f && rawDy < 0f) || (velocityY < 0f && rawDy > 0f)
+        return absDy >= minFlickDistancePx * 1.35f && !(velocityOpposes && abs(velocityY) >= minFlickVelocityPxPerSec)
     }
 
     fun shouldCommitQuickFlickOnUp(
@@ -96,7 +100,7 @@ object WidgetStackSwipeMath {
     ): Boolean {
         val absDx = abs(dx)
         val absDy = abs(dy)
-        if (absDy < minFlickDistancePx || absDy < absDx * 0.95f) return false
+        if (absDy < minFlickDistancePx || absDy < absDx * 0.72f) return false
         return shouldCommitSwipe(
             rawDy = dy,
             velocityY = velocityY,
@@ -515,12 +519,12 @@ class WidgetStackView @JvmOverloads constructor(
         val stageW = widgetStage.width.takeIf { it > 0 }?.toFloat() ?: width.toFloat()
         val stageH = widgetStage.height.takeIf { it > 0 }?.toFloat() ?: height.toFloat()
         return WidgetStackSwipeMath.isInSwipeEdgeRail(
-            x = x - widgetStage.left,
-            y = y - widgetStage.top,
+            x = x - (cardContainer.left + widgetStage.left),
+            y = y - (cardContainer.top + widgetStage.top),
             width = stageW,
             height = stageH,
-            rightRailPx = dp(36).toFloat(),
-            verticalEdgePx = dp(18).toFloat()
+            rightRailPx = dp(52).toFloat(),
+            verticalEdgePx = dp(24).toFloat()
         )
     }
 
@@ -528,8 +532,8 @@ class WidgetStackView @JvmOverloads constructor(
         val hostView = activeHostView ?: return false
         if (isInEdgeSwipeRail(downX, downY)) return false
         return hostView.canScrollVerticallyAt(
-            xInHost = downX - widgetStage.left,
-            yInHost = downY - widgetStage.top,
+            xInHost = downX - (cardContainer.left + widgetStage.left),
+            yInHost = downY - (cardContainer.top + widgetStage.top),
             dy = dy.toInt()
         )
     }
@@ -611,7 +615,7 @@ class WidgetStackView @JvmOverloads constructor(
                         dy = dy,
                         velocityY = vy,
                         stageHeightPx = stageH,
-                        minDistanceCapPx = dp(18).toFloat(),
+                        minDistanceCapPx = dp(14).toFloat(),
                         minFlickDistancePx = dp(10).toFloat()
                     )
                 activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -755,14 +759,15 @@ class WidgetStackView @JvmOverloads constructor(
                 trackingSwipe = false
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (!wasTracking) {
-                    val commitFastFlick = WidgetStackSwipeMath.shouldCommitQuickFlickOnUp(
-                        dx = dx,
-                        dy = rawDy,
-                        velocityY = vy,
-                        stageHeightPx = stageH,
-                        minDistanceCapPx = dp(18).toFloat(),
-                        minFlickDistancePx = dp(10).toFloat()
-                    )
+                    val commitFastFlick = !canActiveWidgetScrollForSwipe(rawDy) &&
+                        WidgetStackSwipeMath.shouldCommitQuickFlickOnUp(
+                            dx = dx,
+                            dy = rawDy,
+                            velocityY = vy,
+                            stageHeightPx = stageH,
+                            minDistanceCapPx = dp(14).toFloat(),
+                            minFlickDistancePx = dp(10).toFloat()
+                        )
                     if (commitFastFlick) {
                         cycleBy(if (rawDy < 0f) 1 else -1, interactiveIncoming = false)
                     }
@@ -773,7 +778,7 @@ class WidgetStackView @JvmOverloads constructor(
                     rawDy = rawDy,
                     velocityY = vy,
                     stageHeightPx = stageH,
-                    minDistanceCapPx = dp(18).toFloat(),
+                    minDistanceCapPx = dp(14).toFloat(),
                     minFlickDistancePx = dp(8).toFloat()
                 )
                 if (shouldFlip) {

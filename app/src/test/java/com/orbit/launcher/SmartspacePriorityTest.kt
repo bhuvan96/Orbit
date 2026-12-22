@@ -671,10 +671,12 @@ class SmartspacePriorityTest {
         // User started swiping left then pulled back right -> velocity disagrees -> do not commit
         assertFalse(SmartspaceSwipeMath.shouldCommitSwipe(dx = -34f, velocityX = 600f, minDistancePx = 66f, minFlickDistancePx = 30f))
 
-        // WidgetStack vertical swipe math: intentional vertical swipes intercept, while tap jitter and horizontal diagonals do not
+        // WidgetStack vertical swipe math: intentional vertical swipes (including natural thumb arcs) intercept,
+        // while tap jitter and horizontal diagonals do not
         assertTrue(WidgetStackSwipeMath.shouldInterceptVertical(dx = 16f, dy = -18f, touchSlopPx = 24f))
+        assertTrue(WidgetStackSwipeMath.shouldInterceptVertical(dx = 20f, dy = -18f, touchSlopPx = 24f))
         assertFalse(WidgetStackSwipeMath.shouldInterceptVertical(dx = 2f, dy = -12f, touchSlopPx = 24f))
-        assertFalse(WidgetStackSwipeMath.shouldInterceptVertical(dx = 24f, dy = -18f, touchSlopPx = 24f))
+        assertFalse(WidgetStackSwipeMath.shouldInterceptVertical(dx = 28f, dy = -16f, touchSlopPx = 24f))
         assertFalse(WidgetStackSwipeMath.shouldInterceptVertical(dx = 30f, dy = -12f, touchSlopPx = 24f))
         assertTrue(
             WidgetStackSwipeMath.shouldCommitSwipe(
@@ -691,6 +693,16 @@ class SmartspacePriorityTest {
                 velocityY = 0f,
                 stageHeightPx = 540f,
                 minDistanceCapPx = 66f,
+                minFlickDistancePx = 24f
+            )
+        )
+        // Short confident swipe with lift-off deceleration still commits
+        assertTrue(
+            WidgetStackSwipeMath.shouldCommitSwipe(
+                rawDy = -36f,
+                velocityY = 0f,
+                stageHeightPx = 540f,
+                minDistanceCapPx = 54f,
                 minFlickDistancePx = 24f
             )
         )

@@ -15,8 +15,12 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.widget.AbsListView
+import android.widget.AdapterViewAnimator
 import android.widget.FrameLayout
 import android.widget.RemoteViews
+import android.widget.ScrollView
+import androidx.core.view.ScrollingView
 import com.orbit.launcher.core.OrbitUi
 import kotlin.math.abs
 
@@ -236,9 +240,12 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
         return hasVerticallyScrollableDescendantAt(this, xInHost, yInHost, -dy)
     }
 
+    private fun isScrollableVerticalContainer(view: View): Boolean =
+        view is AbsListView || view is ScrollView || view is AdapterViewAnimator || view is ScrollingView
+
     private fun hasVerticallyScrollableDescendant(view: View, scrollDirection: Int): Boolean {
         if (view.visibility != VISIBLE) return false
-        if (view !== this && view.canScrollVertically(scrollDirection)) {
+        if (view !== this && isScrollableVerticalContainer(view) && view.canScrollVertically(scrollDirection)) {
             return true
         }
         if (view is ViewGroup) {
@@ -258,7 +265,7 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
         scrollDirection: Int
     ): Boolean {
         if (view.visibility != VISIBLE) return false
-        if (view !== this && view.canScrollVertically(scrollDirection)) {
+        if (view !== this && isScrollableVerticalContainer(view) && view.canScrollVertically(scrollDirection)) {
             return true
         }
         if (view is ViewGroup) {
