@@ -493,6 +493,22 @@ class SmartspaceMindfulKeepActiveTest {
             )
         )
 
+        // 8b. Stock system launcher / Recents overview -> never intercepted by Mindful Pause
+        assertFalse(
+            MindfulTimerPolicy.shouldInterceptForegroundApp(
+                foregroundPackage = "com.google.android.apps.nexuslauncher",
+                orbitPackage = orbitPkg,
+                mindfulPackages = mindful + "com.google.android.apps.nexuslauncher",
+                activeSession = null,
+                sessionLeftAtMs = 0L,
+                untimedPassPackage = null,
+                untimedPassLeftAtMs = 0L,
+                keepActivePackage = null,
+                canDrawOverlays = true,
+                nowMs = now
+            )
+        )
+
         // 8. Without Display Over Other Apps permission -> never attempts overlay interception
         assertFalse(
             MindfulTimerPolicy.shouldInterceptForegroundApp(
@@ -731,6 +747,15 @@ class SmartspaceMindfulKeepActiveTest {
             OrbitAccessibilityService.shouldIgnoreWindowStateEvent(
                 packageName = "com.google.android.as",
                 className = "android.widget.FrameLayout",
+                orbitPackage = orbitPkg
+            )
+        )
+
+        // Stock Pixel Launcher / Recents overview must be ignored so opening Recents never triggers Mindful Pause
+        assertTrue(
+            OrbitAccessibilityService.shouldIgnoreWindowStateEvent(
+                packageName = "com.google.android.apps.nexuslauncher",
+                className = "com.android.quickstep.RecentsActivity",
                 orbitPackage = orbitPkg
             )
         )

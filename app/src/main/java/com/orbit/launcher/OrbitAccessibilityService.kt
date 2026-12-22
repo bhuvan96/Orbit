@@ -127,6 +127,25 @@ class OrbitAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        /**
+         * Stock system launchers / Recents overview providers that surface when opening Android
+         * Recents or system gestures. Ignored here so Recents transitions never trigger Mindful Pause,
+         * Compulsive Check Guard, or corrupt Cmd+Tab / Keep-Active foreground tracking.
+         */
+        internal val SYSTEM_LAUNCHER_RECENTS_PACKAGES = setOf(
+            "com.google.android.apps.nexuslauncher",
+            "com.android.launcher3",
+            "com.android.launcher",
+            "com.sec.android.app.launcher",
+            "com.oneplus.launcher",
+            "com.nothing.launcher",
+            "com.miui.home",
+            "com.oppo.launcher",
+            "com.motorola.launcher3",
+            "com.sonymobile.home",
+            "com.asus.launcher"
+        )
+
         private val IGNORED_OVERLAY_PACKAGES = setOf(
             "android",
             "com.android.systemui",
@@ -135,7 +154,7 @@ class OrbitAccessibilityService : AccessibilityService() {
             "com.google.android.inputmethod.latin",
             "com.samsung.android.honeyboard",
             "com.android.inputmethod.latin"
-        )
+        ) + SYSTEM_LAUNCHER_RECENTS_PACKAGES
 
         /**
          * Filters out transient system overlays (rotation, Screen Attention, IME, SystemUI)

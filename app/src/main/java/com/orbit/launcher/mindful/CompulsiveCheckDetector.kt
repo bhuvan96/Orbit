@@ -1,5 +1,6 @@
 package com.orbit.launcher.mindful
 
+import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
 
 data class AutoMindfulTrigger(
@@ -189,6 +190,6 @@ class CompulsiveCheckDetector {
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
             "com.android.vending"
-        )
+        ) + OrbitAccessibilityService.SYSTEM_LAUNCHER_RECENTS_PACKAGES
     }
 }

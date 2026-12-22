@@ -21,6 +21,7 @@ import com.orbit.launcher.smartspace.NavigationDestinationMemory
 import com.orbit.launcher.smartspace.NearbyBrandHit
 import com.orbit.launcher.smartspace.NotificationPriority
 import com.orbit.launcher.smartspace.NotificationSnapshot
+import com.orbit.launcher.smartspace.PassImageCropper
 import com.orbit.launcher.smartspace.PassiveLocationFix
 import com.orbit.launcher.smartspace.PickupCodeRadarEngine
 import com.orbit.launcher.smartspace.PlaceMatchReason
@@ -739,5 +740,40 @@ class ContextualPlaceAndRadarTest {
                 nowMs = now
             )
         )
+    }
+
+    @Test
+    fun passImageCropper_isolatesCenteredQrRegionAndReturnsNullForUniformImage() {
+        val w = 180
+        val h = 320
+        val uniform = ByteArray(w * h) { 40.toByte() }
+        assertNull(PassImageCropper.detectCodeRegion(uniform, w, h))
+
+        // Dark background (~30) + tiny status bar activity + centered checkerboard QR block (x=42..138, y=100..196)
+        val screen = ByteArray(w * h) { 30.toByte() }
+        // Status bar text simulation in top 6% (must be skipped by ROI)
+        for (y in 4 until 16) {
+            for (x in 10 until 170) {
+                screen[y * w + x] = if (((x / 2) + (y / 2)) % 2 == 0) 240.toByte() else 20.toByte()
+            }
+        }
+        // Centered QR block
+        val qrLeft = 42
+        val qrTop = 100
+        val qrRight = 138
+        val qrBottom = 196
+        for (y in qrTop until qrBottom) {
+            for (x in qrLeft until qrRight) {
+                val cell = (((x - qrLeft) / 3) + ((y - qrTop) / 3)) % 2
+                screen[y * w + x] = if (cell == 0) 250.toByte() else 10.toByte()
+            }
+        }
+
+        val box = PassImageCropper.detectCodeRegion(screen, w, h)
+        assertNotNull("Expected PassImageCropper to detect centered QR block", box)
+        assertTrue("Expected crop left near QR region (${box!!.left})", box.left <= qrLeft + 4 && box.left >= 20)
+        assertTrue("Expected crop top below status bar (${box.top})", box.top >= 24 && box.top <= qrTop + 4)
+        assertTrue("Expected crop right to cover QR region (${box.right})", box.right >= qrRight - 4)
+        assertTrue("Expected crop bottom to cover QR region (${box.bottom})", box.bottom >= qrBottom - 4)
     }
 }

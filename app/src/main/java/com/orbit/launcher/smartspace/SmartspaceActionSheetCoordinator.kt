@@ -1,16 +1,20 @@
 package com.orbit.launcher.smartspace
 
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.CalendarContract
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -25,8 +29,13 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.orbit.launcher.AppGraph
 import com.orbit.launcher.R
+import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
@@ -39,6 +48,8 @@ import com.orbit.launcher.screenshot.FreshScreenshotItem
 import com.orbit.launcher.screenshot.ScreenshotActionReceiver
 import com.orbit.launcher.screenshot.ScreenshotDeleteActivity
 import com.orbit.launcher.screenshot.ScreenshotHelper
+import com.orbit.launcher.ui.OrbitRadii
+import com.orbit.launcher.ui.OrbitSpacing
 import com.orbit.launcher.ui.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -409,28 +420,11 @@ internal class SmartspaceActionSheetCoordinator(
         val graph = host.graph
         when (place.actionType) {
             PlaceCardActionType.APP -> {
-                val pkg = place.targetPackage.trim()
-                if (pkg.isNotEmpty() && place.targetShortcutId.isNotBlank()) {
-                    if (graph.appLauncher.launchPackageShortcut(pkg, place.targetShortcutId)) {
-                        return
-                    }
-                }
-                val entry = graph.catalog.snapshot.value.apps.firstOrNull { it.key.packageName == pkg }
-                if (entry != null) {
-                    graph.appLauncher.launch(entry)
-                } else if (pkg.isNotEmpty()) {
-                    val launched = runCatching {
-                        val intent = activity.packageManager.getLaunchIntentForPackage(pkg)
-                            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return@runCatching false
-                        activity.startActivity(intent)
-                        true
-                    }.getOrDefault(false)
-                    if (!launched) {
-                        Toast.makeText(activity, "App not installed: $pkg", Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    Toast.makeText(activity, "No app configured for ${place.name}", Toast.LENGTH_SHORT).show()
-                }
+                launchPlaceApp(
+                    pkg = place.targetPackage,
+                    shortcutId = place.targetShortcutId,
+                    placeName = place.name
+                )
             }
             PlaceCardActionType.QR_TEXT -> {
                 if (place.qrContent.isBlank()) {
@@ -440,7 +434,9 @@ internal class SmartspaceActionSheetCoordinator(
                 showFullBrightnessPassDialog(
                     title = place.name,
                     subtitle = place.subtitle.ifBlank { "Offline Full-Brightness Pass" },
-                    qrContent = place.qrContent
+                    qrContent = place.qrContent,
+                    targetPackage = place.targetPackage,
+                    targetShortcutId = place.targetShortcutId
                 )
             }
             PlaceCardActionType.PASS_IMAGE -> {
@@ -451,9 +447,43 @@ internal class SmartspaceActionSheetCoordinator(
                 showFullBrightnessPassDialog(
                     title = place.name,
                     subtitle = place.subtitle.ifBlank { "Offline Full-Brightness Pass" },
-                    imageFileName = place.passImageFileName
+                    imageFileName = place.passImageFileName,
+                    targetPackage = place.targetPackage,
+                    targetShortcutId = place.targetShortcutId
                 )
             }
+        }
+    }
+
+    private fun launchPlaceApp(
+        pkg: String,
+        shortcutId: String = "",
+        placeName: String = ""
+    ) {
+        val activity = host.activity
+        val graph = host.graph
+        val cleanPkg = pkg.trim()
+        if (cleanPkg.isNotEmpty() && shortcutId.isNotBlank()) {
+            if (graph.appLauncher.launchPackageShortcut(cleanPkg, shortcutId)) {
+                return
+            }
+        }
+        val entry = graph.catalog.snapshot.value.apps.firstOrNull { it.key.packageName == cleanPkg }
+        if (entry != null) {
+            graph.appLauncher.launch(entry)
+        } else if (cleanPkg.isNotEmpty()) {
+            val launched = runCatching {
+                val intent = activity.packageManager.getLaunchIntentForPackage(cleanPkg)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return@runCatching false
+                activity.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (!launched) {
+                Toast.makeText(activity, "App not installed: $cleanPkg", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val label = placeName.ifBlank { "this pass" }
+            Toast.makeText(activity, "No app configured for $label", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -463,7 +493,8 @@ internal class SmartspaceActionSheetCoordinator(
             title = "${item.appLabel} • ${item.kindLabel}",
             subtitle = item.summary,
             qrContent = item.code,
-            giantCode = item.code
+            giantCode = item.code,
+            targetPackage = item.packageName
         )
     }
 
@@ -473,37 +504,95 @@ internal class SmartspaceActionSheetCoordinator(
         qrContent: String? = null,
         imageFileName: String? = null,
         imageUri: Uri? = null,
-        giantCode: String? = null
+        giantCode: String? = null,
+        targetPackage: String = "",
+        targetShortcutId: String = ""
     ) {
         val activity = host.activity
         val palette = OrbitTheme.resolve(activity)
-        val container = LinearLayout(activity).apply {
+        val hasImagePass = !imageFileName.isNullOrBlank() || imageUri != null
+
+        val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(activity.dp(20), activity.dp(16), activity.dp(20), activity.dp(10))
+            setBackgroundColor(Color.BLACK)
         }
+
+        // 1. Header Bar
+        val topBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(14), dp(14), dp(10))
+        }
+        val titleCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(TextView(activity).apply {
+            text = title
+            textSize = 22f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        })
         if (subtitle.isNotBlank()) {
-            container.addView(TextView(activity).apply {
+            titleCol.addView(TextView(activity).apply {
                 text = subtitle
                 textSize = 13f
-                setTextColor(palette.onSurfaceVariant)
-                gravity = Gravity.CENTER
-                setPadding(0, 0, 0, dp(10))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(Color.argb(185, 255, 255, 255))
+                setPadding(0, dp(2), 0, 0)
             })
         }
+        topBar.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(12)
+        })
+
+        lateinit var dialogRef: Dialog
+        val closeBtn = FrameLayout(activity).apply {
+            contentDescription = "Close pass viewer"
+            isClickable = true
+            isFocusable = true
+            background = OrbitUi.rippleCard(
+                fillColor = Color.argb(46, 255, 255, 255),
+                radiusPx = dp(24).toFloat(),
+                palette = palette
+            )
+            addView(ImageView(activity).apply {
+                setImageDrawable(ContextCompat.getDrawable(activity, R.drawable.ic_close))
+                setColorFilter(Color.WHITE)
+            }, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticPreset.TAP)
+                dialogRef.dismiss()
+            }
+        }
+        topBar.addView(
+            closeBtn,
+            LinearLayout.LayoutParams(dp(OrbitSpacing.MIN_TOUCH_DP), dp(OrbitSpacing.MIN_TOUCH_DP))
+        )
+        root.addView(topBar)
+
+        // 2. Center Stage (fills remaining height cleanly)
+        val stage = FrameLayout(activity).apply {
+            setPadding(dp(16), dp(8), dp(16), dp(12))
+        }
+        val stageCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+
         if (!giantCode.isNullOrBlank()) {
-            container.addView(TextView(activity).apply {
+            stageCol.addView(TextView(activity).apply {
                 text = giantCode
-                textSize = 34f
+                textSize = 36f
                 typeface = Typeface.create("monospace", Typeface.BOLD)
                 letterSpacing = 0.08f
-                setTextColor(palette.onSurface)
+                setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
-                setPadding(dp(12), dp(8), dp(12), dp(12))
+                setPadding(dp(12), dp(4), dp(12), dp(18))
             })
         }
 
-        val qrSize = activity.dp(220)
+        val qrSize = dp(280)
         var qrBitmap: Bitmap? = null
         if (!qrContent.isNullOrBlank()) {
             val matrix = QrCodeEncoder.encode(qrContent)
@@ -511,77 +600,231 @@ internal class SmartspaceActionSheetCoordinator(
                 qrBitmap = QrCodeEncoder.renderBitmap(matrix, qrSize)
             }
         }
-        val qrImage = if (qrBitmap != null) {
-            ImageView(activity).apply {
-                setImageBitmap(qrBitmap)
-                setBackgroundColor(android.graphics.Color.WHITE)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-            }.also { iv ->
-                container.addView(iv, LinearLayout.LayoutParams(qrSize, qrSize))
+        val qrCard = if (qrBitmap != null) {
+            FrameLayout(activity).apply {
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(24).toFloat()
+                    setColor(Color.WHITE)
+                }
+                addView(ImageView(activity).apply {
+                    setImageBitmap(qrBitmap)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, FrameLayout.LayoutParams(qrSize, qrSize, Gravity.CENTER))
+            }.also { card ->
+                stageCol.addView(card, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ))
             }
         } else {
             null
         }
 
-        var passBitmap: Bitmap? = null
-        val passImageView = if (!imageFileName.isNullOrBlank() || imageUri != null) {
-            ImageView(activity).apply {
+        var fullPassBitmap: Bitmap? = null
+        var croppedPassBitmap: Bitmap? = null
+        var showingCropped = false
+        var passCardView: FrameLayout? = null
+        var passImageView: ImageView? = null
+        var fullImageView: ImageView? = null
+        var modeToggleBtn: TextView? = null
+
+        fun updatePassDisplay() {
+            val cropped = croppedPassBitmap
+            val full = fullPassBitmap
+            val useCropped = showingCropped && cropped != null
+            if (useCropped) {
+                passCardView?.visibility = View.VISIBLE
+                fullImageView?.visibility = View.GONE
+                passImageView?.setImageBitmap(cropped)
+                modeToggleBtn?.text = "Full Screen"
+            } else {
+                passCardView?.visibility = View.GONE
+                fullImageView?.visibility = if (full != null) View.VISIBLE else View.GONE
+                fullImageView?.setImageBitmap(full)
+                modeToggleBtn?.text = "Focus QR"
+            }
+            modeToggleBtn?.visibility = if (cropped != null) View.VISIBLE else View.GONE
+        }
+
+        if (hasImagePass) {
+            val cropView = ImageView(activity).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 adjustViewBounds = true
-            }.also { iv ->
-                container.addView(
-                    iv,
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, activity.dp(320)).apply {
-                        topMargin = if (qrImage != null) activity.dp(10) else 0
-                    }
+            }
+            passImageView = cropView
+            val cropCard = FrameLayout(activity).apply {
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(24).toFloat()
+                    setColor(Color.WHITE)
+                }
+                visibility = View.GONE
+                addView(
+                    cropView,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER
+                    )
                 )
             }
-        } else {
-            null
+            passCardView = cropCard
+            stageCol.addView(
+                cropCard,
+                LinearLayout.LayoutParams(dp(320), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (qrCard != null) topMargin = dp(14)
+                }
+            )
+
+            val edgeToEdgeView = ImageView(activity).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(20).toFloat())
+                    }
+                }
+                clipToOutline = true
+                visibility = View.GONE
+            }
+            fullImageView = edgeToEdgeView
+            stageCol.addView(
+                edgeToEdgeView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                ).apply {
+                    if (qrCard != null) topMargin = dp(14)
+                }
+            )
+        }
+
+        stage.addView(
+            stageCol,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        )
+        root.addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // 3. Bottom Action Pill Bar
+        val bottomBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(16))
+        }
+
+        fun makeBottomPill(label: String, primary: Boolean, onClick: () -> Unit): TextView {
+            return TextView(activity).apply {
+                text = label
+                textSize = 13.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                minHeight = dp(OrbitSpacing.MIN_TOUCH_DP)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(if (primary) palette.onPrimaryContainer else Color.WHITE)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = OrbitUi.rippleCard(
+                    fillColor = if (primary) palette.primaryContainer else Color.argb(46, 255, 255, 255),
+                    radiusPx = dp(OrbitRadii.PILL).toFloat(),
+                    palette = palette
+                )
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    onClick()
+                }
+            }
+        }
+
+        val barButtons = ArrayList<TextView>(4)
+        if (hasImagePass) {
+            val toggleBtn = makeBottomPill("Full Screen", primary = false) {
+                showingCropped = !showingCropped
+                updatePassDisplay()
+            }.apply { visibility = View.GONE }
+            modeToggleBtn = toggleBtn
+            barButtons += toggleBtn
         }
 
         val copyValue = giantCode ?: qrContent
-        val builder = AlertDialog.Builder(activity)
-            .setTitle(title)
-            .setView(container)
-            .setPositiveButton("Done", null)
         if (!copyValue.isNullOrBlank()) {
-            builder.setNeutralButton("Copy") { _, _ ->
+            barButtons += makeBottomPill("Copy", primary = false) {
                 activity.getSystemService(ClipboardManager::class.java)
                     ?.setPrimaryClip(ClipData.newPlainText(title, copyValue))
                 Toast.makeText(activity, "Copied $copyValue", Toast.LENGTH_SHORT).show()
             }
         }
-        val dialog = builder.create()
+
+        val cleanTargetPkg = targetPackage.trim()
+        if (cleanTargetPkg.isNotEmpty()) {
+            barButtons += makeBottomPill("Open App", primary = false) {
+                dialogRef.dismiss()
+                launchPlaceApp(cleanTargetPkg, targetShortcutId, title)
+            }
+        }
+
+        barButtons += makeBottomPill("Done", primary = true) {
+            dialogRef.dismiss()
+        }
+
+        barButtons.forEachIndexed { idx, btn ->
+            bottomBar.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < barButtons.lastIndex) marginEnd = dp(8)
+            })
+        }
+        root.addView(bottomBar)
+
+        val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dialogRef = dialog
+        dialog.setContentView(root)
         dialog.window?.let { win ->
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            WindowCompat.setDecorFitsSystemWindows(win, false)
             val attrs = win.attributes
             attrs.screenBrightness = 1.0f
             win.attributes = attrs
         }
-        if (passImageView != null) {
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
+        if (hasImagePass) {
             host.scope.launch {
-                val bmp = withContext(Dispatchers.IO) {
-                    when {
-                        !imageFileName.isNullOrBlank() -> PlacePassStore.loadPassBitmap(activity, imageFileName, maxPx = 1200)
-                        imageUri != null -> ScreenshotHelper.loadThumbnail(activity, imageUri, maxPx = 1200)
+                val loadedPair = withContext(Dispatchers.IO) {
+                    val full = when {
+                        !imageFileName.isNullOrBlank() -> PlacePassStore.loadPassBitmap(activity, imageFileName, maxPx = 1600)
+                        imageUri != null -> ScreenshotHelper.loadThumbnail(activity, imageUri, maxPx = 1600)
                         else -> null
                     }
+                    val cropped = full?.let { PassImageCropper.cropPassCodeBitmap(it) }
+                    full to cropped
                 }
-                if (bmp != null && dialog.isShowing) {
-                    passBitmap = bmp
-                    passImageView.setImageBitmap(bmp)
-                } else if (bmp != null && !bmp.isRecycled) {
-                    bmp.recycle()
+                val (full, cropped) = loadedPair
+                if (dialog.isShowing) {
+                    fullPassBitmap = full
+                    croppedPassBitmap = cropped
+                    showingCropped = cropped != null
+                    updatePassDisplay()
+                } else {
+                    cropped?.takeIf { !it.isRecycled && it !== full }?.recycle()
+                    full?.takeIf { !it.isRecycled }?.recycle()
                 }
             }
         }
+
         dialog.setOnDismissListener {
-            qrImage?.setImageDrawable(null)
-            passImageView?.setImageDrawable(null)
             qrBitmap?.takeIf { !it.isRecycled }?.recycle()
-            passBitmap?.takeIf { !it.isRecycled }?.recycle()
+            croppedPassBitmap?.takeIf { !it.isRecycled && it !== fullPassBitmap }?.recycle()
+            fullPassBitmap?.takeIf { !it.isRecycled }?.recycle()
             qrBitmap = null
-            passBitmap = null
+            croppedPassBitmap = null
+            fullPassBitmap = null
         }
         dialog.show()
     }

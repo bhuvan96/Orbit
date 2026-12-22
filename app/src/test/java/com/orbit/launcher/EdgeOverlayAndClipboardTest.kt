@@ -195,6 +195,14 @@ class EdgeOverlayAndClipboardTest {
         assertTrue(ig in detector.activePackages(nowMs = 305_000L))
         assertNotNull(detector.activeReason(ig, nowMs = 305_000L))
 
+        // Stock system launcher / Recents provider must never trigger Compulsive Check Guard even after rapid checks
+        repeat(6) { i ->
+            val t = 400_000L + i * 25_000L
+            detector.recordForeground("com.google.android.apps.nexuslauncher", t, true, orbit, hidden, emptySet(), 3)
+            detector.recordForeground(orbit, t + 4_000L, true, orbit, hidden, emptySet(), 3)
+        }
+        assertFalse("com.google.android.apps.nexuslauncher" in detector.activePackages(nowMs = 560_000L))
+
         // Exempt utility app (Settings) must never trigger even after 4 quick opens
         repeat(4) { i ->
             val t = 400_000L + i * 30_000L

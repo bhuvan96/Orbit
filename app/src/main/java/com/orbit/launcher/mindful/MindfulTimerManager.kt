@@ -119,6 +119,7 @@ object MindfulTimerPolicy {
     ): Boolean {
         if (!canDrawOverlays) return false
         if (foregroundPackage.isBlank() || foregroundPackage == orbitPackage) return false
+        if (foregroundPackage in OrbitAccessibilityService.SYSTEM_LAUNCHER_RECENTS_PACKAGES) return false
         if (foregroundPackage !in mindfulPackages) return false
         if (foregroundPackage == keepActivePackage) return false
         if (activeSession != null &&
