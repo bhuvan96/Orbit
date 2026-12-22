@@ -1410,7 +1410,7 @@ class FeedPaneView @JvmOverloads constructor(
     private fun renderDeviceStrip() {
         statusStrip.removeAllViews()
         if (batteryPct >= 0) {
-            val label = if (isCharging) "Pixel $batteryPct% • Charging" else "Pixel $batteryPct%"
+            val label = if (isCharging) "Phone $batteryPct% • Charging" else "Phone $batteryPct%"
             statusStrip.addView(buildStatusPill(R.drawable.ic_battery, label))
         }
         btDevices.forEach { dev ->

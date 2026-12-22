@@ -17,6 +17,7 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.core.PhoneMetricsEngine
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -25,8 +26,8 @@ import kotlin.math.roundToInt
  * Slim translucent overlay edge pill (`18dp` touch target wrapping a `4dp` visual pill)
  * anchored to the right or left screen edge.
  *
- * Registers system gesture exclusion strictly on its own bounding box so Pixel's native Back
- * gesture keeps working smoothly everywhere else along the screen edge.
+ * Registers bounded (`<= 200dp`) system gesture exclusion strictly on its own bounding box
+ * so Android's native Back gesture keeps working smoothly everywhere else along the screen edge.
  */
 class EdgeFlickHandleView(
     context: Context,
@@ -77,22 +78,27 @@ class EdgeFlickHandleView(
         )
     }
 
+    private var curvedEdgeInsetDp: Int = 0
+
     fun applyVisuals(
         palette: OrbitPalette,
         side: EdgeSide,
         opacityPercent: Int,
-        cmdTabEnabled: Boolean = true
+        cmdTabEnabled: Boolean = true,
+        curvedEdgeInsetDp: Int = 0
     ) {
         val nextAlpha = (EdgeFlickPolicy.clampOpacityPercent(opacityPercent) / 100f).coerceIn(0.20f, 0.92f)
         val fillBase = blendColors(palette.onSurface, palette.primary, 0.35f)
         val fillColor = (0xE8 shl 24) or (fillBase and 0x00FFFFFF)
         val strokeBase = if (palette.isNightMode) palette.outlineVariant else palette.surface
         val strokeColor = (0x70 shl 24) or (strokeBase and 0x00FFFFFF)
+        val safeInsetDp = curvedEdgeInsetDp.coerceIn(0, 8)
 
         if (hasAppliedVisuals &&
             currentSide == side &&
             restingAlpha == nextAlpha &&
             this.cmdTabEnabled == cmdTabEnabled &&
+            this.curvedEdgeInsetDp == safeInsetDp &&
             lastAppliedFillColor == fillColor &&
             lastAppliedStrokeColor == strokeColor
         ) {
@@ -102,6 +108,7 @@ class EdgeFlickHandleView(
         hasAppliedVisuals = true
         currentSide = side
         this.cmdTabEnabled = cmdTabEnabled
+        this.curvedEdgeInsetDp = safeInsetDp
         restingAlpha = nextAlpha
         lastAppliedFillColor = fillColor
         lastAppliedStrokeColor = strokeColor
@@ -111,8 +118,9 @@ class EdgeFlickHandleView(
 
         val lp = pillView.layoutParams as LayoutParams
         val desiredGravity = (if (side == EdgeSide.RIGHT) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
-        val desiredEnd = if (side == EdgeSide.RIGHT) dp(2) else 0
-        val desiredStart = if (side == EdgeSide.LEFT) dp(2) else 0
+        val edgeMarginPx = dp(2 + safeInsetDp)
+        val desiredEnd = if (side == EdgeSide.RIGHT) edgeMarginPx else 0
+        val desiredStart = if (side == EdgeSide.LEFT) edgeMarginPx else 0
         if (lp.gravity != desiredGravity || lp.marginEnd != desiredEnd || lp.marginStart != desiredStart) {
             lp.gravity = desiredGravity
             lp.marginEnd = desiredEnd
@@ -120,6 +128,7 @@ class EdgeFlickHandleView(
             pillView.layoutParams = lp
         }
         pillView.alpha = restingAlpha
+        updateGestureExclusion()
     }
 
     fun pulseHighlight() {
@@ -141,10 +150,31 @@ class EdgeFlickHandleView(
         mainHandler.postDelayed(restorePulseRunnable, 450L)
     }
 
+    /**
+     * Re-applies bounded system gesture exclusion (clamped strictly <= 200dp per Android's cap)
+     * whenever the handle's vertical position, height, or side changes.
+     */
+    fun updateGestureExclusion() {
+        if (width <= 0 || height <= 0) return
+        val clampedH = PhoneMetricsEngine.clampGestureExclusionHeightPx(height, density)
+        val topOffset = ((height - clampedH) / 2).coerceAtLeast(0)
+        ViewCompat.setSystemGestureExclusionRects(
+            this,
+            listOf(Rect(0, topOffset, width, topOffset + clampedH))
+        )
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            updateGestureExclusion()
+        }
+    }
+
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         if (width > 0 && height > 0) {
-            ViewCompat.setSystemGestureExclusionRects(this, listOf(Rect(0, 0, width, height)))
+            updateGestureExclusion()
         }
     }
 

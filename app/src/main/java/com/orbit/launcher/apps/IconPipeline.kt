@@ -396,9 +396,30 @@ class IconPipeline(
                 copyFg.draw(rawCanvas)
             }
         } else {
+            // Legacy / OEM pre-masked icons often carry oversized transparent margins; render at working
+            // size and normalize visible alpha bounds so they match adaptive icon visual weight.
             val copy = rawDrawable.constantState?.newDrawable(context.resources)?.mutate() ?: rawDrawable.mutate()
+            val probe = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+            val probeCanvas = Canvas(probe)
             copy.setBounds(0, 0, safeSize, safeSize)
-            copy.draw(rawCanvas)
+            copy.draw(probeCanvas)
+            val normBounds = findVisibleAlphaBounds(probe)
+            val contentW = normBounds.width()
+            val contentH = normBounds.height()
+            val maxDim = maxOf(contentW, contentH)
+            if (maxDim > 0 && maxDim < (safeSize * 0.84f).roundToInt()) {
+                val targetSpan = (safeSize * 0.88f)
+                val scale = (targetSpan / maxDim.toFloat()).coerceIn(1f, 1.45f)
+                val dstW = contentW * scale
+                val dstH = contentH * scale
+                val left = (safeSize - dstW) * 0.5f
+                val top = (safeSize - dstH) * 0.5f
+                val dst = RectF(left, top, left + dstW, top + dstH)
+                rawCanvas.drawBitmap(probe, normBounds, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            } else {
+                rawCanvas.drawBitmap(probe, 0f, 0f, null)
+            }
+            probe.recycle()
         }
 
         val out = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
@@ -409,6 +430,30 @@ class IconPipeline(
         canvas.drawPath(ExpressiveIconShapes.getPath(shape, safeSize), shaderPaint)
         rawBmp.recycle()
         return out
+    }
+
+    private fun findVisibleAlphaBounds(bitmap: Bitmap): Rect {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        var minX = w
+        var minY = h
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until h) {
+            val rowOff = y * w
+            for (x in 0 until w) {
+                val alpha = (pixels[rowOff + x] ushr 24) and 0xFF
+                if (alpha > 20) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        return if (maxX < minX || maxY < minY) Rect(0, 0, w, h) else Rect(minX, minY, maxX + 1, maxY + 1)
     }
 
     private fun renderThemedOrNull(

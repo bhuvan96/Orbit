@@ -82,6 +82,7 @@ object AppActionMenu {
                 when (entry.profile) {
                     ProfileKind.WORK -> "Work app"
                     ProfileKind.PRIVATE -> "Private Space"
+                    ProfileKind.CLONE -> "Cloned app"
                     else -> "App"
                 }
             )

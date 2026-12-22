@@ -176,4 +176,49 @@ class ArchitectureGuardrailTest {
             OrbitCapabilities.resetForTests()
         }
     }
+
+    @Test
+    fun universalBrandingGuardrail_zeroPixelCopyInSettingsAndStrings() {
+        val pixelWord = Regex("(?i)\\bpixel\\b")
+        for (item in SettingsRegistry.allItems) {
+            for (field in listOf(item.title, item.subtitle)) {
+                assertFalse(
+                    "Found Pixel-exclusive user copy in setting ${item.id}: $field",
+                    pixelWord.containsMatchIn(field)
+                )
+            }
+        }
+        for (preset in SettingsPresetsEngine.allPresets()) {
+            for (field in listOf(preset.title, preset.tagline, preset.subtitle)) {
+                assertFalse(
+                    "Found Pixel-exclusive user copy in preset ${preset.id}: $field",
+                    pixelWord.containsMatchIn(field)
+                )
+            }
+        }
+
+        val stringsXml = listOf(
+            java.io.File("src/main/res/values/strings.xml"),
+            java.io.File("app/src/main/res/values/strings.xml")
+        ).firstOrNull { it.exists() }
+        assertNotNull("Expected strings.xml to exist for guardrail verification", stringsXml)
+        val stringsContent = stringsXml!!.readText()
+        assertFalse(
+            "Found Pixel-exclusive user copy in strings.xml",
+            pixelWord.containsMatchIn(stringsContent)
+        )
+    }
+
+    @Test
+    fun manifestsNeverDeclareRequestIgnoreBatteryOptimizations() {
+        val mainManifest = listOf(
+            java.io.File("src/main/AndroidManifest.xml"),
+            java.io.File("app/src/main/AndroidManifest.xml")
+        ).firstOrNull { it.exists() }
+        assertNotNull("Expected main AndroidManifest.xml to exist", mainManifest)
+        assertFalse(
+            "Main manifest must NEVER declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+            mainManifest!!.readText().contains("REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
+        )
+    }
 }

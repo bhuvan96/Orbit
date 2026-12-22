@@ -5,7 +5,7 @@
     <string name="accessibility_service_label">Orbit Screen Lock</string>
     <string name="accessibility_service_desc">Used strictly for optional Home gestures and commands (screen lock, notification shade, quick settings, recents, screenshot). Reads zero screen content.</string>
     <string name="search_hint">Apps, /commands, math, dates, notes…</string>
-    <string name="dock_search_hint">Search Orbit &amp; Google</string>
+    <string name="dock_search_hint">Search apps &amp; web</string>
     <string name="add_widget_cta">+ Add Widget</string>
     <string name="empty_notes_hint">Use "n " or "t " in search to quick-capture notes &amp; tasks</string>
 
@@ -17,12 +17,12 @@
 
     <!-- Picture-in-Picture Guide -->
     <string name="pip_guide_title">Picture-in-Picture &amp; Mini-Players</string>
-    <string name="pip_guide_subtitle">How floating players behave on Google Pixel with third-party launchers</string>
-    <string name="pip_guide_body">Orbit uses PiP-safe Home transitions so Android can shrink YouTube or Webex cleanly.\n\nOn Google Pixel, Android\'s bottom swipe-up gesture is handled by Pixel Launcher and can sometimes hide mini-players on third-party launchers while audio keeps playing.\n\nTip: Tap the active Media or Meeting pill in Orbit Smartspace at the top of Home to jump right back into YouTube or Webex in one tap.</string>
+    <string name="pip_guide_subtitle">How floating players behave on Android with third-party launchers</string>
+    <string name="pip_guide_body">Orbit uses PiP-safe Home transitions so Android can shrink YouTube, Maps, or video calls cleanly.\n\nOn some Android phones, the bottom swipe-up gesture is handled by the system launcher and can occasionally hide floating mini-players while audio keeps playing.\n\nTip: Tap the active Media or Meeting pill in Orbit Smartspace at the top of Home to jump right back into your app in one tap.</string>
     <string name="pip_action_permissions_title">Picture-in-Picture App Permissions</string>
     <string name="pip_action_permissions_subtitle">Confirm YouTube, Webex &amp; video apps are allowed to enter PiP</string>
     <string name="pip_action_navigation_title">Android System Navigation</string>
-    <string name="pip_action_navigation_subtitle">3-button navigation avoids Pixel\'s third-party gesture PiP bug</string>
+    <string name="pip_action_navigation_subtitle">3-button navigation avoids third-party gesture PiP quirks on some devices</string>
     <string name="pip_action_smartspace_title">Smartspace Quick-Resume Settings</string>
     <string name="pip_action_smartspace_subtitle">Make sure Live Media &amp; Notifications are enabled for 1-tap Return</string>
     <string name="pip_action_notif_title">Enable Notification Access</string>
@@ -54,8 +54,8 @@
     <string name="cd_dismiss_smartspace_card">Dismiss Smartspace notification</string>
     <string name="cd_media_play_pause">Play or pause media</string>
     <string name="cd_media_next">Skip to next track</string>
-    <string name="cd_search_google">Search Google</string>
+    <string name="cd_search_google">Search apps and web</string>
     <string name="cd_voice_search">Voice search</string>
-    <string name="cd_google_lens">Open Google Lens</string>
+    <string name="cd_google_lens">Visual search</string>
     <string name="cd_audio_output">Switch audio output</string>
 </resources>

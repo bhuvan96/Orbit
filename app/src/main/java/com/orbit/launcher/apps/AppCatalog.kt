@@ -20,10 +20,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+import com.orbit.launcher.core.CloneProfileHeuristics
+import com.orbit.launcher.core.SecondaryProfileMatch
+
 enum class ProfileKind {
     PERSONAL,
     WORK,
-    PRIVATE
+    PRIVATE,
+    CLONE
 }
 
 data class AppEntry(
@@ -50,7 +54,8 @@ data class CatalogSnapshot(
     val byKey: Map<String, AppEntry> = emptyMap(),
     val hasWorkProfile: Boolean = false,
     val hasPrivateSpace: Boolean = false,
-    val isPrivateSpaceLocked: Boolean = false
+    val isPrivateSpaceLocked: Boolean = false,
+    val hasClonedApps: Boolean = false
 )
 
 /**
@@ -131,17 +136,19 @@ class AppCatalog(private val context: Context) {
                 var hasWork = false
                 var hasPrivate = false
                 var privateLocked = false
+                var hasClone = false
 
                 for (user in profiles) {
                     ensureActive()
-                    val kind = classifyProfile(la, user, myUser)
+                    val activities = runCatching { la.getActivityList(null, user) }.getOrDefault(emptyList())
+                    val kind = classifyProfile(la, user, myUser, activities.firstOrNull())
                     if (kind == ProfileKind.WORK) hasWork = true
+                    if (kind == ProfileKind.CLONE) hasClone = true
                     if (kind == ProfileKind.PRIVATE) {
                         hasPrivate = true
                         privateLocked = runCatching { um.isQuietModeEnabled(user) }.getOrDefault(false)
                     }
                     val serial = um.getSerialNumberForUser(user)
-                    val activities = runCatching { la.getActivityList(null, user) }.getOrDefault(emptyList())
                     for (info in activities) {
                         if (info.componentName.packageName == context.packageName &&
                             info.componentName.className.endsWith("LauncherActivity")
@@ -183,7 +190,8 @@ class AppCatalog(private val context: Context) {
                     byKey = map,
                     hasWorkProfile = hasWork,
                     hasPrivateSpace = hasPrivate,
-                    isPrivateSpaceLocked = privateLocked
+                    isPrivateSpaceLocked = privateLocked,
+                    hasClonedApps = hasClone
                 )
             }
         }
@@ -211,16 +219,35 @@ class AppCatalog(private val context: Context) {
     private fun classifyProfile(
         la: LauncherApps,
         user: UserHandle,
-        myUser: UserHandle
+        myUser: UserHandle,
+        sampleActivity: LauncherActivityInfo? = null
     ): ProfileKind {
         if (user == myUser) return ProfileKind.PERSONAL
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            val type = runCatching { la.getLauncherUserInfo(user)?.userType }.getOrNull()
-            if (type == UserManager.USER_TYPE_PROFILE_PRIVATE) return ProfileKind.PRIVATE
-            if (type == UserManager.USER_TYPE_PROFILE_MANAGED) return ProfileKind.WORK
+        val api35Type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            runCatching { la.getLauncherUserInfo(user)?.userType }.getOrNull()
+        } else {
+            null
         }
-        // On Android 13–14 (prior to Private Space), secondary profiles returned by LauncherApps are managed Work profiles.
-        return ProfileKind.WORK
+        val uid = CloneProfileHeuristics.parseUserId(user.toString())
+        val baseLabel = sampleActivity?.label?.toString()
+        val badgedLabel = if (!baseLabel.isNullOrBlank()) {
+            runCatching { context.packageManager.getUserBadgedLabel(baseLabel, user).toString() }.getOrNull()
+        } else {
+            null
+        }
+        return when (
+            CloneProfileHeuristics.classifySecondaryProfile(
+                api35UserType = api35Type,
+                userId = uid,
+                baseLabel = baseLabel,
+                badgedLabel = badgedLabel,
+                isManagedProfileFlag = false
+            )
+        ) {
+            SecondaryProfileMatch.CLONE -> ProfileKind.CLONE
+            SecondaryProfileMatch.PRIVATE_SPACE -> ProfileKind.PRIVATE
+            SecondaryProfileMatch.WORK -> ProfileKind.WORK
+        }
     }
 
     private fun toEntry(
@@ -273,6 +300,7 @@ class AppCatalog(private val context: Context) {
         val IGNORED_PKG_TOKENS = setOf("com", "org", "net", "android", "app", "apps")
         val KNOWN_AUDIO_PACKAGES = setOf(
             "com.google.android.apps.youtube.music",
+            "com.google.android.youtube",
             "com.spotify.music",
             "com.apple.android.music",
             "com.amazon.mp3",
@@ -280,7 +308,15 @@ class AppCatalog(private val context: Context) {
             "com.aspiro.tidal",
             "com.soundcloud.android",
             "com.google.android.apps.podcasts",
-            "au.com.shiftyjelly.pocketcasts"
+            "au.com.shiftyjelly.pocketcasts",
+            "com.sec.android.app.music",
+            "com.audible.application",
+            "deezer.android.app",
+            "tv.plex.labs.plexamp",
+            "com.maxmpz.audioplayer",
+            "in.krosbits.musicolet",
+            "com.piyush.music",
+            "com.qobuz.music"
         )
     }
 }

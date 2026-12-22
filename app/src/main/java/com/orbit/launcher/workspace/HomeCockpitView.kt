@@ -930,15 +930,28 @@ class HomeCockpitView @JvmOverloads constructor(
 
         val cols = prefs.gridColumns.coerceIn(3, 6)
         val rows = page.gridRows(isPrimaryPage, prefs.gridRows)
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val viewWidthDp = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) / density
+        val viewHeightDp = (height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels) / density
+        val metrics = com.orbit.launcher.core.PhoneMetricsEngine.compute(
+            widthDp = viewWidthDp,
+            heightDp = viewHeightDp,
+            gridColumns = cols,
+            gridRows = rows,
+            navBarInsetDp = lastBottomInset / density,
+            topCutoutDp = lastTopInset / density,
+            showDockSearchPill = prefs.showDockSearchPill
+        )
         val cellH = computeSharedCellHeightPx(rows)
-        val cellHDp = (cellH / resources.displayMetrics.density).toInt()
+        val cellHDp = (cellH / density).toInt()
         val labelReserveDp = if (prefs.showHomeLabels) 34 else 14
+        val adaptiveCapDp = metrics.iconSizeDp.roundToInt()
         val tileIconSizeDp = if (editMode && !isInWidgetPlacementMode()) {
-            (cellHDp - labelReserveDp).coerceIn(36, 54)
+            (cellHDp - labelReserveDp).coerceIn(36, minOf(54, adaptiveCapDp))
         } else if (prefs.showHomeLabels && cellHDp < 92) {
-            (cellHDp - labelReserveDp).coerceIn(44, 59)
+            (cellHDp - labelReserveDp).coerceIn(44, adaptiveCapDp)
         } else {
-            59
+            adaptiveCapDp
         }
         val effectiveWidgets = page.effectiveWidgets(cols, rows)
         val widgetBlocked = page.allBlockedWidgetSlots(cols, rows)
@@ -951,6 +964,8 @@ class HomeCockpitView @JvmOverloads constructor(
         unifiedGrid.rows = rows
         unifiedGrid.cellHeightPx = cellH
         unifiedGrid.iconSizePx = dp(tileIconSizeDp)
+        unifiedGrid.widgetTopInsetPx = dp(metrics.widgetTopInsetDp.roundToInt())
+        unifiedGrid.widgetMinHorizInsetPx = dp(metrics.widgetMinHorizInsetDp.roundToInt())
 
         val resolvedSlotsMap = page.resolveSlots(currentCapacity, widgetBlocked, cols)
         val largeFolderBlocked = HashSet<Int>()
@@ -993,10 +1008,11 @@ class HomeCockpitView @JvmOverloads constructor(
         val sig = buildString {
             append(cols).append('|').append(rows).append('|').append(cellH).append('|').append(tileIconSizeDp).append('|')
             append(editMode).append('|').append(isPrimaryPage).append('|').append(palette.paletteHash).append('|')
+            append(palette.isDarkWallpaperText).append('|')
             append(prefs.focusMode.name).append('|').append(prefs.mindfulPackages.size).append('|')
             append(prefs.showHomeLabels).append('|').append(prefs.iconShape.name).append('|')
             append(prefs.themedIcons).append('|').append(prefs.autoMonochrome).append('|')
-            append(prefs.blurEnabled).append('|')
+            append(prefs.blurEnabled).append('|').append(prefs.blurStyle.name).append('|')
             for (w in effectiveWidgets) {
                 append("W:").append(w.id).append('@').append(w.col).append(',').append(w.row)
                     .append(',').append(w.colSpan).append('x').append(w.rowSpan)

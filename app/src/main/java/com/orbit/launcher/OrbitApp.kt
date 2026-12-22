@@ -19,6 +19,7 @@ import com.orbit.launcher.search.CommandPaletteEngine
 import com.orbit.launcher.search.ContactSearchProvider
 import com.orbit.launcher.search.QuickCaptureStore
 import com.orbit.launcher.search.ShortcutSearchProvider
+import com.orbit.launcher.search.UniversalAppRouter
 import com.orbit.launcher.keepactive.KeepActiveService
 import com.orbit.launcher.mindful.CompulsiveCheckDetector
 import com.orbit.launcher.mindful.MindfulTimerManager
@@ -45,10 +46,14 @@ class AppGraph(app: Application) {
     val store = OrbitStore(app)
     val catalog = AppCatalog(app)
     val shortcutSearchProvider = ShortcutSearchProvider(app, catalog)
+    @Volatile
+    var dynamicUtilityPackages: Set<String> = UniversalAppRouter.resolveDefaultUtilityPackages(app)
+
     val iconPipeline = IconPipeline(app, catalog::activityInfoFor).also { pipeline ->
         catalog.onPackagesChanged = { changedPackages ->
             pipeline.invalidatePackages(changedPackages)
             shortcutSearchProvider.invalidateCache()
+            dynamicUtilityPackages = UniversalAppRouter.resolveDefaultUtilityPackages(app)
         }
     }
     val calendarSource = CalendarSource(app)
@@ -179,7 +184,8 @@ class OrbitApp : Application() {
                                     orbitPackage = this@OrbitApp.packageName,
                                     hiddenApps = p.hiddenApps,
                                     permanentMindfulPackages = p.mindfulPackages,
-                                    thresholdChecks = p.compulsiveCheckThreshold
+                                    thresholdChecks = p.compulsiveCheckThreshold,
+                                    dynamicExemptPackages = g.dynamicUtilityPackages
                                 )
                             }
                         }

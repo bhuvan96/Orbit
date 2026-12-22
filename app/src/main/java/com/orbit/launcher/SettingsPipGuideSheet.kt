@@ -18,7 +18,7 @@ import com.orbit.launcher.smartspace.OrbitNotificationListener
 import kotlin.math.roundToInt
 
 /**
- * Self-contained bottom sheet explaining Pixel Picture-in-Picture compatibility on third-party
+ * Self-contained bottom sheet explaining Android Picture-in-Picture compatibility on third-party
  * launchers and offering direct shortcuts to system PiP, navigation, and Smartspace settings.
  */
 internal object SettingsPipGuideSheet {

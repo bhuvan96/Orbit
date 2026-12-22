@@ -19,6 +19,12 @@ object AudioDeviceNameFormatter {
         val isWatchOrMultiWord = lowerPrefix.contains("watch") ||
             lowerPrefix.contains("wear") ||
             lowerPrefix.contains("buds") ||
+            lowerPrefix.contains("pods") ||
+            lowerPrefix.contains("ear") ||
+            lowerPrefix.contains("band") ||
+            lowerPrefix.contains("galaxy") ||
+            lowerPrefix.contains("oneplus") ||
+            lowerPrefix.contains("nothing") ||
             prefix.count { it == ' ' } >= 2
         return if (isWatchOrMultiWord) prefix else trimmed
     }

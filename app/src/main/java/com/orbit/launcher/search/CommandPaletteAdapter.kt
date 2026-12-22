@@ -273,6 +273,7 @@ internal class CommandPaletteAdapter(
                     subtitle.text = when (item.entry.profile) {
                         ProfileKind.WORK -> "Work"
                         ProfileKind.PRIVATE -> "Private Space"
+                        ProfileKind.CLONE -> "Clone"
                         else -> "App"
                     }
                     pill.visibility = View.GONE

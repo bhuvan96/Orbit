@@ -703,12 +703,55 @@ enum class IconShape(val displayName: String) {
 
 @Serializable
 enum class DockSearchAction(val displayName: String) {
-    LENS("Google Lens"),
+    LENS("Visual Search"),
+    ASSISTANT("Assistant"),
     VOICE("Voice Search"),
     SONG_SEARCH("Song Search"),
     TRANSLATE("Translate"),
     FLASHLIGHT("Flashlight"),
     QUICK_NOTE("Quick Note")
+}
+
+@Serializable
+enum class DockSearchProvider(val displayName: String, val subtitle: String) {
+    ORBIT_PALETTE("Orbit Palette", "Apps, contacts, math, commands & web"),
+    GOOGLE("Google Search", "Open Google search or browser fallback"),
+    DUCKDUCKGO("DuckDuckGo", "Privacy-focused web search"),
+    BRAVE("Brave Search", "Independent privacy web search"),
+    STARTPAGE("Startpage", "Private web search"),
+    SYSTEM_DEFAULT("System Search", "Use your phone's default search assistant")
+}
+
+@Serializable
+enum class AccentPaletteMode(val displayName: String, val subtitle: String) {
+    SYSTEM_DYNAMIC("System Dynamic", "Follow wallpaper Material You palette"),
+    COBALT("Orbit Cobalt", "Crisp universal sapphire accent"),
+    SAGE("Orbit Sage", "Calm botanical eucalyptus accent"),
+    TERRACOTTA("Orbit Terracotta", "Warm clay & amber accent"),
+    SLATE("Orbit Slate", "Minimal neutral graphite accent"),
+    AMETHYST("Orbit Amethyst", "Vibrant twilight violet accent")
+}
+
+@Serializable
+enum class WallpaperLabelContrast(val displayName: String, val subtitle: String) {
+    AUTO("Auto", "Adapt label ink to wallpaper luminance"),
+    LIGHT_TEXT("Light Labels", "Force bright white labels with soft shadow"),
+    DARK_TEXT("Dark Labels", "Force dark ink labels for bright wallpapers")
+}
+
+@Serializable
+enum class BlurStyle(val displayName: String, val subtitle: String) {
+    AUTO("Auto (Recommended)", "Hardware blur where smooth, frosted scrim on throttled devices"),
+    HARDWARE("Hardware Blur", "Force Android blur surfaces when supported by OS"),
+    FROSTED_SCRIM("Frosted Scrim", "High-contrast translucent glass without GPU blur"),
+    SOLID("Solid Surfaces", "Opaque M3 surfaces for maximum speed & battery")
+}
+
+@Serializable
+enum class HapticIntensity(val displayName: String, val subtitle: String) {
+    STANDARD("Standard", "Crisp tactile feedback across gestures & sheets"),
+    LIGHT("Light", "Subtle micro-ticks ideal for gentle linear motors"),
+    OFF("Off", "Disable launcher haptic feedback")
 }
 
 @Serializable
@@ -731,8 +774,8 @@ enum class HomeGestureAction(val displayName: String, val subtitle: String) {
     LOCK_SCREEN("Lock Screen", "Biometric-safe lock via Accessibility"),
     TOGGLE_FLASHLIGHT("Toggle Flashlight", "Instant rear LED torch on/off"),
     AUDIO_OUTPUT("Audio Output Switcher", "Switch between Phone, earbuds & speakers"),
-    VOICE_SEARCH("Voice Search", "Launch Google Voice Search"),
-    GOOGLE_LENS("Google Lens", "Visual search & live translation"),
+    VOICE_SEARCH("Voice Search", "Launch voice search or assistant"),
+    GOOGLE_LENS("Visual Search", "Camera visual search & live translation"),
     EDIT_MODE("Toggle Edit Mode", "Rearrange Home icons, widgets & pages"),
     CYCLE_FOCUS_MODE("Cycle Focus Mode", "Rotate All › Work › Personal › Evening"),
     RECENT_APPS("Recent Apps", "Open Android Recents overview"),
@@ -757,6 +800,12 @@ data class OrbitPrefs(
     val iconShape: IconShape = IconShape.SQUIRCLE,
     val showHomeLabels: Boolean = true,
     val dockSearchAction: DockSearchAction = DockSearchAction.LENS,
+    val dockSearchProvider: DockSearchProvider = DockSearchProvider.ORBIT_PALETTE,
+    val accentPaletteMode: AccentPaletteMode = AccentPaletteMode.SYSTEM_DYNAMIC,
+    val wallpaperLabelContrast: WallpaperLabelContrast = WallpaperLabelContrast.AUTO,
+    val blurStyle: BlurStyle = BlurStyle.AUTO,
+    val hapticIntensity: HapticIntensity = HapticIntensity.STANDARD,
+    val preferredWeatherPackage: String = "",
     val wallpaperParallaxEnabled: Boolean = true,
     val blurEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,

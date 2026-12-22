@@ -32,16 +32,34 @@ object OrbitUi {
     var hapticsEnabled: Boolean = true
 
     @Volatile
+    var hapticIntensity: HapticIntensity = HapticIntensity.STANDARD
+
+    @Volatile
     var blurEnabled: Boolean = true
 
+    @Volatile
+    var blurStyle: BlurStyle = BlurStyle.AUTO
+
+    fun applyFeedbackPrefs(hapticsEnabled: Boolean, hapticIntensity: HapticIntensity) {
+        this.hapticsEnabled = hapticsEnabled && hapticIntensity != HapticIntensity.OFF
+        this.hapticIntensity = if (!hapticsEnabled) HapticIntensity.OFF else hapticIntensity
+    }
+
     fun haptic(view: View, feedbackConstant: Int): Boolean {
-        if (!hapticsEnabled) return false
-        return view.performHapticFeedback(feedbackConstant)
+        if (!hapticsEnabled || hapticIntensity == HapticIntensity.OFF) return false
+        val effective = if (hapticIntensity == HapticIntensity.LIGHT) {
+            android.view.HapticFeedbackConstants.CLOCK_TICK
+        } else {
+            feedbackConstant
+        }
+        return view.performHapticFeedback(effective)
     }
 
     fun haptic(view: View, preset: HapticPreset): Boolean {
-        if (!hapticsEnabled) return false
-        return view.performHapticFeedback(PlatformCapabilities.resolveHapticConstant(preset))
+        if (!hapticsEnabled || hapticIntensity == HapticIntensity.OFF) return false
+        return view.performHapticFeedback(
+            PlatformCapabilities.resolveHapticConstant(preset, hapticIntensity)
+        )
     }
 
     enum class SegmentPos {
@@ -61,7 +79,7 @@ object OrbitUi {
     }
 
     /**
-     * Computes Android 17 frosted-glass fill color with automatic contrast boost when blur is off.
+     * Computes frosted-glass fill color with automatic contrast boost when blur is off or solid mode is selected.
      */
     fun frostedSurfaceFill(
         palette: OrbitPalette,
@@ -70,7 +88,8 @@ object OrbitUi {
     ): Int {
         val base = if (elevated) palette.surfaceContainerHighest else palette.surfaceContainerHigh
         val alpha = when {
-            !blurActive -> if (palette.isNightMode) 0xF2 else 0xF6
+            blurStyle == BlurStyle.SOLID -> 0xFF
+            !blurActive || blurStyle == BlurStyle.FROSTED_SCRIM -> if (palette.isNightMode) 0xF2 else 0xF6
             elevated -> if (palette.isNightMode) 0xCF else 0xDC
             else -> if (palette.isNightMode) 0xC2 else 0xD2
         }
@@ -78,7 +97,7 @@ object OrbitUi {
     }
 
     /**
-     * Crisp 1dp specular hairline stroke for Android 17 frosted glass cards and sheets.
+     * Crisp 1dp specular hairline stroke for frosted glass cards and sheets.
      */
     fun frostedStrokeColor(palette: OrbitPalette, subtle: Boolean = false): Int {
         val base = if (palette.isNightMode) palette.onSurface else palette.outlineVariant
@@ -114,16 +133,18 @@ object OrbitUi {
     /**
      * Unified scrim fill for all full-screen and modal overlays so App Drawer, Command Palette,
      * Folders, Popup Widgets, Mindful Pause, Page Manager, Widget Studio, and Smartspace
-     * expansion share cohesive translucent contrast both with and without hardware blur.
+     * expansion share cohesive translucent contrast across hardware blur, frosted scrim, and solid modes.
      */
     fun overlayScrimColor(
         palette: OrbitPalette,
         style: OverlayScrimStyle,
         blurActive: Boolean = blurEnabled
     ): Int {
+        val effectiveBlur = blurActive && blurStyle != BlurStyle.FROSTED_SCRIM && blurStyle != BlurStyle.SOLID
         val alpha = when (style) {
             OverlayScrimStyle.FULL_SHEET -> when {
-                !blurActive -> if (palette.isNightMode) 0xF0 else 0xF4
+                blurStyle == BlurStyle.SOLID -> 0xFF
+                !effectiveBlur -> if (palette.isNightMode) 0xF0 else 0xF4
                 palette.isNightMode -> 0x9C
                 else -> 0xA6
             }

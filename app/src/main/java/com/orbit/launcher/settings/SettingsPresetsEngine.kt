@@ -1,13 +1,18 @@
 package com.orbit.launcher.settings
 
 import com.orbit.launcher.R
+import com.orbit.launcher.core.AccentPaletteMode
+import com.orbit.launcher.core.BlurStyle
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
+import com.orbit.launcher.core.HapticIntensity
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.SmartspacePosition
+import com.orbit.launcher.core.WallpaperLabelContrast
 
 enum class StarterPresetId {
-    CLEAN_PIXEL,
+    CLEAN_ORBIT,
+    COMPACT_ONE_HAND,
     FOCUS_CALM,
     POWER_COCKPIT
 }
@@ -34,11 +39,18 @@ object SettingsPresetsEngine {
 
     fun allPresets(): List<StarterPresetSpec> = listOf(
         StarterPresetSpec(
-            id = StarterPresetId.CLEAN_PIXEL,
-            title = "Clean Pixel",
-            tagline = "4×4 • Color • Frosted",
-            subtitle = "Balanced Pixel-native grid, full-color icons, frosted blur & calm defaults.",
+            id = StarterPresetId.CLEAN_ORBIT,
+            title = "Clean Orbit",
+            tagline = "4×4 • Color • Auto Blur",
+            subtitle = "Balanced universal Android grid, full-color icons, auto blur & calm defaults.",
             iconRes = R.drawable.ic_apps
+        ),
+        StarterPresetSpec(
+            id = StarterPresetId.COMPACT_ONE_HAND,
+            title = "Compact One-Hand",
+            tagline = "4×5 • Bottom • Light",
+            subtitle = "Thumb-friendly layout with bottom Smartspace, compact density & subtle haptics.",
+            iconRes = R.drawable.ic_tune
         ),
         StarterPresetSpec(
             id = StarterPresetId.FOCUS_CALM,
@@ -62,17 +74,31 @@ object SettingsPresetsEngine {
         hasOverlayPermission: Boolean = true,
         hasLocationPermission: Boolean = true
     ): OrbitPrefs = when (presetId) {
-        StarterPresetId.CLEAN_PIXEL -> current.copy(
+        StarterPresetId.CLEAN_ORBIT -> current.copy(
             gridColumns = 4,
             gridRows = 4,
             themedIcons = false,
             autoMonochrome = false,
             showHomeLabels = true,
             blurEnabled = true,
+            blurStyle = BlurStyle.AUTO,
+            accentPaletteMode = AccentPaletteMode.SYSTEM_DYNAMIC,
+            wallpaperLabelContrast = WallpaperLabelContrast.AUTO,
             wallpaperParallaxEnabled = true,
             smartspacePosition = SmartspacePosition.TOP,
             focusMode = FocusMode.ALL,
             contextWindDownEnabled = false
+        )
+
+        StarterPresetId.COMPACT_ONE_HAND -> current.copy(
+            gridColumns = 4,
+            gridRows = 5,
+            showHomeLabels = true,
+            blurEnabled = true,
+            blurStyle = BlurStyle.AUTO,
+            smartspacePosition = SmartspacePosition.BOTTOM,
+            hapticsEnabled = true,
+            hapticIntensity = HapticIntensity.LIGHT
         )
 
         StarterPresetId.FOCUS_CALM -> current.copy(
@@ -127,6 +153,20 @@ object SettingsPresetsEngine {
                 after = iconStyleLabel(next)
             )
         }
+        if (current.accentPaletteMode != next.accentPaletteMode) {
+            changes += PresetChange(
+                label = "Accent Palette",
+                before = current.accentPaletteMode.displayName,
+                after = next.accentPaletteMode.displayName
+            )
+        }
+        if (current.wallpaperLabelContrast != next.wallpaperLabelContrast) {
+            changes += PresetChange(
+                label = "Home Label Contrast",
+                before = current.wallpaperLabelContrast.displayName,
+                after = next.wallpaperLabelContrast.displayName
+            )
+        }
         if (current.showHomeLabels != next.showHomeLabels) {
             changes += PresetChange(
                 label = "Home Icon Labels",
@@ -134,11 +174,18 @@ object SettingsPresetsEngine {
                 after = onOff(next.showHomeLabels)
             )
         }
-        if (current.blurEnabled != next.blurEnabled) {
+        if (current.blurEnabled != next.blurEnabled || current.blurStyle != next.blurStyle) {
             changes += PresetChange(
-                label = "Frosted Blur",
-                before = onOff(current.blurEnabled),
-                after = onOff(next.blurEnabled)
+                label = "Surface Blur",
+                before = if (current.blurEnabled) current.blurStyle.displayName else "Off",
+                after = if (next.blurEnabled) next.blurStyle.displayName else "Off"
+            )
+        }
+        if (current.hapticsEnabled != next.hapticsEnabled || current.hapticIntensity != next.hapticIntensity) {
+            changes += PresetChange(
+                label = "Haptic Intensity",
+                before = if (current.hapticsEnabled) current.hapticIntensity.displayName else "Off",
+                after = if (next.hapticsEnabled) next.hapticIntensity.displayName else "Off"
             )
         }
         if (current.smartspacePosition != next.smartspacePosition) {

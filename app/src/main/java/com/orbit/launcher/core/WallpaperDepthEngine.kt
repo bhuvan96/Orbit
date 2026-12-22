@@ -64,11 +64,16 @@ class WallpaperDepthEngine(
     private val wallpaperManager: WallpaperManager? =
         runCatching { WallpaperManager.getInstance(activity.applicationContext) }.getOrNull()
 
+    private val oemAllowsZoomOut: Boolean = OemCompatProfile.current(activity).allowWallpaperZoomOut
+
     private var parallaxEnabled = true
     private var zoomEnabled = true
     private var lastOffsetX = Float.NaN
     private var lastPageCount = -1
     private var lastZoom = 0f
+
+    private fun isLiveWallpaperActive(): Boolean =
+        runCatching { wallpaperManager?.wallpaperInfo != null }.getOrDefault(false)
 
     fun setParallaxEnabled(enabled: Boolean) {
         if (parallaxEnabled == enabled) return
@@ -96,7 +101,8 @@ class WallpaperDepthEngine(
     }
 
     fun setOverlayProgress(progress: Float) {
-        val targetZoom = WallpaperParallaxMath.computeZoomOut(progress, zoomEnabled)
+        val allowZoom = zoomEnabled && oemAllowsZoomOut && !isLiveWallpaperActive()
+        val targetZoom = WallpaperParallaxMath.computeZoomOut(progress, allowZoom)
         if (!WallpaperParallaxMath.shouldDispatch(lastZoom, targetZoom, epsilon = 0.008f)) return
         val token = anchorView.windowToken ?: activity.window?.decorView?.windowToken ?: return
         lastZoom = targetZoom

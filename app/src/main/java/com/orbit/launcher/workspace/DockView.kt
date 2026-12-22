@@ -254,12 +254,15 @@ class DockView @JvmOverloads constructor(
     var onBeginDockDrag: ((WorkspaceItem, IconTileView, Float, Float, Float, Float) -> Boolean)? = null
     var isExternalDragActive: (() -> Boolean)? = null
     var onOpenPalette: ((String) -> Unit)? = null
+    var onSearchBarTap: ((com.orbit.launcher.core.DockSearchProvider) -> Unit)? = null
     var onOpenGoogleSearch: (() -> Unit)? = null
     var onOpenVoiceSearch: (() -> Unit)? = null
     var onOpenGoogleLens: (() -> Unit)? = null
     var onQuickActionClick: ((DockSearchAction) -> Unit)? = null
     var onOpenGemini: (() -> Unit)? = null
     var smartFolderResolver: ((SmartFolderMode) -> SmartFolderResolution)? = null
+    private var activeSearchProvider: com.orbit.launcher.core.DockSearchProvider =
+        com.orbit.launcher.core.DockSearchProvider.ORBIT_PALETTE
 
     init {
         orientation = VERTICAL
@@ -276,7 +279,7 @@ class DockView @JvmOverloads constructor(
         }
         addView(dockRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        // Android 17 slimmer frosted search capsule with 44-48dp thumb-friendly icon targets
+        // Slimmer frosted search capsule with 48dp thumb-friendly icon targets
         searchPill.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -284,7 +287,12 @@ class DockView @JvmOverloads constructor(
             minimumHeight = dp(48)
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
-                onOpenPalette?.invoke("")
+                val customSearch = onSearchBarTap
+                if (customSearch != null) {
+                    customSearch.invoke(activeSearchProvider)
+                } else {
+                    onOpenPalette?.invoke("")
+                }
             }
         }
         googleBtn.apply {
@@ -335,7 +343,7 @@ class DockView @JvmOverloads constructor(
         }
         geminiBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_gemini))
-            contentDescription = "Gemini"
+            contentDescription = "Assistant"
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
@@ -364,6 +372,7 @@ class DockView @JvmOverloads constructor(
         activeSearchAction = action
         val iconRes = when (action) {
             DockSearchAction.LENS -> R.drawable.ic_lens
+            DockSearchAction.ASSISTANT -> R.drawable.ic_gemini
             DockSearchAction.VOICE -> R.drawable.ic_mic
             DockSearchAction.SONG_SEARCH -> R.drawable.ic_music_note
             DockSearchAction.TRANSLATE -> R.drawable.ic_translate
@@ -372,8 +381,9 @@ class DockView @JvmOverloads constructor(
         }
         quickActionBtn.setImageDrawable(ContextCompat.getDrawable(context, iconRes))
         quickActionBtn.contentDescription = action.displayName
-        // Avoid duplicating the mic button when Voice Search is chosen as the primary action chip
+        // Avoid duplicating trailing mic or assistant buttons when already assigned as quick action
         micBtn.visibility = if (action == DockSearchAction.VOICE) GONE else VISIBLE
+        geminiBtn.visibility = if (action == DockSearchAction.ASSISTANT) GONE else VISIBLE
     }
 
     fun applyPalette(palette: OrbitPalette) {
@@ -515,6 +525,24 @@ class DockView @JvmOverloads constructor(
         if (activeSearchAction != prefs.dockSearchAction) {
             applyQuickActionChip(prefs.dockSearchAction)
         }
+        if (activeSearchProvider != prefs.dockSearchProvider) {
+            activeSearchProvider = prefs.dockSearchProvider
+            searchText.text = when (prefs.dockSearchProvider) {
+                com.orbit.launcher.core.DockSearchProvider.ORBIT_PALETTE ->
+                    context.getString(R.string.dock_search_hint)
+                else -> "Search with ${prefs.dockSearchProvider.displayName}"
+            }
+        }
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val viewWidthDp = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) / density
+        val viewHeightDp = resources.displayMetrics.heightPixels / density
+        val dockIconSizeDp = com.orbit.launcher.core.PhoneMetricsEngine.compute(
+            widthDp = viewWidthDp,
+            heightDp = viewHeightDp,
+            gridColumns = prefs.gridColumns.coerceIn(4, 5),
+            gridRows = prefs.gridRows.coerceIn(4, 6),
+            showDockSearchPill = prefs.showDockSearchPill
+        ).dockIconSizeDp.roundToInt()
 
         val slots = DockResolver.resolve(
             dockItems = layout.dock,
@@ -577,7 +605,8 @@ class DockView @JvmOverloads constructor(
             append(palette.paletteHash).append('|').append(prefs.showDockSearchPill).append('|')
             append(prefs.iconShape.name).append('|').append(prefs.themedIcons).append('|')
             append(prefs.autoMonochrome).append('|').append(prefs.dockSearchAction.name).append('|')
-            append(prefs.blurEnabled).append('|')
+            append(prefs.dockSearchProvider.name).append('|').append(dockIconSizeDp).append('|')
+            append(prefs.blurEnabled).append('|').append(prefs.blurStyle.name).append('|')
             for ((slot, entry) in resolvedPairs) {
                 when (slot) {
                     is ResolvedDockSlot.Pinned -> when (val item = slot.item) {
@@ -682,7 +711,7 @@ class DockView @JvmOverloads constructor(
                             badgeCount = count,
                             hasPopupWidget = hasPopup,
                             showLabel = false,
-                            iconSizeDp = 59,
+                            iconSizeDp = dockIconSizeDp,
                             isSuggestedRecent = false
                         )
                         tile.onClick = { onAppClick?.invoke(entry, tile) }
@@ -713,7 +742,7 @@ class DockView @JvmOverloads constructor(
                             prefs = prefs,
                             badgeCount = folderBadges,
                             showLabel = false,
-                            iconSizeDp = 59,
+                            iconSizeDp = dockIconSizeDp,
                             overrideEntries = smartRes?.apps,
                             smartEmptyLabel = smartRes?.emptyLabel
                         )
@@ -752,7 +781,7 @@ class DockView @JvmOverloads constructor(
                             prefs = prefs,
                             badgeCount = count,
                             showLabel = false,
-                            iconSizeDp = 59
+                            iconSizeDp = dockIconSizeDp
                         )
                         tile.onClick = { onShortcutClick?.invoke(item, tile) }
                         tile.onLongPress = { onShortcutLongPress?.invoke(item, tile) }
@@ -775,7 +804,7 @@ class DockView @JvmOverloads constructor(
                         badgeCount = count,
                         hasPopupWidget = hasPopup,
                         showLabel = false,
-                        iconSizeDp = 59,
+                        iconSizeDp = dockIconSizeDp,
                         isSuggestedRecent = true
                     )
                     if (slot.isAudioContext) {

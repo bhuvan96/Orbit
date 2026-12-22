@@ -270,24 +270,37 @@ object PlatformCapabilities {
     }
 
     /**
-     * Resolves a semantic [HapticPreset] into the richest available Android 14–17 Pixel haptic constant.
+     * Resolves a semantic [HapticPreset] and [HapticIntensity] into the richest available
+     * Android tactile constant across OEM vibration motors.
      */
-    fun resolveHapticConstant(preset: HapticPreset): Int = when (preset) {
-        HapticPreset.TAP -> HapticFeedbackConstants.CLOCK_TICK
-        HapticPreset.TICK -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
-        } else {
-            HapticFeedbackConstants.CLOCK_TICK
+    fun resolveHapticConstant(
+        preset: HapticPreset,
+        intensity: HapticIntensity = HapticIntensity.STANDARD
+    ): Int {
+        if (intensity == HapticIntensity.LIGHT) {
+            return when (preset) {
+                HapticPreset.LONG_PRESS -> HapticFeedbackConstants.CONTEXT_CLICK
+                HapticPreset.REJECT -> HapticFeedbackConstants.CLOCK_TICK
+                else -> HapticFeedbackConstants.CLOCK_TICK
+            }
         }
-        HapticPreset.GESTURE_START -> HapticFeedbackConstants.GESTURE_START
-        HapticPreset.GESTURE_END -> HapticFeedbackConstants.GESTURE_END
-        HapticPreset.CONFIRM -> HapticFeedbackConstants.CONFIRM
-        HapticPreset.REJECT -> HapticFeedbackConstants.REJECT
-        HapticPreset.LONG_PRESS -> HapticFeedbackConstants.LONG_PRESS
+        return when (preset) {
+            HapticPreset.TAP -> HapticFeedbackConstants.CLOCK_TICK
+            HapticPreset.TICK -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+            } else {
+                HapticFeedbackConstants.CLOCK_TICK
+            }
+            HapticPreset.GESTURE_START -> HapticFeedbackConstants.GESTURE_START
+            HapticPreset.GESTURE_END -> HapticFeedbackConstants.GESTURE_END
+            HapticPreset.CONFIRM -> HapticFeedbackConstants.CONFIRM
+            HapticPreset.REJECT -> HapticFeedbackConstants.REJECT
+            HapticPreset.LONG_PRESS -> HapticFeedbackConstants.LONG_PRESS
+        }
     }
 
     /**
-     * Applies Android 17 frosted-glass cross-window blur behind dialogs and bottom sheets
+     * Applies frosted-glass cross-window blur behind dialogs and bottom sheets
      * (Widget Picker, Audio Output, App Picker, Context menus) when blur is enabled and supported.
      */
     fun applyWindowBlurBehind(

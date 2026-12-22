@@ -645,10 +645,50 @@ class OrbitNotificationListener : NotificationListenerService() {
         private var activeListener: WeakReference<OrbitNotificationListener>? = null
 
         @Volatile
+        private var lastRebindAttemptMs: Long = 0L
+
+        internal const val REBIND_DEBOUNCE_MS: Long = 60_000L
+
+        @Volatile
         private var uiActive: Boolean = false
 
         @Volatile
         private var snapshotDirtyWhileBackground: Boolean = false
+
+        fun isConnected(): Boolean = activeListener?.get() != null
+
+        internal fun shouldRequestRebind(
+            isNotificationAccessEnabled: Boolean,
+            isListenerConnected: Boolean,
+            lastAttemptMs: Long,
+            nowMs: Long
+        ): Boolean {
+            if (!isNotificationAccessEnabled || isListenerConnected) return false
+            if (lastAttemptMs > 0L && (nowMs - lastAttemptMs) < REBIND_DEBOUNCE_MS) return false
+            return true
+        }
+
+        /**
+         * OEM-resilient NotificationListenerService recovery (Samsung One UI, Xiaomi HyperOS,
+         * Oppo ColorOS, Vivo FuntouchOS). Only requests rebind when Notification Access is
+         * granted, the listener is actually disconnected, and at most once per 60 seconds.
+         */
+        fun requestRebindIfDisconnected(
+            context: Context,
+            nowMs: Long = System.currentTimeMillis()
+        ): Boolean {
+            val enabled = isEnabled(context)
+            val connected = isConnected()
+            if (!shouldRequestRebind(enabled, connected, lastRebindAttemptMs, nowMs)) {
+                return false
+            }
+            lastRebindAttemptMs = nowMs
+            val component = ComponentName(context.applicationContext, OrbitNotificationListener::class.java)
+            return runCatching {
+                NotificationListenerService.requestRebind(component)
+                true
+            }.getOrDefault(false)
+        }
 
         fun setUiActive(active: Boolean) {
             val prev = uiActive

@@ -26,6 +26,8 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
     var rows: Int = 4
     var cellHeightPx: Int = 0
     var iconSizePx: Int = 0
+    var widgetTopInsetPx: Int = 0
+    var widgetMinHorizInsetPx: Int = 0
 
     init {
         clipChildren = false
@@ -33,14 +35,15 @@ internal class HomeCellGrid(context: Context) : ViewGroup(context) {
     }
 
     /**
-     * Matches horizontal widget edges directly with the 59dp icon edges in each column
+     * Matches horizontal widget edges directly with the active adaptive icon edges in each column
      * and aligns both the top edge and bottom edge with the row icons so widgets sit flush.
      */
     fun widgetInsets(colW: Int, cellH: Int): Rect {
         val density = resources.displayMetrics.density
-        val activeIconPx = iconSizePx.takeIf { it > 0 } ?: (59 * density).roundToInt()
-        val horiz = ((colW - activeIconPx) / 2).coerceIn((6 * density).roundToInt(), (18 * density).roundToInt())
-        val top = (7 * density).roundToInt()
+        val activeIconPx = iconSizePx.takeIf { it > 0 } ?: (54 * density).roundToInt()
+        val minHoriz = widgetMinHorizInsetPx.takeIf { it > 0 } ?: (6 * density).roundToInt()
+        val horiz = ((colW - activeIconPx) / 2).coerceIn(minHoriz, (18 * density).roundToInt())
+        val top = widgetTopInsetPx.takeIf { it > 0 } ?: (6 * density).roundToInt()
         val bottom = (cellH - top - activeIconPx).coerceAtLeast((8 * density).roundToInt())
         return Rect(horiz, top, horiz, bottom)
     }

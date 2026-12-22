@@ -38,7 +38,8 @@ class CompulsiveCheckDetector {
         orbitPackage: String,
         hiddenApps: Set<String>,
         permanentMindfulPackages: Set<String>,
-        thresholdChecks: Int = DEFAULT_THRESHOLD
+        thresholdChecks: Int = DEFAULT_THRESHOLD,
+        dynamicExemptPackages: Set<String> = emptySet()
     ): AutoMindfulTrigger? {
         if (!enabled) {
             clearLocked()
@@ -60,6 +61,7 @@ class CompulsiveCheckDetector {
             prev != orbitPackage &&
             prev !in hiddenPkgs &&
             prev !in EXEMPT_PACKAGES &&
+            prev !in dynamicExemptPackages &&
             prev !in permanentMindfulPackages &&
             prevEntered > 0L
         ) {
@@ -79,6 +81,7 @@ class CompulsiveCheckDetector {
         if (cleanNew == orbitPackage ||
             cleanNew in hiddenPkgs ||
             cleanNew in EXEMPT_PACKAGES ||
+            cleanNew in dynamicExemptPackages ||
             cleanNew in permanentMindfulPackages
         ) {
             return null
@@ -172,7 +175,7 @@ class CompulsiveCheckDetector {
         const val SNOOZE_DURATION_MS = 60L * 60_000L
         const val DEFAULT_THRESHOLD = 4
 
-        private val EXEMPT_PACKAGES = setOf(
+        internal val EXEMPT_PACKAGES = setOf(
             "com.android.settings",
             "com.android.dialer",
             "com.google.android.dialer",
@@ -180,6 +183,7 @@ class CompulsiveCheckDetector {
             "com.google.android.contacts",
             "com.google.android.GoogleCamera",
             "com.android.camera",
+            "com.android.camera2",
             "com.android.deskclock",
             "com.google.android.deskclock",
             "com.google.android.calculator",
@@ -189,7 +193,38 @@ class CompulsiveCheckDetector {
             "com.google.android.packageinstaller",
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
-            "com.android.vending"
+            "com.android.vending",
+            // Samsung One UI core utilities
+            "com.samsung.android.dialer",
+            "com.samsung.android.incallui",
+            "com.samsung.android.app.contacts",
+            "com.sec.android.app.camera",
+            "com.sec.android.app.clockpackage",
+            "com.sec.android.app.popupcalculator",
+            "com.samsung.android.honeyboard",
+            "com.samsung.android.app.cocktailbarservice",
+            // Xiaomi HyperOS / MIUI core utilities
+            "com.android.camera",
+            "com.miui.calculator",
+            "com.miui.securitycenter",
+            "com.miui.packageinstaller",
+            "com.xiaomi.midrop",
+            // OnePlus / Oppo / ColorOS / Realme core utilities
+            "com.oneplus.camera",
+            "com.oplus.camera",
+            "com.oneplus.deskclock",
+            "com.coloros.alarmclock",
+            "com.oneplus.calculator",
+            "com.coloros.calculator",
+            "com.oplus.securitypermission",
+            // Vivo / iQOO core utilities
+            "com.vivo.camera",
+            "com.android.BBKClock",
+            "com.vivo.calculator",
+            // Motorola & Nothing core utilities
+            "com.motorola.camera3",
+            "com.motorola.camera2",
+            "com.nothing.camera"
         ) + OrbitAccessibilityService.SYSTEM_LAUNCHER_RECENTS_PACKAGES
     }
 }

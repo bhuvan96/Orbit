@@ -52,6 +52,7 @@ import com.orbit.launcher.core.BlurEngine
 import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
+import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.HomeDragMath
 import com.orbit.launcher.core.HomeGestureResolver
 import com.orbit.launcher.core.HomeGestureSlot
@@ -60,6 +61,7 @@ import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OrbitLayout
+import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.OrbitUi
@@ -230,6 +232,9 @@ class LauncherActivity : AppCompatActivity() {
     private var feedDataDirty: Boolean = true
     private var lastScreenshotPrefEnabled: Boolean? = null
     private var lastBlurPrefEnabled: Boolean? = null
+    private var lastBlurStylePref: com.orbit.launcher.core.BlurStyle? = null
+    private var defaultHomeBanner: LinearLayout? = null
+    private var defaultHomeBannerDismissedForSession: Boolean = false
     private var lastExclusionRects: List<Rect>? = null
     private var activeDragAllowsDock: Boolean = false
     private var pendingTapToMove: PendingTapToMove? = null
@@ -1054,6 +1059,7 @@ class LauncherActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         graph.edgeFlickController.setOrbitHomeVisible(true)
+        OrbitNotificationListener.requestRebindIfDisconnected(this)
         handleMindfulNotificationIntent(intent)
         val primaryIdx = graph.store.layout.value.primaryPageIndex()
         val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
@@ -1062,9 +1068,113 @@ class LauncherActivity : AppCompatActivity() {
         if (::overlayCoordinator.isInitialized) {
             overlayCoordinator.onResumeSync()
         }
+        refreshDefaultHomeBanner()
         // Defer gesture-exclusion updates past the swipe-up-to-Home / PiP settle window
         // so SystemUI's PiP leash animation isn't perturbed on the first resume frame.
         scheduleDeferredHomeGestureExclusion()
+    }
+
+    private fun refreshDefaultHomeBanner() {
+        if (!::rootFrame.isInitialized) return
+        val shouldShow = !defaultHomeBannerDismissedForSession &&
+            !hasActiveEditMode() &&
+            !SettingsSystemHelper.isDefaultHome(this)
+        if (!shouldShow) {
+            defaultHomeBanner?.visibility = View.GONE
+            return
+        }
+        val palette = OrbitTheme.resolve(this)
+        val banner = defaultHomeBanner ?: buildDefaultHomeBanner(palette).also { created ->
+            defaultHomeBanner = created
+            rootFrame.addView(
+                created,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP
+                ).apply {
+                    marginStart = dp(16)
+                    marginEnd = dp(16)
+                    topMargin = lastTopInset + dp(8)
+                }
+            )
+        }
+        (banner.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            val desiredTop = lastTopInset + dp(8)
+            if (lp.topMargin != desiredTop) {
+                lp.topMargin = desiredTop
+                banner.layoutParams = lp
+            }
+        }
+        banner.background = OrbitUi.frostedCard(palette, dp(20).toFloat(), dp(1), elevated = true)
+        banner.visibility = View.VISIBLE
+    }
+
+    private fun buildDefaultHomeBanner(palette: OrbitPalette): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(10), dp(8))
+            elevation = dp(6).toFloat()
+            background = OrbitUi.frostedCard(palette, dp(20).toFloat(), dp(1), elevated = true)
+
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            textCol.addView(TextView(context).apply {
+                text = "Set Orbit as Default Home"
+                textSize = 13.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(palette.onSurface)
+            })
+            textCol.addView(TextView(context).apply {
+                text = "Keep Home gestures & widgets synced"
+                textSize = 11.5f
+                setTextColor(palette.onSurfaceVariant)
+            })
+            addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            addView(TextView(context).apply {
+                text = "Later"
+                textSize = 12.5f
+                minHeight = dp(48)
+                minWidth = dp(48)
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setTextColor(palette.onSurfaceVariant)
+                background = OrbitUi.rippleCard(0x00000000, dp(16).toFloat(), palette)
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    defaultHomeBannerDismissedForSession = true
+                    defaultHomeBanner?.visibility = View.GONE
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(4)
+            })
+
+            addView(TextView(context).apply {
+                text = "Set"
+                textSize = 12.5f
+                minHeight = dp(48)
+                minWidth = dp(48)
+                gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                setTextColor(palette.onPrimaryContainer)
+                background = OrbitUi.rippleCard(palette.primaryContainer, dp(18).toFloat(), palette)
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticPreset.CONFIRM)
+                    val roleIntent = SettingsSystemHelper.createDefaultHomeRoleIntent(this@LauncherActivity)
+                    if (roleIntent != null) {
+                        runCatching { startActivity(roleIntent) }.onFailure {
+                            runCatching { startActivity(Intent(android.provider.Settings.ACTION_HOME_SETTINGS)) }
+                        }
+                    } else {
+                        runCatching { startActivity(Intent(android.provider.Settings.ACTION_HOME_SETTINGS)) }
+                    }
+                }
+            })
+        }
     }
 
     private fun handleMindfulNotificationIntent(incoming: Intent?) {
@@ -1679,22 +1789,45 @@ class LauncherActivity : AppCompatActivity() {
         }
         dockView.isExternalDragActive = { ::dragController.isInitialized && dragController.isDragging }
         dockView.onOpenPalette = { initial -> paletteOverlay.open(initial) }
-        dockView.onOpenGoogleSearch = { runCatching { GoogleSearchHelper.openGoogleSearchBox(this) } }
+        dockView.onSearchBarTap = { provider ->
+            com.orbit.launcher.search.UniversalAppRouter.launchDockSearch(
+                context = this,
+                provider = provider,
+                onOpenOrbitPalette = { paletteOverlay.open("") }
+            )
+        }
+        dockView.onOpenGoogleSearch = {
+            com.orbit.launcher.search.UniversalAppRouter.launchDockSearch(
+                context = this,
+                provider = graph.store.prefs.value.dockSearchProvider.let { p ->
+                    if (p == com.orbit.launcher.core.DockSearchProvider.ORBIT_PALETTE) {
+                        com.orbit.launcher.core.DockSearchProvider.GOOGLE
+                    } else {
+                        p
+                    }
+                },
+                onOpenOrbitPalette = { paletteOverlay.open("") }
+            )
+        }
         dockView.onOpenVoiceSearch = { runCatching { launchVoiceSearch() } }
         dockView.onOpenGoogleLens = { runCatching { GoogleSearchHelper.openGoogleLens(this) } }
         dockView.onQuickActionClick = { action ->
             runCatching {
                 when (action) {
-                    DockSearchAction.LENS -> GoogleSearchHelper.openGoogleLens(this)
                     DockSearchAction.VOICE -> launchVoiceSearch()
-                    DockSearchAction.SONG_SEARCH -> GoogleSearchHelper.openSongSearch(this)
-                    DockSearchAction.TRANSLATE -> GoogleSearchHelper.openTranslate(this)
-                    DockSearchAction.FLASHLIGHT -> SystemCommands.execute(this, "flashlight")
-                    DockSearchAction.QUICK_NOTE -> paletteOverlay.open("note ")
+                    else -> com.orbit.launcher.search.UniversalAppRouter.executeDockAction(
+                        context = this,
+                        action = action,
+                        onToggleFlashlight = { SystemCommands.execute(this, "flashlight") },
+                        onQuickNote = { paletteOverlay.open("note ") },
+                        onFallbackPalette = { paletteOverlay.open("") }
+                    )
                 }
             }
         }
-        dockView.onOpenGemini = { runCatching { GoogleSearchHelper.openGemini(this) } }
+        dockView.onOpenGemini = {
+            runCatching { com.orbit.launcher.search.UniversalAppRouter.openDefaultAssistant(this) }
+        }
 
         drawerSheet.onAppClick = { entry, v ->
             drawerSheet.close()
@@ -2334,6 +2467,15 @@ class LauncherActivity : AppCompatActivity() {
                             lastScreenshotPrefEnabled = payload.prefs.screenshotActionsEnabled
                             graph.screenshotWatcher.syncRegistration()
                         }
+                        val themePrefsChanged = OrbitTheme.configure(
+                            accentMode = payload.prefs.accentPaletteMode,
+                            labelContrast = payload.prefs.wallpaperLabelContrast
+                        )
+                        OrbitUi.applyFeedbackPrefs(
+                            hapticsEnabled = payload.prefs.hapticsEnabled,
+                            hapticIntensity = payload.prefs.hapticIntensity
+                        )
+                        OrbitUi.blurStyle = payload.prefs.blurStyle
                         val currentPalette = OrbitTheme.resolve(this@LauncherActivity)
                         val renderKey = HomeRenderKey(
                             prefs = payload.prefs,
@@ -2368,18 +2510,26 @@ class LauncherActivity : AppCompatActivity() {
                         val iconStyleChanged = graph.iconPipeline.updateStyle(
                             IconRenderStyle.from(effPrefs, currentPalette)
                         )
-                        val blurPrefChanged = lastBlurPrefEnabled != payload.prefs.blurEnabled
+                        val blurPrefChanged = lastBlurPrefEnabled != payload.prefs.blurEnabled ||
+                            lastBlurStylePref != payload.prefs.blurStyle
                         lastBlurPrefEnabled = payload.prefs.blurEnabled
-                        val blurListenerNotified = blurEngine.setEnabled(payload.prefs.blurEnabled)
+                        lastBlurStylePref = payload.prefs.blurStyle
+                        val blurListenerNotified = blurEngine.setBlurConfig(
+                            enabled = payload.prefs.blurEnabled,
+                            style = payload.prefs.blurStyle
+                        )
                         if (::wallpaperDepthEngine.isInitialized) {
                             wallpaperDepthEngine.setParallaxEnabled(payload.prefs.wallpaperParallaxEnabled)
-                            wallpaperDepthEngine.setZoomEnabled(payload.prefs.blurEnabled)
+                            wallpaperDepthEngine.setZoomEnabled(
+                                payload.prefs.blurEnabled && payload.prefs.blurStyle != com.orbit.launcher.core.BlurStyle.SOLID
+                            )
                         }
-                        if (iconStyleChanged || (blurPrefChanged && !blurListenerNotified)) {
+                        if (themePrefsChanged || iconStyleChanged || (blurPrefChanged && !blurListenerNotified)) {
                             overlayCoordinator.applyThemeAndPalette(currentPalette, effPrefs)
-                            if (iconStyleChanged) {
-                                dockView.applyPalette(currentPalette)
-                            }
+                            homePageViews.values.forEach { it.applyPalette(currentPalette) }
+                            dockView.applyPalette(currentPalette)
+                            pageIndicatorView.applyPalette(currentPalette)
+                            feedPane.applyPalette(currentPalette)
                         }
                         val pages = payload.layout.effectivePages()
                         currentHomePageCount = pages.size

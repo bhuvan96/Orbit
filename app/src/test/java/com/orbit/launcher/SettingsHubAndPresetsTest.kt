@@ -36,6 +36,11 @@ class SettingsHubAndPresetsTest {
         OrbitCapabilities.overrideForTests(sideloadEnabled = false)
 
         assertTrue(SettingsSearchEngine.search("blur").any { it.id == "appearance_blur" })
+        assertTrue(SettingsSearchEngine.search("accent").any { it.id == "appearance_accent_palette" })
+        assertTrue(SettingsSearchEngine.search("contrast").any { it.id == "appearance_label_contrast" })
+        assertTrue(SettingsSearchEngine.search("duckduckgo").any { it.id == "layout_dock_search_provider" })
+        assertTrue(SettingsSearchEngine.search("samsung").any { it.id == "perm_device_health" })
+        assertTrue(SettingsSearchEngine.search("weather app").any { it.id == "smartspace_weather_app" })
         assertTrue(SettingsSearchEngine.search("otp").any { it.id == "smartspace_notifications" })
         assertTrue(SettingsSearchEngine.search("car").any { it.id == "smartspace_parked_car" })
         assertTrue(SettingsSearchEngine.search("grid").any { it.id == "layout_grid_size" })
@@ -74,29 +79,37 @@ class SettingsHubAndPresetsTest {
             digestOnlyPackages = setOf("com.promo.app")
         )
 
-        val cleanPixel = SettingsPresetsEngine.apply(StarterPresetId.CLEAN_PIXEL, base)
-        assertEquals(4, cleanPixel.gridColumns)
-        assertEquals(4, cleanPixel.gridRows)
-        assertFalse(cleanPixel.themedIcons)
-        assertFalse(cleanPixel.autoMonochrome)
-        assertTrue(cleanPixel.showHomeLabels)
-        assertTrue(cleanPixel.blurEnabled)
-        assertEquals(SmartspacePosition.TOP, cleanPixel.smartspacePosition)
-        assertEquals(base.hiddenApps, cleanPixel.hiddenApps)
-        assertEquals(base.mindfulPackages, cleanPixel.mindfulPackages)
-        assertEquals(base.appAliases, cleanPixel.appAliases)
-        assertEquals(base.digestOnlyPackages, cleanPixel.digestOnlyPackages)
-        assertTrue(SettingsPresetsEngine.describeChanges(StarterPresetId.CLEAN_PIXEL, cleanPixel).isEmpty())
+        val cleanOrbit = SettingsPresetsEngine.apply(StarterPresetId.CLEAN_ORBIT, base)
+        assertEquals(4, cleanOrbit.gridColumns)
+        assertEquals(4, cleanOrbit.gridRows)
+        assertFalse(cleanOrbit.themedIcons)
+        assertFalse(cleanOrbit.autoMonochrome)
+        assertTrue(cleanOrbit.showHomeLabels)
+        assertTrue(cleanOrbit.blurEnabled)
+        assertEquals(SmartspacePosition.TOP, cleanOrbit.smartspacePosition)
+        assertEquals(base.hiddenApps, cleanOrbit.hiddenApps)
+        assertEquals(base.mindfulPackages, cleanOrbit.mindfulPackages)
+        assertEquals(base.appAliases, cleanOrbit.appAliases)
+        assertEquals(base.digestOnlyPackages, cleanOrbit.digestOnlyPackages)
+        assertTrue(SettingsPresetsEngine.describeChanges(StarterPresetId.CLEAN_ORBIT, cleanOrbit).isEmpty())
 
-        val focusCalm = SettingsPresetsEngine.apply(StarterPresetId.FOCUS_CALM, cleanPixel)
+        val compactOneHand = SettingsPresetsEngine.apply(StarterPresetId.COMPACT_ONE_HAND, cleanOrbit)
+        assertEquals(4, compactOneHand.gridColumns)
+        assertEquals(5, compactOneHand.gridRows)
+        assertEquals(SmartspacePosition.BOTTOM, compactOneHand.smartspacePosition)
+        assertEquals(base.hiddenApps, compactOneHand.hiddenApps)
+        assertTrue(SettingsPresetsEngine.describeChanges(StarterPresetId.COMPACT_ONE_HAND, cleanOrbit).isNotEmpty())
+        assertTrue(SettingsPresetsEngine.describeChanges(StarterPresetId.COMPACT_ONE_HAND, compactOneHand).isEmpty())
+
+        val focusCalm = SettingsPresetsEngine.apply(StarterPresetId.FOCUS_CALM, cleanOrbit)
         assertTrue(focusCalm.themedIcons)
         assertTrue(focusCalm.autoMonochrome)
         assertFalse(focusCalm.showHomeLabels)
         assertTrue(focusCalm.contextWindDownEnabled)
         assertEquals(FocusMode.WORK, focusCalm.focusMode)
-        assertTrue(SettingsPresetsEngine.describeChanges(StarterPresetId.FOCUS_CALM, cleanPixel).isNotEmpty())
+        assertTrue(SettingsPresetsEngine.describeChanges(StarterPresetId.FOCUS_CALM, cleanOrbit).isNotEmpty())
 
-        val powerCockpit = SettingsPresetsEngine.apply(StarterPresetId.POWER_COCKPIT, cleanPixel)
+        val powerCockpit = SettingsPresetsEngine.apply(StarterPresetId.POWER_COCKPIT, cleanOrbit)
         assertEquals(5, powerCockpit.gridColumns)
         assertEquals(5, powerCockpit.gridRows)
         assertTrue(powerCockpit.edgeFlickEnabled)
@@ -106,7 +119,7 @@ class SettingsHubAndPresetsTest {
 
         val gatedPowerCockpit = SettingsPresetsEngine.apply(
             presetId = StarterPresetId.POWER_COCKPIT,
-            current = cleanPixel.copy(edgeFlickEnabled = false, instantPlaceCardsEnabled = false),
+            current = cleanOrbit.copy(edgeFlickEnabled = false, instantPlaceCardsEnabled = false),
             hasOverlayPermission = false,
             hasLocationPermission = false
         )

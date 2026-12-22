@@ -110,7 +110,8 @@ internal object SettingsSystemHelper {
     }
 
     fun dockActionLabel(action: DockSearchAction): String = when (action) {
-        DockSearchAction.LENS -> "Lens"
+        DockSearchAction.LENS -> "Visual"
+        DockSearchAction.ASSISTANT -> "Assistant"
         DockSearchAction.VOICE -> "Voice"
         DockSearchAction.SONG_SEARCH -> "Song"
         DockSearchAction.TRANSLATE -> "Translate"
@@ -120,6 +121,7 @@ internal object SettingsSystemHelper {
 
     fun dockActionIconRes(action: DockSearchAction): Int = when (action) {
         DockSearchAction.LENS -> R.drawable.ic_lens
+        DockSearchAction.ASSISTANT -> R.drawable.ic_gemini
         DockSearchAction.VOICE -> R.drawable.ic_mic
         DockSearchAction.SONG_SEARCH -> R.drawable.ic_music_note
         DockSearchAction.TRANSLATE -> R.drawable.ic_translate

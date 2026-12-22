@@ -49,6 +49,12 @@
     <queries>
         <package android:name="com.google.android.googlequicksearchbox" />
         <package android:name="com.google.android.apps.weather" />
+        <package android:name="com.sec.android.daemonapp" />
+        <package android:name="com.miui.weather2" />
+        <package android:name="net.oneplus.weather" />
+        <package android:name="com.coloros.weather2" />
+        <package android:name="com.nothing.weather" />
+        <package android:name="com.motorola.timeweatherwidget" />
         <package android:name="com.google.ar.lens" />
         <package android:name="com.google.android.apps.translate" />
         <package android:name="com.google.android.keep" />
@@ -72,7 +78,13 @@
             <action android:name="android.intent.action.ASSIST" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.MUSIC_SEARCH" />
+        </intent>
+        <intent>
             <action android:name="com.google.android.googlequicksearchbox.MUSIC_SEARCH" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SHOW_ALARMS" />
         </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -81,6 +93,26 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_WEATHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_CALENDAR" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_CONTACTS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_CALCULATOR" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_GALLERY" />
         </intent>
         <intent>
             <action android:name="android.intent.action.DIAL" />

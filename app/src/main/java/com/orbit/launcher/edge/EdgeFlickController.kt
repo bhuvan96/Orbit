@@ -131,10 +131,13 @@ class EdgeFlickController(
 
         ensureObserversRegistered()
 
+        OrbitTheme.configure(prefs.accentPaletteMode, prefs.wallpaperLabelContrast)
         val themedCtx = DynamicColors.wrapContextIfAvailable(
             ContextThemeWrapper(appContext, R.style.Theme_Orbit_Settings)
         )
         val palette = OrbitTheme.resolve(themedCtx)
+        val oemSnapshot = com.orbit.launcher.core.OemCompatProfile.current(appContext)
+        val curvedInsetDp = if (oemSnapshot.isCurvedEdgeSuspected) 3 else 0
 
         val screenInteractive = powerManager?.isInteractive ?: true
         val keyguardLocked = keyguardManager?.isKeyguardLocked ?: false
@@ -153,7 +156,7 @@ class EdgeFlickController(
             hideInLandscape = prefs.edgeFlickHideInLandscape
         )
 
-        val desiredWidth = dp(18)
+        val desiredWidth = dp(18 + curvedInsetDp)
         val desiredHeight = dp(EdgeFlickPolicy.clampHeightDp(prefs.edgeFlickHeightDp))
         val desiredGravity = Gravity.TOP or
             if (prefs.edgeFlickSide == EdgeSide.RIGHT) Gravity.END else Gravity.START
@@ -178,7 +181,8 @@ class EdgeFlickController(
                     palette = palette,
                     side = prefs.edgeFlickSide,
                     opacityPercent = prefs.edgeFlickOpacityPercent,
-                    cmdTabEnabled = prefs.edgeFlickCmdTabEnabled
+                    cmdTabEnabled = prefs.edgeFlickCmdTabEnabled,
+                    curvedEdgeInsetDp = curvedInsetDp
                 )
                 visibility = if (shouldShow) View.VISIBLE else View.GONE
             }
@@ -204,6 +208,7 @@ class EdgeFlickController(
             if (added) {
                 handleView = view
                 handleParams = lp
+                view.post { view.updateGestureExclusion() }
                 if (previewPulse && shouldShow) {
                     view.pulseHighlight()
                 }
@@ -213,7 +218,8 @@ class EdgeFlickController(
                 palette = palette,
                 side = prefs.edgeFlickSide,
                 opacityPercent = prefs.edgeFlickOpacityPercent,
-                cmdTabEnabled = prefs.edgeFlickCmdTabEnabled
+                cmdTabEnabled = prefs.edgeFlickCmdTabEnabled,
+                curvedEdgeInsetDp = curvedInsetDp
             )
             val desiredVis = if (shouldShow) View.VISIBLE else View.GONE
             if (existing.visibility != desiredVis) {
@@ -229,6 +235,7 @@ class EdgeFlickController(
                 existingLp.gravity = desiredGravity
                 existingLp.y = desiredY
                 runCatching { windowManager.updateViewLayout(existing, existingLp) }
+                existing.post { existing.updateGestureExclusion() }
             }
             if (previewPulse && shouldShow) {
                 existing.pulseHighlight()

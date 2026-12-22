@@ -80,6 +80,26 @@ object BlurCurveMath {
         if (nextBlurPx == maxBlurPx && lastBlurPx != maxBlurPx) return true
         return abs(nextBlurPx - lastBlurPx) >= WINDOW_STEP_PX
     }
+
+    /**
+     * Pure-Kotlin decision for whether hardware blur (RenderEffect + FLAG_BLUR_BEHIND)
+     * should run based on user [BlurStyle], legacy [blurEnabled] switch, OS capability,
+     * and [BlurCapabilityTier] from [OemCompatProfile].
+     */
+    fun resolveHardwareBlurAllowed(
+        style: BlurStyle,
+        blurEnabled: Boolean,
+        crossWindowBlurAvailable: Boolean,
+        oemTier: BlurCapabilityTier
+    ): Boolean {
+        if (!blurEnabled || !crossWindowBlurAvailable) return false
+        return when (style) {
+            BlurStyle.AUTO -> oemTier == BlurCapabilityTier.FULL_HARDWARE_BLUR
+            BlurStyle.HARDWARE -> true
+            BlurStyle.FROSTED_SCRIM,
+            BlurStyle.SOLID -> false
+        }
+    }
 }
 
 /**
@@ -97,11 +117,13 @@ class BlurEngine(
     private vararg val workspaceTargets: View
 ) {
     private val windowManager: WindowManager? = activity.getSystemService(WindowManager::class.java)
+    private val oemBlurTier: BlurCapabilityTier = OemCompatProfile.current(activity).blurTier
     private var lastRadius = 0f
     private var lastWindowBlurPx = 0
     private var lastNotifiedProgress = 0f
     private var desiredProgress = 0f
     private var enabled = true
+    private var blurStyle: BlurStyle = BlurStyle.AUTO
     private var crossWindowBlurAvailable: Boolean = queryCrossWindowBlurEnabled()
     private var blurFlagApplied = false
     private var listenerRegistered = false
@@ -113,7 +135,12 @@ class BlurEngine(
     }
 
     val isEffectiveBlurActive: Boolean
-        get() = enabled && crossWindowBlurAvailable
+        get() = BlurCurveMath.resolveHardwareBlurAllowed(
+            style = blurStyle,
+            blurEnabled = enabled,
+            crossWindowBlurAvailable = crossWindowBlurAvailable,
+            oemTier = oemBlurTier
+        )
 
     fun attach() {
         if (listenerRegistered) return
@@ -146,14 +173,19 @@ class BlurEngine(
      * [availabilityListener] was notified.
      */
     fun setEnabled(enabled: Boolean): Boolean {
-        if (this.enabled == enabled) return false
+        return setBlurConfig(enabled = enabled, style = blurStyle)
+    }
+
+    fun setBlurConfig(enabled: Boolean, style: BlurStyle): Boolean {
+        if (this.enabled == enabled && this.blurStyle == style) return false
         val prevEffective = isEffectiveBlurActive
         this.enabled = enabled
+        this.blurStyle = style
         val effectiveChanged = prevEffective != isEffectiveBlurActive
         if (effectiveChanged) {
             availabilityListener?.invoke(isEffectiveBlurActive)
         }
-        if (!enabled) {
+        if (!isEffectiveBlurActive) {
             clearHardwareEffects(resetDesired = false)
         } else if (desiredProgress > 0.01f) {
             applyProgressInternal(desiredProgress, force = true)
@@ -220,7 +252,7 @@ class BlurEngine(
             progressListener?.invoke(clamped)
         }
 
-        if (!crossWindowBlurAvailable) {
+        if (!isEffectiveBlurActive) {
             clearHardwareEffects(resetDesired = false)
             return
         }

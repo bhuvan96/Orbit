@@ -294,27 +294,16 @@ internal class SmartspaceActionSheetCoordinator(
         sheet.show()
     }
 
+    fun openWeather() = openPixelWeather()
+
     fun openPixelWeather() {
         val activity = host.activity
-        val pm = activity.packageManager
-        val candidates = listOfNotNull(
-            pm.getLaunchIntentForPackage(host.pixelWeatherPackage),
-            Intent(Intent.ACTION_VIEW, Uri.parse("dynact://velour/weather/ProxyActivity")).apply {
-                setPackage("com.google.android.googlequicksearchbox")
-            },
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_WEATHER),
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=weather"))
-        )
-        for (intent in candidates) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val canResolve = intent.`package` == host.pixelWeatherPackage ||
-                intent.resolveActivity(pm) != null
-            if (canResolve && runCatching { activity.startActivity(intent) }.isSuccess) {
-                host.scope.launch {
-                    host.graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false)
-                }
-                return
+        val preferred = host.graph.store.prefs.value.preferredWeatherPackage
+        if (com.orbit.launcher.search.UniversalAppRouter.openWeather(activity, preferred)) {
+            host.scope.launch {
+                host.graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false)
             }
+            return
         }
         Toast.makeText(activity, "Weather app unavailable", Toast.LENGTH_SHORT).show()
     }

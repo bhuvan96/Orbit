@@ -84,11 +84,25 @@ object SettingsRegistry {
             keywords = listOf("labels", "text", "hide labels", "clean", "minimal")
         ),
         SettingsSearchItem(
+            id = "appearance_accent_palette",
+            category = SettingsCategory.APPEARANCE,
+            title = "Accent Palette",
+            subtitle = "Use Material You wallpaper colors or choose a curated Orbit accent seed",
+            keywords = listOf("accent", "color", "seed", "cobalt", "sage", "terracotta", "slate", "amethyst", "theme")
+        ),
+        SettingsSearchItem(
+            id = "appearance_label_contrast",
+            category = SettingsCategory.APPEARANCE,
+            title = "Home Label Contrast",
+            subtitle = "Auto-detect or force light/dark label ink over bright or dark wallpapers",
+            keywords = listOf("contrast", "labels", "wallpaper", "legibility", "dark text", "light text")
+        ),
+        SettingsSearchItem(
             id = "appearance_dock_chip",
             category = SettingsCategory.APPEARANCE,
             title = "Dock Search Shortcut Chip",
-            subtitle = "Customize Lens, Voice, Gemini or AI chip in the Dock search bar",
-            keywords = listOf("dock", "lens", "voice", "gemini", "search bar")
+            subtitle = "Customize Visual Search, Assistant, Voice, Song or Note chip in the Dock",
+            keywords = listOf("dock", "lens", "visual", "voice", "assistant", "gemini", "search bar")
         ),
         SettingsSearchItem(
             id = "appearance_parallax",
@@ -103,6 +117,13 @@ object SettingsRegistry {
             title = "Frosted Glass & Blur Effects",
             subtitle = "Hardware blur & translucent surfaces across Orbit overlays",
             keywords = listOf("blur", "glass", "frosted", "transparency")
+        ),
+        SettingsSearchItem(
+            id = "appearance_blur_style",
+            category = SettingsCategory.APPEARANCE,
+            title = "Surface Blur Style",
+            subtitle = "Choose Auto, Hardware Blur, Frosted Scrim, or Solid Surfaces",
+            keywords = listOf("blur style", "scrim", "solid", "performance", "battery", "gpu")
         ),
 
         // Home & Layout
@@ -124,8 +145,15 @@ object SettingsRegistry {
             id = "layout_dock_search_pill",
             category = SettingsCategory.HOME_LAYOUT,
             title = "Bottom Search Pill",
-            subtitle = "Show or hide the Pixel Search bar in the Dock",
-            keywords = listOf("search pill", "dock", "google bar")
+            subtitle = "Show or hide the universal Search bar in the Dock",
+            keywords = listOf("search pill", "dock", "search bar")
+        ),
+        SettingsSearchItem(
+            id = "layout_dock_search_provider",
+            category = SettingsCategory.HOME_LAYOUT,
+            title = "Dock Search Provider",
+            subtitle = "Choose Orbit Palette, Google, DuckDuckGo, Brave, Startpage or System Search",
+            keywords = listOf("search provider", "google", "duckduckgo", "brave", "startpage", "web", "dock")
         ),
         SettingsSearchItem(
             id = "layout_recent_dock",
@@ -145,8 +173,15 @@ object SettingsRegistry {
             id = "layout_haptics",
             category = SettingsCategory.HOME_LAYOUT,
             title = "Haptic Feedback",
-            subtitle = "Crisp Pixel vibration feedback on gestures and actions",
+            subtitle = "Crisp tactile vibration feedback on gestures and actions",
             keywords = listOf("haptics", "vibration", "tactile")
+        ),
+        SettingsSearchItem(
+            id = "layout_haptic_intensity",
+            category = SettingsCategory.HOME_LAYOUT,
+            title = "Haptic Intensity",
+            subtitle = "Tune Standard, Light, or Off tactile feedback for your phone's motor",
+            keywords = listOf("haptic intensity", "light", "standard", "vibration strength", "motor")
         ),
 
         // Gestures & Edge Flick
@@ -161,7 +196,7 @@ object SettingsRegistry {
             id = "gestures_pip_guide",
             category = SettingsCategory.GESTURES,
             title = "Picture-in-Picture & Mini-Players",
-            subtitle = "Pixel PiP settings & Smartspace quick-resume helper",
+            subtitle = "Android PiP settings & Smartspace quick-resume helper",
             keywords = listOf("pip", "picture in picture", "video", "youtube", "maps")
         ),
         SettingsSearchItem(
@@ -226,8 +261,15 @@ object SettingsRegistry {
             id = "smartspace_media",
             category = SettingsCategory.SMARTSPACE,
             title = "Media & Now Playing",
-            subtitle = "Active playback controls and Pixel song detection",
+            subtitle = "Active playback controls and ambient song detection when supported",
             keywords = listOf("media", "music", "spotify", "now playing")
+        ),
+        SettingsSearchItem(
+            id = "smartspace_weather_app",
+            category = SettingsCategory.SMARTSPACE,
+            title = "Preferred Weather App",
+            subtitle = "Choose which installed weather app opens from Smartspace",
+            keywords = listOf("weather app", "forecast", "samsung weather", "breezy", "smartspace")
         ),
         SettingsSearchItem(
             id = "smartspace_notifications",
@@ -379,6 +421,13 @@ object SettingsRegistry {
             title = "Calendar, Contacts & Bluetooth",
             subtitle = "Manage optional local device permissions",
             keywords = listOf("calendar", "contacts", "bluetooth", "call", "dial", "location")
+        ),
+        SettingsSearchItem(
+            id = "perm_device_health",
+            category = SettingsCategory.PERMISSIONS,
+            title = "Device Compatibility & Battery Health",
+            subtitle = "OEM background guide, blur tier, navigation & Notification Listener health",
+            keywords = listOf("device health", "oem", "samsung", "xiaomi", "oneplus", "oppo", "vivo", "motorola", "nothing", "battery", "background", "optimization")
         ),
 
         // Vault, Snippets & Backup

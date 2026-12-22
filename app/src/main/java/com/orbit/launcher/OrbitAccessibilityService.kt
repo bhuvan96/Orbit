@@ -138,12 +138,17 @@ class OrbitAccessibilityService : AccessibilityService() {
             "com.android.launcher",
             "com.sec.android.app.launcher",
             "com.oneplus.launcher",
+            "com.oplus.launcher",
             "com.nothing.launcher",
             "com.miui.home",
+            "com.mi.android.globallauncher",
             "com.oppo.launcher",
+            "com.bbk.launcher2",
             "com.motorola.launcher3",
             "com.sonymobile.home",
-            "com.asus.launcher"
+            "com.asus.launcher",
+            "com.huawei.android.launcher",
+            "com.hihonor.android.launcher"
         )
 
         private val IGNORED_OVERLAY_PACKAGES = setOf(
@@ -153,7 +158,15 @@ class OrbitAccessibilityService : AccessibilityService() {
             "com.google.android.as.oss",
             "com.google.android.inputmethod.latin",
             "com.samsung.android.honeyboard",
-            "com.android.inputmethod.latin"
+            "com.touchtype.swiftkey",
+            "com.android.inputmethod.latin",
+            "com.samsung.android.app.cocktailbarservice",
+            "com.oplus.smartsidebar",
+            "com.miui.freeform",
+            "com.miui.securitycenter",
+            "com.samsung.android.biometrics.app.setting",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller"
         ) + SYSTEM_LAUNCHER_RECENTS_PACKAGES
 
         /**

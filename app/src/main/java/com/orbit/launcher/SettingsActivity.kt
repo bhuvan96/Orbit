@@ -33,11 +33,13 @@ import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.edge.EdgeFlickPolicy
 import com.orbit.launcher.edge.EdgeSide
 import com.orbit.launcher.core.FocusModeFilter
+import com.orbit.launcher.core.HapticIntensity
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.HomeGestureAction
 import com.orbit.launcher.core.HomeGestureResolver
 import com.orbit.launcher.core.HomeGestureSlot
 import com.orbit.launcher.core.InstantPlaceCard
+import com.orbit.launcher.core.OemCompatProfile
 import com.orbit.launcher.core.OrbitBackupManager
 import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitPalette
@@ -52,11 +54,14 @@ import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.keepactive.KeepActiveLaunchSheet
 import com.orbit.launcher.screenshot.ScreenshotHelper
 import com.orbit.launcher.search.SnippetManagerSheet
+import com.orbit.launcher.search.UniversalAppRouter
 import com.orbit.launcher.settings.SettingsCategory
+import com.orbit.launcher.settings.SettingsDeviceHealthSheet
 import com.orbit.launcher.settings.SettingsPlaceAndLocationSheets
 import com.orbit.launcher.settings.SettingsPresetsEngine
 import com.orbit.launcher.settings.SettingsSearchEngine
 import com.orbit.launcher.settings.SettingsSearchItem
+import com.orbit.launcher.settings.SettingsUniversalPickersSheet
 import com.orbit.launcher.settings.StarterPresetId
 import com.orbit.launcher.settings.StarterPresetSpec
 import com.orbit.launcher.smartspace.InstantPlaceCardEngine
@@ -398,6 +403,14 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun rebuildUi() {
+        val prefs = graph.store.prefs.value
+        OrbitTheme.configure(prefs.accentPaletteMode, prefs.wallpaperLabelContrast)
+        OrbitUi.applyFeedbackPrefs(
+            hapticsEnabled = prefs.hapticsEnabled,
+            hapticIntensity = prefs.hapticIntensity
+        )
+        OrbitUi.blurEnabled = prefs.blurEnabled
+        OrbitUi.blurStyle = prefs.blurStyle
         palette = OrbitTheme.resolve(this)
         rootContainer.setBackgroundColor(palette.surface)
         rootScroll.setBackgroundColor(palette.surface)
@@ -412,7 +425,6 @@ class SettingsActivity : AppCompatActivity() {
             searchBarView.applyPalette(palette)
         }
 
-        val prefs = graph.store.prefs.value
         val pageCount = graph.store.layout.value.effectivePages().size
         contentCol.removeAllViews()
 
@@ -918,6 +930,39 @@ class SettingsActivity : AppCompatActivity() {
             graph.store.updatePrefs { it.copy(showHomeLabels = on) }
         }
 
+        ui.addActionRow(
+            iconRes = R.drawable.ic_sparkle,
+            title = "Accent Palette",
+            subtitle = prefs.accentPaletteMode.subtitle,
+            chipText = prefs.accentPaletteMode.displayName,
+            chipAccent = true,
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            itemId = "appearance_accent_palette"
+        ) {
+            SettingsUniversalPickersSheet.showAccentPaletteSheet(this, palette, prefs.accentPaletteMode) { chosen ->
+                graph.store.updatePrefs { it.copy(accentPaletteMode = chosen) }
+                OrbitTheme.configure(chosen, graph.store.prefs.value.wallpaperLabelContrast)
+                syncIconPipelineStyle()
+                rebuildUi()
+            }
+        }
+
+        ui.addActionRow(
+            iconRes = R.drawable.ic_wallpaper,
+            title = "Home Label Contrast",
+            subtitle = prefs.wallpaperLabelContrast.subtitle,
+            chipText = prefs.wallpaperLabelContrast.displayName,
+            chipAccent = false,
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            itemId = "appearance_label_contrast"
+        ) {
+            SettingsUniversalPickersSheet.showLabelContrastSheet(this, palette, prefs.wallpaperLabelContrast) { chosen ->
+                graph.store.updatePrefs { it.copy(wallpaperLabelContrast = chosen) }
+                OrbitTheme.configure(graph.store.prefs.value.accentPaletteMode, chosen)
+                rebuildUi()
+            }
+        }
+
         ui.addDockSearchActionPicker(
             active = prefs.dockSearchAction,
             pos = OrbitUi.SegmentPos.MIDDLE,
@@ -943,11 +988,28 @@ class SettingsActivity : AppCompatActivity() {
             title = "Frosted Glass & Blur Effects",
             subtitle = "Translucent surfaces & hardware blur behind Search, Drawer & Sheets",
             checked = prefs.blurEnabled,
-            pos = OrbitUi.SegmentPos.BOTTOM,
+            pos = OrbitUi.SegmentPos.MIDDLE,
             itemId = "appearance_blur"
         ) { on ->
             OrbitUi.haptic(contentCol, HapticPreset.TAP)
             graph.store.updatePrefs { it.copy(blurEnabled = on) }
+            rebuildUi()
+        }
+
+        ui.addActionRow(
+            iconRes = R.drawable.ic_tune,
+            title = "Surface Blur Style",
+            subtitle = prefs.blurStyle.subtitle,
+            chipText = prefs.blurStyle.displayName.substringBefore(" ("),
+            chipAccent = prefs.blurEnabled,
+            pos = OrbitUi.SegmentPos.BOTTOM,
+            itemId = "appearance_blur_style"
+        ) {
+            val oemTier = OemCompatProfile.current(this).blurTier
+            SettingsUniversalPickersSheet.showBlurStyleSheet(this, palette, prefs.blurStyle, oemTier) { chosen ->
+                graph.store.updatePrefs { it.copy(blurStyle = chosen) }
+                rebuildUi()
+            }
         }
     }
 
@@ -974,12 +1036,26 @@ class SettingsActivity : AppCompatActivity() {
         ui.addSwitch(
             iconRes = R.drawable.ic_search,
             title = "Bottom Search Pill",
-            subtitle = "Show Pixel Search & Google bar inside the Dock",
+            subtitle = "Show universal Search bar inside the Dock",
             checked = prefs.showDockSearchPill,
             pos = OrbitUi.SegmentPos.MIDDLE,
             itemId = "layout_dock_search_pill"
         ) { on ->
             graph.store.updatePrefs { it.copy(showDockSearchPill = on) }
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_search,
+            title = "Dock Search Provider",
+            subtitle = prefs.dockSearchProvider.subtitle,
+            chipText = prefs.dockSearchProvider.displayName,
+            chipAccent = prefs.showDockSearchPill,
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            itemId = "layout_dock_search_provider"
+        ) {
+            SettingsUniversalPickersSheet.showDockSearchProviderSheet(this, palette, prefs.dockSearchProvider) { chosen ->
+                graph.store.updatePrefs { it.copy(dockSearchProvider = chosen) }
+                rebuildUi()
+            }
         }
         ui.addSwitch(
             iconRes = R.drawable.ic_apps,
@@ -1004,12 +1080,43 @@ class SettingsActivity : AppCompatActivity() {
         ui.addSwitch(
             iconRes = R.drawable.ic_tune,
             title = "Haptic Feedback",
-            subtitle = "Crisp Pixel vibration feedback on gestures and actions",
-            checked = prefs.hapticsEnabled,
-            pos = OrbitUi.SegmentPos.BOTTOM,
+            subtitle = "Crisp tactile vibration feedback on gestures and actions",
+            checked = prefs.hapticsEnabled && prefs.hapticIntensity != HapticIntensity.OFF,
+            pos = OrbitUi.SegmentPos.MIDDLE,
             itemId = "layout_haptics"
         ) { on ->
-            graph.store.updatePrefs { it.copy(hapticsEnabled = on) }
+            graph.store.updatePrefs {
+                it.copy(
+                    hapticsEnabled = on,
+                    hapticIntensity = if (on && it.hapticIntensity == HapticIntensity.OFF) {
+                        HapticIntensity.STANDARD
+                    } else if (!on) {
+                        HapticIntensity.OFF
+                    } else {
+                        it.hapticIntensity
+                    }
+                )
+            }
+            rebuildUi()
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_tune,
+            title = "Haptic Intensity",
+            subtitle = prefs.hapticIntensity.subtitle,
+            chipText = if (prefs.hapticsEnabled) prefs.hapticIntensity.displayName else "Off",
+            chipAccent = prefs.hapticsEnabled && prefs.hapticIntensity != HapticIntensity.OFF,
+            pos = OrbitUi.SegmentPos.BOTTOM,
+            itemId = "layout_haptic_intensity"
+        ) {
+            SettingsUniversalPickersSheet.showHapticIntensitySheet(this, palette, prefs.hapticIntensity) { chosen ->
+                graph.store.updatePrefs {
+                    it.copy(
+                        hapticIntensity = chosen,
+                        hapticsEnabled = chosen != HapticIntensity.OFF
+                    )
+                }
+                rebuildUi()
+            }
         }
     }
 
@@ -1034,7 +1141,7 @@ class SettingsActivity : AppCompatActivity() {
         ui.addActionRow(
             iconRes = R.drawable.ic_video_call,
             title = "Picture-in-Picture & Mini-Players",
-            subtitle = "Pixel gesture PiP guide, app PiP permissions & Smartspace quick-resume",
+            subtitle = "Android gesture PiP guide, app PiP permissions & Smartspace quick-resume",
             chipText = "Guide",
             chipAccent = true,
             pos = OrbitUi.SegmentPos.TOP,
@@ -1120,7 +1227,7 @@ class SettingsActivity : AppCompatActivity() {
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
             title = "Handle Position",
-            subtitle = "Keep above Pixel's Back-gesture zone or move closer to thumb",
+            subtitle = "Keep clear of Android's Back-gesture edge or move closer to thumb",
             chipText = posLabel,
             chipAccent = false,
             pos = OrbitUi.SegmentPos.MIDDLE
@@ -1469,15 +1576,41 @@ class SettingsActivity : AppCompatActivity() {
         ) { on ->
             graph.store.updatePrefs { it.copy(smartspaceShowCalendar = on) }
         }
+        val oemCompat = OemCompatProfile.current(this)
         ui.addSwitch(
             iconRes = R.drawable.ic_headphones,
             title = "Media & Now Playing",
-            subtitle = "Active playback controls + Pixel ambient song detection",
+            subtitle = if (oemCompat.hasAmbientSongDetection) {
+                "Active playback controls + ambient song detection"
+            } else {
+                "Active playback controls for Spotify, YouTube Music & media apps"
+            },
             checked = prefs.smartspaceShowMedia,
             pos = OrbitUi.SegmentPos.MIDDLE,
             itemId = "smartspace_media"
         ) { on ->
             graph.store.updatePrefs { it.copy(smartspaceShowMedia = on) }
+        }
+        val weatherLabel = if (prefs.preferredWeatherPackage.isBlank()) {
+            "Auto-detect"
+        } else {
+            UniversalAppRouter.discoverWeatherApps(this)
+                .firstOrNull { it.packageName == prefs.preferredWeatherPackage }
+                ?.label ?: prefs.preferredWeatherPackage
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_weather,
+            title = "Preferred Weather App",
+            subtitle = "Choose which installed weather app opens when tapping Smartspace weather",
+            chipText = weatherLabel,
+            chipAccent = prefs.preferredWeatherPackage.isNotBlank(),
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            itemId = "smartspace_weather_app"
+        ) {
+            SettingsUniversalPickersSheet.showWeatherAppPickerSheet(this, palette, prefs.preferredWeatherPackage) { pkg ->
+                graph.store.updatePrefs { it.copy(preferredWeatherPackage = pkg) }
+                rebuildUi()
+            }
         }
         ui.addSwitch(
             iconRes = R.drawable.ic_sparkle,
@@ -2019,6 +2152,25 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun renderPermissionsPage(prefs: OrbitPrefs) {
+        val deviceSnapshot = OemCompatProfile.current(this)
+        ui.addSectionHeader("Device Compatibility & Health")
+        ui.addActionRow(
+            iconRes = R.drawable.ic_battery,
+            title = "Device Compatibility & Battery Health",
+            subtitle = "${deviceSnapshot.family.displayName} • ${if (deviceSnapshot.isBatteryUnrestricted) "Battery Unrestricted" else "View 2-step background guide"}",
+            chipText = if (deviceSnapshot.isBatteryUnrestricted) "Healthy" else "Guide",
+            chipAccent = !deviceSnapshot.isBatteryUnrestricted,
+            pos = OrbitUi.SegmentPos.SINGLE,
+            itemId = "perm_device_health"
+        ) {
+            SettingsDeviceHealthSheet.show(
+                context = this,
+                palette = palette,
+                onRequestDefaultHome = { requestDefaultHome() },
+                onOpenPipGuide = { showPipHelperSheet() }
+            )
+        }
+
         // ---- Opt-In Online Features & Passive Coarse Location (Default OFF) ----
         ui.addSectionHeader("Online Features & Passive Location (Opt-In)")
         ui.addSwitch(

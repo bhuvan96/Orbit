@@ -27,6 +27,7 @@ After building Play Debug, inspect `app/build/intermediates/merged_manifests/deb
   - `android.permission.FOREGROUND_SERVICE`
   - `android.permission.FOREGROUND_SERVICE_SPECIAL_USE`
   - `android.permission.WAKE_LOCK`
+  - `android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` *(absent in BOTH Play and Full builds — Orbit's Device Compatibility & Battery Health guide uses standard App Info navigation instead)*
 - **Intentionally PRESENT in Play:**
   - `android.permission.SYSTEM_ALERT_WINDOW` (opt-in Edge Flick, Floating Pins, Mindful Check-In)
   - `android.permission.ACCESS_FINE_LOCATION` (foreground-only, zero `ACCESS_BACKGROUND_LOCATION`)
@@ -34,6 +35,9 @@ After building Play Debug, inspect `app/build/intermediates/merged_manifests/deb
   - `android.permission.PACKAGE_USAGE_STATS` (opt-in Usage Access)
   - `android.permission.QUERY_ALL_PACKAGES` (Home/Launcher App Visibility)
   - `OrbitNotificationListener` (`BIND_NOTIFICATION_LISTENER_SERVICE`)
+- **Universal OEM Device Compatibility:**
+  - Verified across Android 13+ (API 33–35) phone OEMs including Samsung One UI, Xiaomi HyperOS/MIUI, OnePlus OxygenOS, Oppo ColorOS, Vivo FuntouchOS, Motorola, Nothing OS, Sony Xperia, and Google Pixel.
+  - Zero new or restricted permissions added for OEM guides, cloned/dual-messenger profile detection, or universal weather/assistant routing.
 
 ---
 

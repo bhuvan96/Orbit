@@ -122,14 +122,41 @@ class BluetoothBatterySource(private val context: Context) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
 
-    private fun isConnected(device: BluetoothDevice): Boolean =
-        runCatching { isConnectedMethod?.invoke(device) as? Boolean ?: false }.getOrDefault(false)
+    private fun isConnected(device: BluetoothDevice): Boolean {
+        if (reflectionBlocked) return false
+        val method = isConnectedMethod ?: return false
+        return try {
+            method.invoke(device) as? Boolean ?: false
+        } catch (t: Throwable) {
+            if (isReflectionBlockedError(t)) reflectionBlocked = true
+            false
+        }
+    }
 
-    private fun getBatteryLevel(device: BluetoothDevice): Int =
-        runCatching { getBatteryMethod?.invoke(device) as? Int ?: -1 }.getOrDefault(-1)
+    private fun getBatteryLevel(device: BluetoothDevice): Int {
+        if (reflectionBlocked) return -1
+        val method = getBatteryMethod ?: return -1
+        return try {
+            method.invoke(device) as? Int ?: -1
+        } catch (t: Throwable) {
+            if (isReflectionBlockedError(t)) reflectionBlocked = true
+            -1
+        }
+    }
+
+    private fun isReflectionBlockedError(t: Throwable): Boolean {
+        val cause = (t as? java.lang.reflect.InvocationTargetException)?.targetException ?: t
+        return cause is SecurityException ||
+            cause is IllegalAccessException ||
+            cause is UnsupportedOperationException ||
+            cause is NoSuchMethodError
+    }
 
     private companion object {
         const val BROADCAST_DEBOUNCE_MS = 150L
+
+        @Volatile
+        var reflectionBlocked: Boolean = false
 
         val getBatteryMethod: Method? = runCatching {
             BluetoothDevice::class.java.getMethod("getBatteryLevel")

@@ -1156,7 +1156,12 @@ class AppDrawerSheet @JvmOverloads constructor(
 
     private fun rebuildVisibleList() {
         val filtered = snapshot.apps.filter { entry ->
-            entry.key.storageKey !in prefs.hiddenApps && entry.profile == selectedProfile
+            val matchesProfile = if (selectedProfile == ProfileKind.PERSONAL) {
+                entry.profile == ProfileKind.PERSONAL || entry.profile == ProfileKind.CLONE
+            } else {
+                entry.profile == selectedProfile
+            }
+            entry.key.storageKey !in prefs.hiddenApps && matchesProfile
         }
         visibleEntries = filtered
 
