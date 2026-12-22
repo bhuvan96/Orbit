@@ -808,15 +808,15 @@ class SettingsActivity : AppCompatActivity() {
                                 hasLocationPermission = hasLocation
                             )
                         }
+                        rebuildUi()
                         syncIconPipelineStyle()
                         graph.edgeFlickController.syncState(previewPulse = false)
-                        rebuildUi()
                         Snackbar.make(rootContainer, "Applied ${spec.title}", Snackbar.LENGTH_LONG)
                             .setAction("Undo") {
                                 graph.store.updatePrefs { previousPrefs }
+                                rebuildUi()
                                 syncIconPipelineStyle()
                                 graph.edgeFlickController.syncState(previewPulse = false)
-                                rebuildUi()
                             }
                             .show()
                     }
