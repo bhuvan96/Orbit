@@ -256,6 +256,12 @@ class LauncherActivity : AppCompatActivity() {
         widgetCoordinator.onBindResult(result.resultCode)
     }
 
+    private val defaultHomeRoleLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        refreshDefaultHomeBanner()
+    }
+
     private val speechRecognizerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -1166,7 +1172,7 @@ class LauncherActivity : AppCompatActivity() {
                     OrbitUi.haptic(this, HapticPreset.CONFIRM)
                     val roleIntent = SettingsSystemHelper.createDefaultHomeRoleIntent(this@LauncherActivity)
                     if (roleIntent != null) {
-                        runCatching { startActivity(roleIntent) }.onFailure {
+                        runCatching { defaultHomeRoleLauncher.launch(roleIntent) }.onFailure {
                             runCatching { startActivity(Intent(android.provider.Settings.ACTION_HOME_SETTINGS)) }
                         }
                     } else {

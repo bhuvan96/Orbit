@@ -47,13 +47,23 @@ class AppGraph(app: Application) {
     val catalog = AppCatalog(app)
     val shortcutSearchProvider = ShortcutSearchProvider(app, catalog)
     @Volatile
-    var dynamicUtilityPackages: Set<String> = UniversalAppRouter.resolveDefaultUtilityPackages(app)
+    var dynamicUtilityPackages: Set<String> = emptySet()
+
+    private fun refreshDynamicUtilityPackagesAsync(app: Application) {
+        processScope.launch(Dispatchers.IO) {
+            dynamicUtilityPackages = UniversalAppRouter.resolveDefaultUtilityPackages(app)
+        }
+    }
+
+    init {
+        refreshDynamicUtilityPackagesAsync(app)
+    }
 
     val iconPipeline = IconPipeline(app, catalog::activityInfoFor).also { pipeline ->
         catalog.onPackagesChanged = { changedPackages ->
             pipeline.invalidatePackages(changedPackages)
             shortcutSearchProvider.invalidateCache()
-            dynamicUtilityPackages = UniversalAppRouter.resolveDefaultUtilityPackages(app)
+            refreshDynamicUtilityPackagesAsync(app)
         }
     }
     val calendarSource = CalendarSource(app)
