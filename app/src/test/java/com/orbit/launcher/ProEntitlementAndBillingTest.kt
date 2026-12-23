@@ -342,6 +342,63 @@ class ProEntitlementAndBillingTest {
         assertEquals("7-day free trial" to "Start 7-Day Free Trial", BillingOfferParser.formatTrialLabels("P1W"))
         assertEquals("14-day free trial" to "Start 14-Day Free Trial", BillingOfferParser.formatTrialLabels("P14D"))
         assertEquals("14-day free trial" to "Start 14-Day Free Trial", BillingOfferParser.formatTrialLabels("P2W"))
+        // Multi-cycle trials (billingCycleCount > 1)
+        assertEquals(
+            "14-day free trial" to "Start 14-Day Free Trial",
+            BillingOfferParser.formatTrialLabels("P1W", billingCycleCount = 2)
+        )
+        assertEquals(
+            "14-day free trial" to "Start 14-Day Free Trial",
+            BillingOfferParser.formatTrialLabels("P7D", billingCycleCount = 2)
+        )
+        assertEquals(
+            "3-month free trial" to "Start 3-Month Free Trial",
+            BillingOfferParser.formatTrialLabels("P1M", billingCycleCount = 3)
+        )
+        val multiCycleOffer = SubscriptionOfferSnapshot(
+            offerToken = "tok_2w_cycles",
+            pricingPhases = listOf(
+                PricingPhaseSnapshot("$0.00", 0L, "P1W", billingCycleCount = 2),
+                PricingPhaseSnapshot("$9.99", 9_990_000L, "P1Y", billingCycleCount = 0)
+            )
+        )
+        val parsed = BillingOfferParser.selectBestAnnualOffer(listOf(multiCycleOffer))
+        assertNotNull(parsed)
+        assertEquals("14-day free trial", parsed!!.trialBadgeLabel)
+        assertEquals("Start 14-Day Free Trial", parsed.trialCtaLabel)
         assertNull(BillingOfferParser.formatTrialLabels("INVALID"))
+    }
+
+    @Test
+    fun pendingUpgradePurchasePreservesAlreadyActiveProTier() {
+        val nowMs = 1_760_000_000_000L
+        val mgr = ProEntitlementManager(
+            clock = { nowMs },
+            isDebugBuildProvider = { false },
+            isPlayEditionProvider = { true }
+        )
+
+        // Active Annual subscriber
+        mgr.applyAuthoritativePurchases(
+            listOf(
+                VerifiedPlayPurchase(
+                    productId = OrbitProSkus.ANNUAL,
+                    purchaseTimeMs = nowMs,
+                    isPurchased = true,
+                    isPending = false,
+                    isAcknowledged = true,
+                    isAutoRenewing = true
+                )
+            ),
+            nowMs = nowMs
+        )
+        assertTrue(mgr.isPro())
+        assertEquals(ProTier.PRO_ANNUAL, mgr.entitlement.value.tier)
+
+        // Initiates a pending cash/bank Lifetime upgrade -> MUST stay Pro (never downgraded to FREE)
+        val afterPending = mgr.recordPendingPurchase(OrbitProSkus.LIFETIME, nowMs + 5_000L)
+        assertTrue("Active Annual subscriber must remain Pro while Lifetime purchase is pending", mgr.isPro())
+        assertEquals(ProTier.PRO_ANNUAL, afterPending.tier)
+        assertTrue(afterPending.pendingPurchase)
     }
 }

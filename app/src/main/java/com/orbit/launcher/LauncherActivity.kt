@@ -2773,6 +2773,7 @@ class LauncherActivity : AppCompatActivity() {
 
                 launch {
                     graph.proEntitlement.entitlement.collect {
+                        graph.smartspace.refreshEntitlement()
                         val prefs = graph.store.prefs.value
                         val hasThemePro = graph.proEntitlement.hasAccess(OrbitProFeature.CUSTOM_THEMES_AND_BLUR)
                         val effectiveAccent = if (hasThemePro) prefs.accentPaletteMode else AccentPaletteMode.SYSTEM_DYNAMIC
@@ -3368,8 +3369,9 @@ class LauncherActivity : AppCompatActivity() {
             return
         }
 
-        // Smart Auto-Mindful: only pause when the user has genuinely spent too much time in one app today
+        // Smart Auto-Mindful: only pause when Pro is active and the user has genuinely spent too much time in one app today
         if (prefs.compulsiveCheckGuardEnabled &&
+            graph.proEntitlement.hasAccess(OrbitProFeature.SMART_AUTO_MINDFUL) &&
             !graph.compulsiveCheckDetector.isExempt(
                 packageName = pkg,
                 orbitPackage = packageName,

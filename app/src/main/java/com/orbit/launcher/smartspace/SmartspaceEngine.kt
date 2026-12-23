@@ -272,6 +272,9 @@ class SmartspaceEngine(
     )
 
     fun refreshEntitlement() {
+        if (active) {
+            activateSignalSourcesForEffectivePrefs(effectivePrefs(store.prefs.value))
+        }
         clockTick.value = System.currentTimeMillis()
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -631,10 +634,7 @@ class SmartspaceEngine(
         initialValue = null
     )
 
-    fun onActive() {
-        active = true
-        checkInResumed = true
-        val prefs = effectivePrefs(store.prefs.value)
+    private fun activateSignalSourcesForEffectivePrefs(prefs: OrbitPrefs) {
         if (prefs.smartspaceShowCalendar ||
             prefs.departureCardEnabled ||
             (prefs.instantPlaceCardsEnabled && store.placeCards.value.isNotEmpty()) ||
@@ -651,6 +651,13 @@ class SmartspaceEngine(
         audioOutputSource.onActive(fullDiscovery = mediaSource.media.value != null)
         refreshPassiveLocation()
         refreshRecentAppForegroundIfPermitted()
+    }
+
+    fun onActive() {
+        active = true
+        checkInResumed = true
+        val prefs = effectivePrefs(store.prefs.value)
+        activateSignalSourcesForEffectivePrefs(prefs)
         if (com.orbit.launcher.core.OrbitCapabilities.canUseScreenshotStorage) {
             screenshotRadarSource?.refreshIfFresh(prefs.screenshotRadarEnabled)
         }

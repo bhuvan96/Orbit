@@ -251,7 +251,7 @@ class ProEntitlementManager(
 
         return when (persisted.tier) {
             ProTier.PRO_LIFETIME -> {
-                if (persisted.productId == OrbitProSkus.LIFETIME && !persisted.pendingPurchase) {
+                if (persisted.productId == OrbitProSkus.LIFETIME) {
                     persisted
                 } else {
                     ProEntitlementState(tier = ProTier.FREE, pendingPurchase = persisted.pendingPurchase)
@@ -261,7 +261,7 @@ class ProEntitlementManager(
                 val withinGrace = persisted.lastVerifiedAtMs > 0L &&
                     nowMs >= persisted.lastVerifiedAtMs - (60L * 60L * 1000L) &&
                     (nowMs - persisted.lastVerifiedAtMs) <= ANNUAL_OFFLINE_GRACE_MS
-                if (persisted.productId == OrbitProSkus.ANNUAL && withinGrace && !persisted.pendingPurchase) {
+                if (persisted.productId == OrbitProSkus.ANNUAL && withinGrace) {
                     persisted
                 } else {
                     ProEntitlementState(

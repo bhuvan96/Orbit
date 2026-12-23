@@ -32,7 +32,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface BillingEvent {
@@ -70,8 +69,13 @@ class OrbitBillingManager(
 
     private val appContext = context.applicationContext
     private val operationMutex = Mutex()
-    private val connecting = AtomicBoolean(false)
+    private val connectionLock = Any()
     private val activeForegroundCount = AtomicInteger(0)
+
+    private var isConnecting: Boolean = false
+    private var pendingForceCatalog: Boolean = false
+    private var pendingForceSync: Boolean = false
+    private var pendingUserRestore: Boolean = false
 
     @Volatile
     private var billingClient: BillingClient? = null
@@ -123,9 +127,11 @@ class OrbitBillingManager(
         val remaining = activeForegroundCount.decrementAndGet().coerceAtLeast(0)
         if (remaining == 0) {
             activeForegroundCount.set(0)
-            reconnectJob?.cancel()
-            reconnectJob = null
-            reconnectAttempt = 0
+            synchronized(connectionLock) {
+                reconnectJob?.cancel()
+                reconnectJob = null
+                reconnectAttempt = 0
+            }
         }
     }
 
@@ -275,20 +281,45 @@ class OrbitBillingManager(
             return
         }
 
-        if (!connecting.compareAndSet(false, true)) {
+        val shouldStartConnection = synchronized(connectionLock) {
+            pendingForceCatalog = pendingForceCatalog || forceCatalog
+            pendingForceSync = pendingForceSync || forcePurchaseSync
+            pendingUserRestore = pendingUserRestore || isUserRestore
+            if (isConnecting) {
+                false
+            } else {
+                isConnecting = true
+                true
+            }
+        }
+        if (!shouldStartConnection) {
             return
         }
 
         try {
             client.startConnection(object : BillingClientStateListener {
                 override fun onBillingSetupFinished(result: BillingResult) {
-                    connecting.set(false)
+                    val mergedCatalog: Boolean
+                    val mergedSync: Boolean
+                    val mergedRestore: Boolean
+                    synchronized(connectionLock) {
+                        isConnecting = false
+                        mergedCatalog = pendingForceCatalog
+                        mergedSync = pendingForceSync
+                        mergedRestore = pendingUserRestore
+                        pendingForceCatalog = false
+                        pendingForceSync = false
+                        pendingUserRestore = false
+                        if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                            reconnectAttempt = 0
+                            reconnectJob?.cancel()
+                            reconnectJob = null
+                        }
+                    }
+
                     if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                        reconnectAttempt = 0
-                        reconnectJob?.cancel()
-                        reconnectJob = null
                         scope.launch(Dispatchers.IO) {
-                            runConnectedTasks(client, forceCatalog, forcePurchaseSync, isUserRestore)
+                            runConnectedTasks(client, mergedCatalog, mergedSync, mergedRestore)
                         }
                     } else {
                         entitlementManager.noteTransientBillingError(clock())
@@ -296,7 +327,7 @@ class OrbitBillingManager(
                             isLoading = false,
                             storeUnavailableReason = "Google Play Store is currently unavailable."
                         )
-                        if (isUserRestore) {
+                        if (mergedRestore) {
                             _events.tryEmit(
                                 BillingEvent.RestoreResult(
                                     restored = false,
@@ -308,32 +339,72 @@ class OrbitBillingManager(
                 }
 
                 override fun onBillingServiceDisconnected() {
-                    connecting.set(false)
+                    val hadPendingRestore: Boolean
+                    val hadPendingCatalog: Boolean
+                    synchronized(connectionLock) {
+                        isConnecting = false
+                        hadPendingCatalog = pendingForceCatalog
+                        hadPendingRestore = pendingUserRestore
+                        pendingForceCatalog = false
+                        pendingForceSync = false
+                        pendingUserRestore = false
+                    }
                     entitlementManager.noteTransientBillingError(clock())
+                    if (hadPendingCatalog || _catalog.value.isLoading) {
+                        _catalog.value = _catalog.value.copy(
+                            isLoading = false,
+                            storeUnavailableReason = "Google Play Store disconnected. Please try again."
+                        )
+                    }
+                    if (hadPendingRestore) {
+                        _events.tryEmit(
+                            BillingEvent.RestoreResult(
+                                restored = false,
+                                message = "Google Play connection interrupted. Please try again."
+                            )
+                        )
+                    }
                     scheduleBoundedReconnectIfForeground()
                 }
             })
         } catch (_: Throwable) {
-            connecting.set(false)
+            val hadPendingRestore: Boolean
+            synchronized(connectionLock) {
+                isConnecting = false
+                hadPendingRestore = pendingUserRestore
+                pendingForceCatalog = false
+                pendingForceSync = false
+                pendingUserRestore = false
+            }
             entitlementManager.noteTransientBillingError(clock())
             _catalog.value = _catalog.value.copy(
                 isLoading = false,
                 storeUnavailableReason = "Google Play Billing could not initialize on this device."
             )
+            if (hadPendingRestore) {
+                _events.tryEmit(
+                    BillingEvent.RestoreResult(
+                        restored = false,
+                        message = "Google Play Billing could not initialize on this device."
+                    )
+                )
+            }
         }
     }
 
     private fun scheduleBoundedReconnectIfForeground() {
         if (!shouldInitializeBillingIpc()) return
         if (activeForegroundCount.get() <= 0) return
-        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) return
-        reconnectJob?.cancel()
-        val attempt = ++reconnectAttempt
-        val delayMs = BASE_RETRY_DELAY_MS * (1L shl (attempt - 1))
-        reconnectJob = scope.launch(Dispatchers.IO) {
-            delay(delayMs)
-            if (activeForegroundCount.get() > 0 && shouldInitializeBillingIpc()) {
-                ensureConnectedAndRun(forceCatalog = false, forcePurchaseSync = false, isUserRestore = false)
+        synchronized(connectionLock) {
+            if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) return
+            reconnectJob?.cancel()
+            val attempt = ++reconnectAttempt
+            val delayMs = BASE_RETRY_DELAY_MS * (1L shl (attempt - 1))
+            reconnectJob = scope.launch(Dispatchers.IO) {
+                delay(delayMs)
+                if (activeForegroundCount.get() > 0 && shouldInitializeBillingIpc()) {
+                    ensureConnectedAndRun(forceCatalog = false, forcePurchaseSync = false, isUserRestore = false)
+                }
             }
         }
     }
@@ -396,7 +467,8 @@ class OrbitBillingManager(
                         PricingPhaseSnapshot(
                             formattedPrice = phase.formattedPrice,
                             priceAmountMicros = phase.priceAmountMicros,
-                            billingPeriod = phase.billingPeriod
+                            billingPeriod = phase.billingPeriod,
+                            billingCycleCount = phase.billingCycleCount
                         )
                     }
                 )
@@ -455,7 +527,20 @@ class OrbitBillingManager(
         }
 
         val allRawPurchases = subsResult.purchasesList + inAppResult.purchasesList
-        val verified = acknowledgeAndMapPurchases(client, allRawPurchases)
+        val (verified, anyAckFailed) = acknowledgeAndMapPurchases(client, allRawPurchases)
+        if (anyAckFailed) {
+            // Do not revoke or overwrite entitlement when acknowledgement fails due to transient network error.
+            entitlementManager.noteTransientBillingError(clock())
+            if (isUserRestore) {
+                _events.tryEmit(
+                    BillingEvent.RestoreResult(
+                        restored = false,
+                        message = "Could not confirm your purchase with Google Play right now. Please try again."
+                    )
+                )
+            }
+            return
+        }
         val updated = entitlementManager.applyAuthoritativePurchases(verified, clock())
         lastAutoSyncAtMs = clock()
 
@@ -475,6 +560,7 @@ class OrbitBillingManager(
         operationMutex.withLock {
             var anyPending = false
             var anyJustUnlocked = false
+            var anyAckFailed = false
             val relevant = updatedPurchases.filter { purchase ->
                 purchase.products.any { it == OrbitProSkus.ANNUAL || it == OrbitProSkus.LIFETIME }
             }
@@ -499,6 +585,8 @@ class OrbitBillingManager(
                     }
                     if (ackOk) {
                         anyJustUnlocked = true
+                    } else {
+                        anyAckFailed = true
                     }
                 }
             }
@@ -511,6 +599,15 @@ class OrbitBillingManager(
                     withContext(Dispatchers.Main.immediate) {
                         _events.tryEmit(BillingEvent.PurchaseUnlocked(tier))
                     }
+                }
+            } else if (anyAckFailed) {
+                entitlementManager.noteTransientBillingError(clock())
+                withContext(Dispatchers.Main.immediate) {
+                    _events.tryEmit(
+                        BillingEvent.InfoMessage(
+                            "Google Play could not confirm your purchase right now. Tap Restore Purchases once back online."
+                        )
+                    )
                 }
             } else if (anyPending) {
                 withContext(Dispatchers.Main.immediate) {
@@ -527,8 +624,9 @@ class OrbitBillingManager(
     private suspend fun acknowledgeAndMapPurchases(
         client: BillingClient,
         purchases: List<Purchase>
-    ): List<VerifiedPlayPurchase> {
+    ): Pair<List<VerifiedPlayPurchase>, Boolean> {
         val out = ArrayList<VerifiedPlayPurchase>(purchases.size)
+        var anyAckFailed = false
         for (purchase in purchases) {
             val productId = purchase.products.firstOrNull {
                 it == OrbitProSkus.LIFETIME || it == OrbitProSkus.ANNUAL
@@ -542,8 +640,10 @@ class OrbitBillingManager(
                     val ackParams = AcknowledgePurchaseParams.newBuilder()
                         .setPurchaseToken(purchase.purchaseToken)
                         .build()
-                    client.acknowledgePurchase(ackParams).responseCode ==
+                    val ok = client.acknowledgePurchase(ackParams).responseCode ==
                         BillingClient.BillingResponseCode.OK
+                    if (!ok) anyAckFailed = true
+                    ok
                 }
             }
             out += VerifiedPlayPurchase(
@@ -555,7 +655,7 @@ class OrbitBillingManager(
                 isAutoRenewing = purchase.isAutoRenewing
             )
         }
-        return out
+        return out to anyAckFailed
     }
 
     private fun getOrCreateClient(): BillingClient {

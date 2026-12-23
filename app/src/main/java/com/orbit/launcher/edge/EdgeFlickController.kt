@@ -29,6 +29,7 @@ import com.orbit.launcher.AppGraph
 import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.billing.OrbitProFeature
 import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.PlaceCardActionType
@@ -249,6 +250,7 @@ class EdgeFlickController(
             mainHandler.post { openPanel(fromPreview) }
             return
         }
+        if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) return
         if (!Settings.canDrawOverlays(appContext) || windowManager == null) return
         if (panelOverlay?.isShowing == true) return
 
@@ -311,6 +313,7 @@ class EdgeFlickController(
     }
 
     fun performCmdTab() {
+        if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) return
         val prefs = graph.store.prefs.value
         if (!prefs.edgeFlickCmdTabEnabled) return
 

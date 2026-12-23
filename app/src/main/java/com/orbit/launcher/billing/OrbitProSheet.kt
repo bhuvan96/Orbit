@@ -46,6 +46,7 @@ object OrbitProSheet {
     const val TAG_MANAGE_BTN = "orbit_pro_manage_btn"
     const val TAG_STATUS_TEXT = "orbit_pro_status_text"
     const val TAG_PLANS_CONTAINER = "orbit_pro_plans_container"
+    const val TAG_FOOTER_CONTAINER = "orbit_pro_footer_container"
 
     fun show(
         activity: ComponentActivity,
@@ -55,11 +56,20 @@ object OrbitProSheet {
         highlightFeature: OrbitProFeature? = null,
         onUnlocked: (() -> Unit)? = null
     ): BottomSheetDialog {
+        if (activity.isFinishing || activity.isDestroyed) {
+            return BottomSheetDialog(activity)
+        }
+        val wasProAtOpen = entitlementManager.isPro()
+        if (wasProAtOpen && onUnlocked != null) {
+            onUnlocked()
+            return BottomSheetDialog(activity)
+        }
         billingManager.refreshForPaywall()
 
         var selectedPlan = ProPlanOption.ANNUAL
         var unlockedCallbackFired = false
         val jobs = ArrayList<Job>(3)
+        var startCollectors: (() -> Unit)? = null
 
         val dialog = OrbitUi.createBottomSheet(
             context = activity,
@@ -378,7 +388,8 @@ object OrbitProSheet {
 
             // 7. Footer Row: Restore Purchases + Manage in Play (>= 48dp touch targets)
             val footerRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
+                tag = TAG_FOOTER_CONTAINER
+                orientation = if (compactLayout) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
             }
             val restoreBtn = TextView(activity).apply {
@@ -616,52 +627,54 @@ object OrbitProSheet {
 
             renderState()
 
-            jobs += activity.lifecycleScope.launch {
-                billingManager.catalog.collect { renderState() }
-            }
-            jobs += activity.lifecycleScope.launch {
-                entitlementManager.entitlement.collect { state ->
-                    renderState()
-                    if (state.isPro && !unlockedCallbackFired && onUnlocked != null) {
-                        unlockedCallbackFired = true
-                        sheetDialog.dismiss()
-                        onUnlocked()
+            startCollectors = {
+                jobs += activity.lifecycleScope.launch {
+                    billingManager.catalog.collect { renderState() }
+                }
+                jobs += activity.lifecycleScope.launch {
+                    entitlementManager.entitlement.collect { state ->
+                        renderState()
+                        if (!wasProAtOpen && state.isPro && !unlockedCallbackFired && onUnlocked != null) {
+                            unlockedCallbackFired = true
+                            sheetDialog.dismiss()
+                            onUnlocked()
+                        }
                     }
                 }
-            }
-            jobs += activity.lifecycleScope.launch {
-                billingManager.events.collect { event ->
-                    when (event) {
-                        is BillingEvent.PurchaseUnlocked -> {
-                            Toast.makeText(activity, "Welcome to Orbit Pro!", Toast.LENGTH_SHORT).show()
-                            if (!unlockedCallbackFired) {
-                                unlockedCallbackFired = true
-                                sheetDialog.dismiss()
-                                onUnlocked?.invoke()
+                jobs += activity.lifecycleScope.launch {
+                    billingManager.events.collect { event ->
+                        when (event) {
+                            is BillingEvent.PurchaseUnlocked -> {
+                                Toast.makeText(activity, "Welcome to Orbit Pro!", Toast.LENGTH_SHORT).show()
+                                if (!unlockedCallbackFired) {
+                                    unlockedCallbackFired = true
+                                    sheetDialog.dismiss()
+                                    onUnlocked?.invoke()
+                                }
                             }
-                        }
-                        is BillingEvent.PurchasePending -> {
-                            statusText.text = event.message
-                            statusText.visibility = View.VISIBLE
-                            renderState()
-                        }
-                        BillingEvent.PurchaseCancelled -> {
-                            statusText.text = "Purchase cancelled."
-                            statusText.visibility = View.VISIBLE
-                        }
-                        is BillingEvent.RestoreResult -> {
-                            statusText.text = event.message
-                            statusText.visibility = View.VISIBLE
-                            if (event.restored && !unlockedCallbackFired) {
-                                unlockedCallbackFired = true
-                                Toast.makeText(activity, event.message, Toast.LENGTH_SHORT).show()
-                                sheetDialog.dismiss()
-                                onUnlocked?.invoke()
+                            is BillingEvent.PurchasePending -> {
+                                statusText.text = event.message
+                                statusText.visibility = View.VISIBLE
+                                renderState()
                             }
-                        }
-                        is BillingEvent.InfoMessage -> {
-                            statusText.text = event.message
-                            statusText.visibility = View.VISIBLE
+                            BillingEvent.PurchaseCancelled -> {
+                                statusText.text = "Purchase cancelled."
+                                statusText.visibility = View.VISIBLE
+                            }
+                            is BillingEvent.RestoreResult -> {
+                                statusText.text = event.message
+                                statusText.visibility = View.VISIBLE
+                                if (event.restored && !unlockedCallbackFired) {
+                                    unlockedCallbackFired = true
+                                    Toast.makeText(activity, event.message, Toast.LENGTH_SHORT).show()
+                                    sheetDialog.dismiss()
+                                    onUnlocked?.invoke()
+                                }
+                            }
+                            is BillingEvent.InfoMessage -> {
+                                statusText.text = event.message
+                                statusText.visibility = View.VISIBLE
+                            }
                         }
                     }
                 }
@@ -672,7 +685,10 @@ object OrbitProSheet {
             jobs.forEach { it.cancel() }
             jobs.clear()
         }
-        dialog.show()
+        if (!activity.isFinishing && !activity.isDestroyed) {
+            dialog.show()
+            startCollectors?.invoke()
+        }
         return dialog
     }
 

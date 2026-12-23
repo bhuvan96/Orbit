@@ -335,18 +335,12 @@ internal class SettingsPlaceAndLocationSheets(
             }
         }
         val anyBranchBtn = TextView(activity).apply {
-            text = "Any Branch Anywhere (Online on Unlock): OFF"
-            textSize = 12.5f
-            gravity = Gravity.CENTER
-            setTextColor(palette.onSurface)
-            background = OrbitUi.rippleCard(palette.surfaceContainerHighest, activity.dp(12).toFloat(), palette)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener {
-                matchAnyBranch = !matchAnyBranch
-                text = if (matchAnyBranch) {
-                    "Any Branch Anywhere (Online on Unlock): ON"
-                } else {
-                    "Any Branch Anywhere (Online on Unlock): OFF"
+            fun renderAnyBranchBtn() {
+                val hasPro = host.graph.proEntitlement.hasAccess(OrbitProFeature.UNLIMITED_PLACE_CARDS)
+                text = when {
+                    matchAnyBranch -> "Any Branch Anywhere (Online on Unlock): ON"
+                    hasPro -> "Any Branch Anywhere (Online on Unlock): OFF"
+                    else -> "Any Branch Anywhere (Online on Unlock): OFF • PRO"
                 }
                 setTextColor(if (matchAnyBranch) palette.onPrimaryContainer else palette.onSurface)
                 background = OrbitUi.rippleCard(
@@ -354,6 +348,21 @@ internal class SettingsPlaceAndLocationSheets(
                     dp(12).toFloat(),
                     palette
                 )
+            }
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            renderAnyBranchBtn()
+            setOnClickListener {
+                if (!matchAnyBranch && !host.graph.proEntitlement.hasAccess(OrbitProFeature.UNLIMITED_PLACE_CARDS)) {
+                    host.openProUpgrade(OrbitProFeature.UNLIMITED_PLACE_CARDS) {
+                        matchAnyBranch = true
+                        renderAnyBranchBtn()
+                    }
+                    return@setOnClickListener
+                }
+                matchAnyBranch = !matchAnyBranch
+                renderAnyBranchBtn()
             }
         }
         box.addView(findLocBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

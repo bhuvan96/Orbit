@@ -371,6 +371,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun applyInitialPageIntent(intent: Intent?) {
         pendingProHighlight = OrbitProFeature.fromId(intent?.getStringExtra(EXTRA_PRO_HIGHLIGHT))
+        intent?.removeExtra(EXTRA_PRO_HIGHLIGHT)
         val raw = intent?.getStringExtra(EXTRA_INITIAL_PAGE)?.lowercase() ?: return
         currentPage = when (raw) {
             "backup" -> SettingsPage.BACKUP
@@ -408,6 +409,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun consumePendingProHighlightIfAny() {
         val highlight = pendingProHighlight ?: return
         pendingProHighlight = null
+        intent?.removeExtra(EXTRA_PRO_HIGHLIGHT)
         rootContainer.post {
             if (!isFinishing && !isDestroyed) {
                 openProSheet(highlight = highlight)
@@ -1373,6 +1375,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun renderEdgeFlickSection(prefs: OrbitPrefs) {
         ui.addSectionHeader("Edge Flick Overlay (Over Any App)")
+        val hasEdgePro = graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)
         val overlayGranted = Settings.canDrawOverlays(this)
         addProSwitch(
             feature = OrbitProFeature.EDGE_FLICK,
@@ -1410,13 +1413,22 @@ class SettingsActivity : AppCompatActivity() {
             chipText = if (prefs.edgeFlickSide == EdgeSide.RIGHT) "Right" else "Left",
             chipAccent = false,
             pos = OrbitUi.SegmentPos.MIDDLE,
-            itemId = "gestures_edge_side"
+            itemId = "gestures_edge_side",
+            showProBadge = !hasEdgePro
         ) {
-            OrbitUi.haptic(contentCol, HapticPreset.TAP)
-            val next = if (prefs.edgeFlickSide == EdgeSide.RIGHT) EdgeSide.LEFT else EdgeSide.RIGHT
-            graph.store.updatePrefs { it.copy(edgeFlickSide = next) }
-            graph.edgeFlickController.syncState(previewPulse = true)
-            rebuildUi()
+            fun toggleSide() {
+                OrbitUi.haptic(contentCol, HapticPreset.TAP)
+                val curSide = graph.store.prefs.value.edgeFlickSide
+                val next = if (curSide == EdgeSide.RIGHT) EdgeSide.LEFT else EdgeSide.RIGHT
+                graph.store.updatePrefs { it.copy(edgeFlickSide = next) }
+                graph.edgeFlickController.syncState(previewPulse = true)
+                rebuildUi()
+            }
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) {
+                openProSheet(highlight = OrbitProFeature.EDGE_FLICK) { toggleSide() }
+                return@addActionRow
+            }
+            toggleSide()
         }
 
         val posLabel = when {
@@ -1431,18 +1443,27 @@ class SettingsActivity : AppCompatActivity() {
             subtitle = "Keep clear of Android's Back-gesture edge or move closer to thumb",
             chipText = posLabel,
             chipAccent = false,
-            pos = OrbitUi.SegmentPos.MIDDLE
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            showProBadge = !hasEdgePro
         ) {
-            OrbitUi.haptic(contentCol, HapticPreset.TAP)
-            val nextPos = when (prefs.edgeFlickVerticalPercent) {
-                in 0..25 -> 32
-                in 26..38 -> 48
-                in 39..54 -> 64
-                else -> 22
+            fun cyclePosition() {
+                OrbitUi.haptic(contentCol, HapticPreset.TAP)
+                val curPos = graph.store.prefs.value.edgeFlickVerticalPercent
+                val nextPos = when (curPos) {
+                    in 0..25 -> 32
+                    in 26..38 -> 48
+                    in 39..54 -> 64
+                    else -> 22
+                }
+                graph.store.updatePrefs { it.copy(edgeFlickVerticalPercent = nextPos) }
+                graph.edgeFlickController.syncState(previewPulse = true)
+                rebuildUi()
             }
-            graph.store.updatePrefs { it.copy(edgeFlickVerticalPercent = nextPos) }
-            graph.edgeFlickController.syncState(previewPulse = true)
-            rebuildUi()
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) {
+                openProSheet(highlight = OrbitProFeature.EDGE_FLICK) { cyclePosition() }
+                return@addActionRow
+            }
+            cyclePosition()
         }
 
         val sizeLabel = when {
@@ -1456,17 +1477,26 @@ class SettingsActivity : AppCompatActivity() {
             subtitle = "Vertical touch length of the edge trigger pill",
             chipText = sizeLabel,
             chipAccent = false,
-            pos = OrbitUi.SegmentPos.MIDDLE
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            showProBadge = !hasEdgePro
         ) {
-            OrbitUi.haptic(contentCol, HapticPreset.TAP)
-            val nextSize = when (prefs.edgeFlickHeightDp) {
-                in 0..64 -> 78
-                in 65..90 -> 104
-                else -> 60
+            fun cycleSize() {
+                OrbitUi.haptic(contentCol, HapticPreset.TAP)
+                val curSize = graph.store.prefs.value.edgeFlickHeightDp
+                val nextSize = when (curSize) {
+                    in 0..64 -> 78
+                    in 65..90 -> 104
+                    else -> 60
+                }
+                graph.store.updatePrefs { it.copy(edgeFlickHeightDp = nextSize) }
+                graph.edgeFlickController.syncState(previewPulse = true)
+                rebuildUi()
             }
-            graph.store.updatePrefs { it.copy(edgeFlickHeightDp = nextSize) }
-            graph.edgeFlickController.syncState(previewPulse = true)
-            rebuildUi()
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) {
+                openProSheet(highlight = OrbitProFeature.EDGE_FLICK) { cycleSize() }
+                return@addActionRow
+            }
+            cycleSize()
         }
 
         val opacityLabel = when {
@@ -1480,17 +1510,26 @@ class SettingsActivity : AppCompatActivity() {
             subtitle = "Resting translucency of the edge pill over other apps",
             chipText = opacityLabel,
             chipAccent = false,
-            pos = OrbitUi.SegmentPos.MIDDLE
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            showProBadge = !hasEdgePro
         ) {
-            OrbitUi.haptic(contentCol, HapticPreset.TAP)
-            val nextOpacity = when (prefs.edgeFlickOpacityPercent) {
-                in 0..38 -> 52
-                in 39..62 -> 76
-                else -> 32
+            fun cycleOpacity() {
+                OrbitUi.haptic(contentCol, HapticPreset.TAP)
+                val curOpacity = graph.store.prefs.value.edgeFlickOpacityPercent
+                val nextOpacity = when (curOpacity) {
+                    in 0..38 -> 52
+                    in 39..62 -> 76
+                    else -> 32
+                }
+                graph.store.updatePrefs { it.copy(edgeFlickOpacityPercent = nextOpacity) }
+                graph.edgeFlickController.syncState(previewPulse = true)
+                rebuildUi()
             }
-            graph.store.updatePrefs { it.copy(edgeFlickOpacityPercent = nextOpacity) }
-            graph.edgeFlickController.syncState(previewPulse = true)
-            rebuildUi()
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) {
+                openProSheet(highlight = OrbitProFeature.EDGE_FLICK) { cycleOpacity() }
+                return@addActionRow
+            }
+            cycleOpacity()
         }
 
         ui.addActionRow(
@@ -1500,42 +1539,56 @@ class SettingsActivity : AppCompatActivity() {
             chipText = "Choose",
             chipAccent = false,
             pos = OrbitUi.SegmentPos.MIDDLE,
-            itemId = "gestures_edge_pinned_apps"
+            itemId = "gestures_edge_pinned_apps",
+            showProBadge = !hasEdgePro
         ) {
-            val allApps = graph.catalog.snapshot.value.apps
-            val preselected = allApps
-                .filter { it.key.storageKey in prefs.edgeFlickPinnedApps }
-                .mapTo(LinkedHashSet()) { it.key }
-            AppPickerSheet.show(
-                context = this,
-                title = "Edge Flick Quick Apps",
-                actionLabel = "Save",
-                apps = allApps,
-                iconPipeline = graph.iconPipeline,
-                showTitleInput = false,
-                preselectedKeys = preselected,
-                allowEmptyConfirm = true
-            ) { _, picked ->
-                val keys = picked.map { it.storageKey }
-                if (keys.size > EdgeFlickPolicy.MAX_PINNED_APPS) {
-                    Toast.makeText(
-                        this,
-                        "Capped to ${EdgeFlickPolicy.MAX_PINNED_APPS} pinned apps",
-                        Toast.LENGTH_SHORT
-                    ).show()
+            fun openPinnedPicker() {
+                val allApps = graph.catalog.snapshot.value.apps
+                val pinned = graph.store.prefs.value.edgeFlickPinnedApps
+                val preselected = allApps
+                    .filter { it.key.storageKey in pinned }
+                    .mapTo(LinkedHashSet()) { it.key }
+                AppPickerSheet.show(
+                    context = this,
+                    title = "Edge Flick Quick Apps",
+                    actionLabel = "Save",
+                    apps = allApps,
+                    iconPipeline = graph.iconPipeline,
+                    showTitleInput = false,
+                    preselectedKeys = preselected,
+                    allowEmptyConfirm = true
+                ) { _, picked ->
+                    val keys = picked.map { it.storageKey }
+                    if (keys.size > EdgeFlickPolicy.MAX_PINNED_APPS) {
+                        Toast.makeText(
+                            this,
+                            "Capped to ${EdgeFlickPolicy.MAX_PINNED_APPS} pinned apps",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    val capped = keys.take(EdgeFlickPolicy.MAX_PINNED_APPS)
+                    graph.store.updatePrefs { it.copy(edgeFlickPinnedApps = capped) }
+                    rebuildUi()
                 }
-                val capped = keys.take(EdgeFlickPolicy.MAX_PINNED_APPS)
-                graph.store.updatePrefs { it.copy(edgeFlickPinnedApps = capped) }
-                rebuildUi()
             }
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) {
+                openProSheet(highlight = OrbitProFeature.EDGE_FLICK) { openPinnedPicker() }
+                return@addActionRow
+            }
+            openPinnedPicker()
         }
 
-        ui.addSwitch(
+        addProSwitch(
+            feature = OrbitProFeature.EDGE_FLICK,
             iconRes = R.drawable.ic_visibility_off,
             title = "Auto-Hide in Landscape",
             subtitle = "Hide edge pill during fullscreen videos & games",
-            checked = prefs.edgeFlickHideInLandscape,
-            pos = OrbitUi.SegmentPos.MIDDLE
+            rawPrefEnabled = prefs.edgeFlickHideInLandscape,
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            onUnlockedEnable = {
+                graph.store.updatePrefs { it.copy(edgeFlickHideInLandscape = true) }
+                graph.edgeFlickController.syncState()
+            }
         ) { on ->
             graph.store.updatePrefs { it.copy(edgeFlickHideInLandscape = on) }
             graph.edgeFlickController.syncState()
@@ -1569,7 +1622,6 @@ class SettingsActivity : AppCompatActivity() {
             graph.store.updatePrefs { it.copy(clipboardIntentChipEnabled = on) }
         }
 
-        val hasEdgePro = graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)
         ui.addActionRow(
             iconRes = R.drawable.ic_open_in_new,
             title = "Preview Edge Panel",
@@ -1969,48 +2021,52 @@ class SettingsActivity : AppCompatActivity() {
             pos = OrbitUi.SegmentPos.MIDDLE,
             showProBadge = !hasParkedPro
         ) {
-            if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_PARKED_CAR)) {
-                openProSheet(highlight = OrbitProFeature.SMART_PARKED_CAR)
-                return@addActionRow
-            }
-            if (!graph.parkedCarController.hasBluetoothPermission()) {
-                openBluetoothWithDisclosure(alsoScan = false)
-                return@addActionRow
-            }
-            val bonded = graph.parkedCarController.listBondedBluetoothDeviceNames()
-            val palette = OrbitTheme.resolve(this)
-            OrbitUi.createBottomSheet(
-                context = this,
-                palette = palette,
-                title = "Car Bluetooth Device",
-                subtitle = "Choose your car Bluetooth or keep Auto-detect"
-            ) { dialog, col ->
-                val options = listOf("" to "Auto-detect Any Car Bluetooth") + bonded.map { it to it }
-                options.forEachIndexed { idx, (storedVal, label) ->
-                    val pos = when {
-                        options.size == 1 -> OrbitUi.SegmentPos.SINGLE
-                        idx == 0 -> OrbitUi.SegmentPos.TOP
-                        idx == options.lastIndex -> OrbitUi.SegmentPos.BOTTOM
-                        else -> OrbitUi.SegmentPos.MIDDLE
-                    }
-                    col.addView(
-                        OrbitUi.sheetActionRow(
-                            context = this,
-                            palette = palette,
-                            iconRes = R.drawable.ic_bluetooth,
-                            title = label,
-                            pos = pos,
-                            tintPrimary = prefs.parkedCarDeviceName == storedVal,
-                            bottomMarginDp = if (idx == options.lastIndex) 0 else 2
-                        ) {
-                            dialog.dismiss()
-                            graph.store.updatePrefs { it.copy(parkedCarDeviceName = storedVal) }
-                            graph.parkedCarController.syncRegistration()
-                            rebuildUi()
-                        }
-                    )
+            fun openCarBluetoothPicker() {
+                if (!graph.parkedCarController.hasBluetoothPermission()) {
+                    openBluetoothWithDisclosure(alsoScan = false)
+                    return
                 }
-            }.show()
+                val bonded = graph.parkedCarController.listBondedBluetoothDeviceNames()
+                val curDevice = graph.store.prefs.value.parkedCarDeviceName
+                val currentPalette = OrbitTheme.resolve(this)
+                OrbitUi.createBottomSheet(
+                    context = this,
+                    palette = currentPalette,
+                    title = "Car Bluetooth Device",
+                    subtitle = "Choose your car Bluetooth or keep Auto-detect"
+                ) { dialog, col ->
+                    val options = listOf("" to "Auto-detect Any Car Bluetooth") + bonded.map { it to it }
+                    options.forEachIndexed { idx, (storedVal, label) ->
+                        val pos = when {
+                            options.size == 1 -> OrbitUi.SegmentPos.SINGLE
+                            idx == 0 -> OrbitUi.SegmentPos.TOP
+                            idx == options.lastIndex -> OrbitUi.SegmentPos.BOTTOM
+                            else -> OrbitUi.SegmentPos.MIDDLE
+                        }
+                        col.addView(
+                            OrbitUi.sheetActionRow(
+                                context = this,
+                                palette = currentPalette,
+                                iconRes = R.drawable.ic_bluetooth,
+                                title = label,
+                                pos = pos,
+                                tintPrimary = curDevice == storedVal,
+                                bottomMarginDp = if (idx == options.lastIndex) 0 else 2
+                            ) {
+                                dialog.dismiss()
+                                graph.store.updatePrefs { it.copy(parkedCarDeviceName = storedVal) }
+                                graph.parkedCarController.syncRegistration()
+                                rebuildUi()
+                            }
+                        )
+                    }
+                }.show()
+            }
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_PARKED_CAR)) {
+                openProSheet(highlight = OrbitProFeature.SMART_PARKED_CAR) { openCarBluetoothPicker() }
+                return@addActionRow
+            }
+            openCarBluetoothPicker()
         }
         ui.addActionRow(
             iconRes = R.drawable.ic_add,
@@ -2131,18 +2187,24 @@ class SettingsActivity : AppCompatActivity() {
             itemId = "focus_auto_mindful_limit",
             showProBadge = !hasAutoMindfulPro
         ) {
+            fun cycleDailyLimit() {
+                val cur = graph.store.prefs.value.autoMindfulDailyLimitMinutes.let {
+                    if (it in setOf(15, 30, 45, 60)) it else 30
+                }
+                val next = when (cur) {
+                    15 -> 30
+                    30 -> 45
+                    45 -> 60
+                    else -> 15
+                }
+                graph.store.updatePrefs { it.copy(autoMindfulDailyLimitMinutes = next) }
+                rebuildUi()
+            }
             if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_AUTO_MINDFUL)) {
-                openProSheet(highlight = OrbitProFeature.SMART_AUTO_MINDFUL)
+                openProSheet(highlight = OrbitProFeature.SMART_AUTO_MINDFUL) { cycleDailyLimit() }
                 return@addActionRow
             }
-            val next = when (effectiveLimit) {
-                15 -> 30
-                30 -> 45
-                45 -> 60
-                else -> 15
-            }
-            graph.store.updatePrefs { it.copy(autoMindfulDailyLimitMinutes = next) }
-            rebuildUi()
+            cycleDailyLimit()
         }
         val overlayOn = Settings.canDrawOverlays(this)
         ui.addActionRow(

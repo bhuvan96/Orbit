@@ -96,6 +96,7 @@ class OrbitProSheetAndSettingsRobolectricTest {
             val decor = dialog.window!!.decorView
             val highlightCard = decor.findViewWithTag<View>(OrbitProSheet.TAG_HIGHLIGHT_CARD)
             val plansContainer = decor.findViewWithTag<LinearLayout>(OrbitProSheet.TAG_PLANS_CONTAINER)
+            val footerContainer = decor.findViewWithTag<LinearLayout>(OrbitProSheet.TAG_FOOTER_CONTAINER)
             val annualCard = decor.findViewWithTag<View>(OrbitProSheet.TAG_PLAN_ANNUAL)
             val lifetimeCard = decor.findViewWithTag<View>(OrbitProSheet.TAG_PLAN_LIFETIME)
             val primaryCta = decor.findViewWithTag<TextView>(OrbitProSheet.TAG_PRIMARY_CTA)
@@ -104,18 +105,24 @@ class OrbitProSheetAndSettingsRobolectricTest {
 
             assertNotNull("$label: Highlight card missing", highlightCard)
             assertNotNull("$label: Plans container missing", plansContainer)
+            assertNotNull("$label: Footer container missing", footerContainer)
             assertNotNull("$label: Annual card missing", annualCard)
             assertNotNull("$label: Lifetime card missing", lifetimeCard)
             assertNotNull("$label: Primary CTA missing", primaryCta)
             assertNotNull("$label: Restore button missing", restoreBtn)
             assertNotNull("$label: Manage button missing", manageBtn)
 
-            // Responsive stacking check: compact (<360dp) or high fontScale (>=1.3f) stacks vertically
+            // Responsive stacking check: compact (<360dp) or high fontScale (>=1.3f) stacks plans & footer vertically
             val expectVertical = activity.resources.configuration.screenWidthDp < 360 || fontScale >= 1.3f
             assertEquals(
                 "$label: Plans orientation mismatch (expectVertical=$expectVertical)",
                 if (expectVertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL,
                 plansContainer!!.orientation
+            )
+            assertEquals(
+                "$label: Footer orientation mismatch (expectVertical=$expectVertical)",
+                if (expectVertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL,
+                footerContainer!!.orientation
             )
 
             // >= 48dp minimum touch targets on all interactive controls
@@ -218,6 +225,65 @@ class OrbitProSheetAndSettingsRobolectricTest {
             "Default-true Smart Check-In switch must render CHECKED once Pro is active",
             unlockedSwitch!!.isChecked
         )
+
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun orbitProSheet_alreadyProWithOnUnlockedRunsCallbackWithoutShowingSheet() {
+        RuntimeEnvironment.setQualifiers("w412dp-h915dp-night-xxhdpi")
+        OrbitCapabilities.overrideForTests(sideloadEnabled = false)
+
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        val activity = controller.get()
+        val graph = (activity.application as OrbitApp).graph
+        graph.proEntitlement.setDebugOverride(DebugEntitlementOverride.FORCE_LIFETIME)
+
+        var invoked = false
+        val dialog = OrbitProSheet.show(
+            activity = activity,
+            palette = OrbitTheme.resolve(activity),
+            entitlementManager = graph.proEntitlement,
+            billingManager = graph.billingManager,
+            highlightFeature = OrbitProFeature.EDGE_FLICK,
+            onUnlocked = { invoked = true }
+        )
+        ShadowLooper.idleMainLooper()
+
+        assertTrue("onUnlocked must fire immediately if already Pro", invoked)
+        assertFalse("Paywall sheet must not show when already Pro with onUnlocked", dialog.isShowing)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun settingsActivity_edgeFlickSubSettingsAreGatedWhenFreeInPlayMode() {
+        RuntimeEnvironment.setQualifiers("w412dp-h915dp-night-xxhdpi")
+        OrbitCapabilities.overrideForTests(sideloadEnabled = false)
+
+        val app = RuntimeEnvironment.getApplication() as OrbitApp
+        app.graph.proEntitlement.setDebugOverride(DebugEntitlementOverride.FORCE_FREE)
+
+        val intent = Intent(app, SettingsActivity::class.java).apply {
+            putExtra(SettingsActivity.EXTRA_INITIAL_PAGE, SettingsCategory.GESTURES.routeKey)
+        }
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java, intent).setup()
+        val activity = controller.get()
+        ShadowLooper.idleMainLooper()
+
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val edgeSideRow = root.findViewWithTag<View>("gestures_edge_side")
+        val edgeSideBadge = root.findViewWithTag<View>("pro_badge_gestures_edge_side")
+        val pinnedAppsBadge = root.findViewWithTag<View>("pro_badge_gestures_edge_pinned_apps")
+        assertNotNull("Edge Side row missing", edgeSideRow)
+        assertNotNull("Edge Side must show PRO badge when Free", edgeSideBadge)
+        assertNotNull("Pinned Quick Apps must show PRO badge when Free", pinnedAppsBadge)
+
+        edgeSideRow!!.performClick()
+        ShadowLooper.idleMainLooper()
+        val paywallDialog = ShadowDialog.getLatestDialog()
+        assertNotNull("Tapping Edge Side while Free must open OrbitProSheet", paywallDialog)
+        assertTrue(paywallDialog.isShowing)
+        paywallDialog.dismiss()
 
         controller.pause().stop().destroy()
     }

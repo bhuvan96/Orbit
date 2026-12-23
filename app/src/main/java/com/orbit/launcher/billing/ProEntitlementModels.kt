@@ -172,7 +172,8 @@ data class ProCatalogState(
 data class PricingPhaseSnapshot(
     val formattedPrice: String,
     val priceAmountMicros: Long,
-    val billingPeriod: String
+    val billingPeriod: String,
+    val billingCycleCount: Int = 1
 )
 
 data class SubscriptionOfferSnapshot(
@@ -206,10 +207,12 @@ object BillingOfferParser {
 
     private val isoPeriodRegex = Regex("^P(\\d+)([DWMY])$", RegexOption.IGNORE_CASE)
 
-    fun formatTrialLabels(billingPeriod: String): Pair<String, String>? {
+    fun formatTrialLabels(billingPeriod: String, billingCycleCount: Int = 1): Pair<String, String>? {
         val match = isoPeriodRegex.matchEntire(billingPeriod.trim()) ?: return null
-        val count = match.groupValues[1].toIntOrNull() ?: return null
-        if (count <= 0) return null
+        val baseCount = match.groupValues[1].toIntOrNull() ?: return null
+        if (baseCount <= 0) return null
+        val cycles = billingCycleCount.coerceAtLeast(1)
+        val count = baseCount * cycles
         val unit = match.groupValues[2].uppercase()
         return when {
             (unit == "D" && count == 30) || (unit == "M" && count == 1) ->
@@ -241,7 +244,7 @@ object BillingOfferParser {
             val freePhase = offer.pricingPhases.firstOrNull { it.priceAmountMicros == 0L }
             val recurringPhase = offer.pricingPhases.lastOrNull { it.priceAmountMicros > 0L }
             if (freePhase != null && recurringPhase != null) {
-                val labels = formatTrialLabels(freePhase.billingPeriod)
+                val labels = formatTrialLabels(freePhase.billingPeriod, freePhase.billingCycleCount)
                 if (labels != null) {
                     return SelectedAnnualOffer(
                         offerToken = offer.offerToken,
