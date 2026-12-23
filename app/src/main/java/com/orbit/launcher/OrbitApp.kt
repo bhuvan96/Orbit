@@ -143,6 +143,7 @@ class OrbitApp : Application() {
             g.catalog.start()
             g.processScope.launch {
                 g.store.awaitLoaded()
+                g.parkedCarController.cleanupOrphanedPhotosIfCleared()
                 if (OrbitCapabilities.canUseScreenshotStorage) {
                     launch {
                         g.store.prefs

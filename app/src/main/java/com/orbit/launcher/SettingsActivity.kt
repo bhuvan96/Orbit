@@ -1690,10 +1690,20 @@ class SettingsActivity : AppCompatActivity() {
             title = "Contextual Ghost Actions",
             subtitle = "Temporary 1-tap cards for travel events, connected headphones & Work Focus",
             checked = prefs.ghostActionsEnabled,
-            pos = OrbitUi.SegmentPos.BOTTOM,
+            pos = OrbitUi.SegmentPos.MIDDLE,
             itemId = "smartspace_ghost_actions"
         ) { on ->
             graph.store.updatePrefs { it.copy(ghostActionsEnabled = on) }
+        }
+        ui.addSwitch(
+            iconRes = R.drawable.ic_sparkle,
+            title = "Smart Check-In",
+            subtitle = "Quiet Yes/No strip below Smartspace only when high-confidence loose ends linger",
+            checked = prefs.smartCheckInEnabled,
+            pos = OrbitUi.SegmentPos.BOTTOM,
+            itemId = "smartspace_smart_check_in"
+        ) { on ->
+            graph.store.updatePrefs { it.copy(smartCheckInEnabled = on) }
         }
 
         ui.addSectionHeader("Smart Parked Car (Zero GPS)")

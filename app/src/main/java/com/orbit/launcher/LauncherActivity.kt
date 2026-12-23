@@ -93,6 +93,9 @@ import com.orbit.launcher.smartspace.OrbitNotificationListener
 import com.orbit.launcher.smartspace.ParkedCarPolicy
 import com.orbit.launcher.smartspace.PickupCodeItem
 import com.orbit.launcher.smartspace.PlacePassStore
+import com.orbit.launcher.smartspace.SmartCheckInEngine
+import com.orbit.launcher.smartspace.SmartCheckInKind
+import com.orbit.launcher.smartspace.SmartCheckInPrompt
 import com.orbit.launcher.smartspace.SmartspaceActionSheetCoordinator
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspaceNotificationExpansionOverlay
@@ -205,6 +208,7 @@ class LauncherActivity : AppCompatActivity() {
     private val homePageViews = LinkedHashMap<String, HomeCockpitView>()
     private val editModeUndoStack = EditModeUndoStack()
     private var latestSmartspaceCards: List<SmartspaceCard> = emptyList()
+    private var latestSmartCheckIn: SmartCheckInPrompt? = null
     private var latestRenderPayload: RenderPayload? = null
     private var usageRecentEntries: List<Pair<String, Long>> = emptyList()
 
@@ -1060,12 +1064,14 @@ class LauncherActivity : AppCompatActivity() {
         if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.clearZoom()
         PlatformCapabilities.clearRefreshRateHint(pager)
         graph.edgeFlickController.setOrbitHomeVisible(false)
+        graph.smartspace.pauseCheckInWakeup()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
         graph.edgeFlickController.setOrbitHomeVisible(true)
+        graph.smartspace.resumeCheckInWakeup()
         OrbitNotificationListener.requestRebindIfDisconnected(this)
         handleMindfulNotificationIntent(intent)
         val primaryIdx = graph.store.layout.value.primaryPageIndex()
@@ -1372,7 +1378,11 @@ class LauncherActivity : AppCompatActivity() {
         rootFrame.removeCallbacks(smartStackExpiryRunnable)
         smartStackEvalJob?.cancel()
         smartStackEvalJob = null
-        homePageViews.values.forEach { it.smartspaceView.setHostActive(false) }
+        homePageViews.values.forEach {
+            it.smartspaceView.setHostActive(false)
+            it.smartCheckInStrip.flushPendingUndoOnStop()
+        }
+        graph.parkedCarController.flushDeferredPhotoCleanupIfCleared()
         if (::dragController.isInitialized) dragController.cancelDrag()
         if (::privateVaultController.isInitialized) privateVaultController.lock()
         if (::overlayCoordinator.isInitialized) {
@@ -2090,10 +2100,17 @@ class LauncherActivity : AppCompatActivity() {
         view.smartspaceView.onGhostActionDismiss = { id ->
             graph.smartspace.dismissGhostAction(id)
         }
+        view.smartCheckInStrip.onYesClick = { prompt ->
+            handleSmartCheckInYes(prompt, view)
+        }
+        view.smartCheckInStrip.onNoClick = { prompt ->
+            handleSmartCheckInNo(prompt)
+        }
         val currentPrefs = graph.store.prefs.value
         view.setSmartspacePosition(currentPrefs.smartspacePosition)
         if (isPrimary) {
             view.submitSmartspace(latestSmartspaceCards)
+            view.submitSmartCheckIn(latestSmartCheckIn)
         }
 
         view.onOpenWidgetMenu = { widgetItem ->
@@ -2554,6 +2571,7 @@ class LauncherActivity : AppCompatActivity() {
                             pageView.setPrimaryPage(idx == primaryIdx)
                             if (idx == primaryIdx) {
                                 pageView.submitSmartspace(latestSmartspaceCards)
+                                pageView.submitSmartCheckIn(latestSmartCheckIn)
                             }
                             pageView.renderPage(
                                 page = page,
@@ -2611,6 +2629,16 @@ class LauncherActivity : AppCompatActivity() {
                             feedDataDirty = true
                         }
                         evaluateSmartStacks(animate = true)
+                    }
+                }
+
+                launch {
+                    graph.smartspace.smartCheckIn.collect { prompt ->
+                        latestSmartCheckIn = prompt
+                        val primaryIdx = graph.store.layout.value.primaryPageIndex()
+                        val primaryPage = currentPagerPageIds.getOrNull(primaryIdx)?.let { homePageViews[it] }
+                            ?: homePageViews.values.firstOrNull()
+                        primaryPage?.submitSmartCheckIn(prompt)
                     }
                 }
 
@@ -3136,6 +3164,74 @@ class LauncherActivity : AppCompatActivity() {
             }
             nextLayout
         }
+    }
+
+    private fun handleSmartCheckInYes(prompt: SmartCheckInPrompt, pageView: HomeCockpitView) {
+        when (prompt.kind) {
+            SmartCheckInKind.EXPIRED_PARKING_METER,
+            SmartCheckInKind.STALE_PARKED_CAR -> {
+                val snapshot = graph.store.parkedCar.value
+                graph.parkedCarController.clearParkedSession(deletePhotos = false)
+                graph.parkedCarController.scheduleDeferredPhotoCleanup(5_000L)
+                if (snapshot != null) {
+                    pageView.smartCheckInStrip.showUndoBanner(
+                        message = "Parked car cleared",
+                        durationMs = 5_000L,
+                        onUndo = { graph.parkedCarController.restoreParkedSession(snapshot) },
+                        onExpiredWithoutUndo = { graph.parkedCarController.flushDeferredPhotoCleanupIfCleared() }
+                    )
+                }
+            }
+            SmartCheckInKind.HANGING_NOTIFICATION -> {
+                val launched = com.orbit.launcher.core.PendingIntentHelper.sendOrLaunchPackage(
+                    context = this,
+                    pendingIntent = prompt.contentIntent,
+                    packageName = prompt.packageName
+                )
+                if (!launched) {
+                    Toast.makeText(this, "Could not open app", Toast.LENGTH_SHORT).show()
+                }
+                graph.store.snoozeSmartCheckIn(
+                    promptId = prompt.id,
+                    durationMs = SmartCheckInEngine.HANGING_NOTIF_YES_SUPPRESS_MS,
+                    applyGlobalCooldown = false
+                )
+            }
+            SmartCheckInKind.STALE_PINNED_NOTE -> {
+                val noteId = prompt.noteId ?: return
+                val prev = graph.store.notes.value.firstOrNull { it.id == noteId }
+                graph.store.setNoteDoneAndPinned(noteId, done = true, pinned = false)
+                if (prev != null) {
+                    pageView.smartCheckInStrip.showUndoBanner(
+                        message = "Task marked done",
+                        durationMs = 5_000L,
+                        onUndo = {
+                            graph.store.setNoteDoneAndPinned(
+                                id = noteId,
+                                done = prev.done,
+                                pinned = prev.pinned
+                            )
+                        }
+                    )
+                }
+            }
+            SmartCheckInKind.LATE_NIGHT_WORK_FOCUS -> {
+                graph.store.updatePrefs { it.copy(focusMode = FocusMode.ALL) }
+                pageView.smartCheckInStrip.showUndoBanner(
+                    message = "Work Focus turned off",
+                    durationMs = 5_000L,
+                    onUndo = { graph.store.updatePrefs { it.copy(focusMode = FocusMode.WORK) } }
+                )
+            }
+        }
+    }
+
+    private fun handleSmartCheckInNo(prompt: SmartCheckInPrompt) {
+        graph.store.snoozeSmartCheckIn(
+            promptId = prompt.id,
+            durationMs = SmartCheckInEngine.snoozeDurationFor(prompt.kind),
+            applyGlobalCooldown = true
+        )
     }
 
     private fun launchAppWithMindfulCheck(entry: AppEntry, source: View?) {

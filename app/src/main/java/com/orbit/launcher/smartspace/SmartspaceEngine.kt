@@ -14,6 +14,8 @@ import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.core.ParkedCarSession
+import com.orbit.launcher.core.RecentForegroundPackage
+import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.keepactive.KeepActiveRegistry
 import com.orbit.launcher.keepactive.KeepActiveSession
 import com.orbit.launcher.mindful.MindfulTimerManager
@@ -264,10 +266,18 @@ class SmartspaceEngine(
 
     @Volatile
     private var active = false
+    @Volatile
+    private var checkInResumed = false
     private var receiverRegistered = false
 
     private val boundaryRunnable = Runnable {
         if (active) {
+            clockTick.value = System.currentTimeMillis()
+        }
+    }
+
+    private val checkInBoundaryRunnable = Runnable {
+        if (active && checkInResumed) {
             clockTick.value = System.currentTimeMillis()
         }
     }
@@ -310,6 +320,8 @@ class SmartspaceEngine(
     private val dismissedPlaceIds = MutableStateFlow<Set<String>>(emptySet())
     private val dismissedPickupKeys = MutableStateFlow<Set<String>>(emptySet())
     private val dismissedGhostIds = MutableStateFlow<Set<String>>(emptySet())
+    private val recentAppForegroundMs = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private var recentUsageJob: Job? = null
 
     private data class ContextualSignalsState(
         val placeCards: List<InstantPlaceCard>,
@@ -357,6 +369,39 @@ class SmartspaceEngine(
 
     fun dismissGhostAction(id: String) {
         dismissedGhostIds.value = dismissedGhostIds.value + id
+    }
+
+    fun updateRecentAppForeground(entries: List<RecentForegroundPackage>) {
+        if (entries.isEmpty()) return
+        val map = HashMap<String, Long>(entries.size)
+        for (entry in entries) {
+            if (entry.packageName.isNotBlank() && entry.lastForegroundMs > 0L) {
+                map[entry.packageName] = entry.lastForegroundMs
+            }
+        }
+        recentAppForegroundMs.value = map
+    }
+
+    private fun refreshRecentAppForegroundIfPermitted() {
+        val ctx = context ?: return
+        if (!store.prefs.value.smartCheckInEnabled) return
+        if (!UsageAccessSource.hasPermission(ctx)) {
+            if (recentAppForegroundMs.value.isNotEmpty()) {
+                recentAppForegroundMs.value = emptyMap()
+            }
+            return
+        }
+        recentUsageJob?.cancel()
+        recentUsageJob = scope.launch(Dispatchers.IO) {
+            val entries = UsageAccessSource.getRecentForegroundEntries(ctx, limit = 24)
+            val map = HashMap<String, Long>(entries.size)
+            for (entry in entries) {
+                if (entry.packageName.isNotBlank() && entry.lastForegroundMs > 0L) {
+                    map[entry.packageName] = entry.lastForegroundMs
+                }
+            }
+            recentAppForegroundMs.value = map
+        }
     }
 
     fun refreshPassiveLocation() {
@@ -529,13 +574,50 @@ class SmartspaceEngine(
         initialValue = emptyList()
     )
 
+    val smartCheckIn: StateFlow<SmartCheckInPrompt?> = combine(
+        combine(store.prefs, OrbitNotificationListener.snapshot, store.parkedCar, ::Triple),
+        combine(store.notes, calendarSource.events, contextModes, ::Triple),
+        combine(store.smartCheckInState, recentAppForegroundMs, clockTick, ::Triple)
+    ) { (prefs, notifs, parkedCar), (notes, events, ctxModes), (snoozeState, recentFg, _) ->
+        val nowMs = System.currentTimeMillis()
+        val livePkgs = notifs.liveActivities.mapTo(HashSet()) { it.packageName }
+        scheduleNextCheckInBoundary(
+            nowMs = nowMs,
+            prefs = prefs,
+            parkedCar = parkedCar,
+            notifs = notifs,
+            liveActivityPackages = livePkgs,
+            notes = notes,
+            snoozeState = snoozeState
+        )
+        SmartCheckInEngine.evaluate(
+            prefs = prefs,
+            nowMs = nowMs,
+            parkedCar = parkedCar,
+            notifications = notifs.notifications,
+            liveActivityPackages = livePkgs,
+            notes = notes,
+            calendarEvents = events,
+            effectiveFocusMode = ctxModes.effectiveFocusMode,
+            isWindDownActive = ctxModes.windDownActive,
+            snoozeState = snoozeState,
+            recentAppForegroundMs = recentFg
+        )
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 1000L),
+        initialValue = null
+    )
+
     fun onActive() {
         active = true
+        checkInResumed = true
         val prefs = store.prefs.value
         if (prefs.smartspaceShowCalendar ||
             prefs.departureCardEnabled ||
             (prefs.instantPlaceCardsEnabled && store.placeCards.value.isNotEmpty()) ||
-            prefs.ghostActionsEnabled
+            prefs.ghostActionsEnabled ||
+            prefs.smartCheckInEnabled
         ) {
             calendarSource.onActive()
         }
@@ -546,6 +628,7 @@ class SmartspaceEngine(
         }
         audioOutputSource.onActive(fullDiscovery = mediaSource.media.value != null)
         refreshPassiveLocation()
+        refreshRecentAppForegroundIfPermitted()
         if (com.orbit.launcher.core.OrbitCapabilities.canUseScreenshotStorage) {
             screenshotRadarSource?.refreshIfFresh(prefs.screenshotRadarEnabled)
         }
@@ -553,11 +636,28 @@ class SmartspaceEngine(
         clockTick.value = System.currentTimeMillis()
     }
 
+    fun pauseCheckInWakeup() {
+        checkInResumed = false
+        mainHandler.removeCallbacks(checkInBoundaryRunnable)
+    }
+
+    fun resumeCheckInWakeup() {
+        checkInResumed = true
+        if (active) {
+            refreshRecentAppForegroundIfPermitted()
+            clockTick.value = System.currentTimeMillis()
+        }
+    }
+
     fun onInactive() {
         active = false
+        checkInResumed = false
         brandCheckJob?.cancel()
         brandCheckJob = null
+        recentUsageJob?.cancel()
+        recentUsageJob = null
         mainHandler.removeCallbacks(boundaryRunnable)
+        mainHandler.removeCallbacks(checkInBoundaryRunnable)
         unregisterTimeReceiver()
         calendarSource.onInactive()
         mediaSource.onInactive()
@@ -608,6 +708,31 @@ class SmartspaceEngine(
         )
         val delayMs = (nextAt - nowMs + 250L).coerceIn(500L, 6L * 60L * 60L * 1000L)
         mainHandler.postDelayed(boundaryRunnable, delayMs)
+    }
+
+    private fun scheduleNextCheckInBoundary(
+        nowMs: Long,
+        prefs: OrbitPrefs,
+        parkedCar: ParkedCarSession?,
+        notifs: NotificationSnapshot,
+        liveActivityPackages: Set<String>,
+        notes: List<com.orbit.launcher.core.QuickNote>,
+        snoozeState: SmartCheckInSnoozeState
+    ) {
+        mainHandler.removeCallbacks(checkInBoundaryRunnable)
+        if (!active || !checkInResumed || !prefs.smartCheckInEnabled) return
+        val nextAt = SmartCheckInEngine.nextThresholdWakeupMs(
+            prefs = prefs,
+            nowMs = nowMs,
+            parkedCar = parkedCar,
+            notifications = notifs.notifications,
+            liveActivityPackages = liveActivityPackages,
+            notes = notes,
+            snoozeState = snoozeState
+        )
+        if (nextAt == Long.MAX_VALUE) return
+        val delayMs = (nextAt - nowMs + 250L).coerceIn(500L, 6L * 60L * 60L * 1000L)
+        mainHandler.postDelayed(checkInBoundaryRunnable, delayMs)
     }
 
     private fun registerTimeReceiver() {

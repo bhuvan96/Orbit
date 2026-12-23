@@ -321,6 +321,13 @@ object SettingsRegistry {
             keywords = listOf("ghost", "contextual", "flight", "travel")
         ),
         SettingsSearchItem(
+            id = "smartspace_smart_check_in",
+            category = SettingsCategory.SMARTSPACE,
+            title = "Smart Check-In",
+            subtitle = "High-confidence Yes/No check-ins below Smartspace",
+            keywords = listOf("check in", "check-in", "smart check", "stale", "parked car", "unread", "housekeeper")
+        ),
+        SettingsSearchItem(
             id = "smartspace_parked_car",
             category = SettingsCategory.SMARTSPACE,
             title = "Smart Parked Car",

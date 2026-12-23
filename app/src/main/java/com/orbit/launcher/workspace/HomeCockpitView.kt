@@ -44,6 +44,8 @@ import com.orbit.launcher.core.SmartspacePosition
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WidgetStackConfig
 import com.orbit.launcher.core.WorkspaceItem
+import com.orbit.launcher.smartspace.SmartCheckInPrompt
+import com.orbit.launcher.smartspace.SmartCheckInStripView
 import com.orbit.launcher.smartspace.SmartspaceCard
 import com.orbit.launcher.smartspace.SmartspaceView
 import com.orbit.launcher.widgets.OrbitWidgetHost
@@ -95,6 +97,8 @@ class HomeCockpitView @JvmOverloads constructor(
 
     private val dropHighlightView = DropLandingView(context)
     val smartspaceView = SmartspaceView(context)
+    val smartCheckInStrip = SmartCheckInStripView(context)
+    private var checkInUsesOverlay = false
     private val spacer = View(context)
     private val unifiedGrid = HomeCellGrid(context)
     private val widgetViews = LinkedHashMap<String, WidgetStackView>()
@@ -115,6 +119,7 @@ class HomeCockpitView @JvmOverloads constructor(
     private var interceptDownY = 0f
     private var interceptDownInWidget = false
     private var interceptDownInSmartspace = false
+    private var interceptDownInCheckIn = false
     private var swipeDownTriggered = false
     private var touchMode = TouchMode.IDLE
 
@@ -295,12 +300,12 @@ class HomeCockpitView @JvmOverloads constructor(
             override fun onDown(e: MotionEvent): Boolean = true
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (!editMode && !isInWidgetPlacementMode()) onDoubleTap?.invoke()
+                if (!editMode && !isInWidgetPlacementMode() && !interceptDownInCheckIn) onDoubleTap?.invoke()
                 return true
             }
 
             override fun onLongPress(e: MotionEvent) {
-                if (!editMode && !isInWidgetPlacementMode() && touchMode == TouchMode.IDLE && !swipeDownTriggered) {
+                if (!editMode && !isInWidgetPlacementMode() && !interceptDownInCheckIn && touchMode == TouchMode.IDLE && !swipeDownTriggered) {
                     onHomeEmptyLongPress?.invoke()
                 }
             }
@@ -311,7 +316,7 @@ class HomeCockpitView @JvmOverloads constructor(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                if (editMode || isInWidgetPlacementMode() || interceptDownInWidget || e1 == null) return false
+                if (editMode || isInWidgetPlacementMode() || interceptDownInWidget || interceptDownInCheckIn || e1 == null) return false
                 val dy = e2.y - e1.y
                 val dx = e2.x - e1.x
                 if (dy > dp(24) && dy > abs(dx) * 0.65f) {
@@ -370,11 +375,25 @@ class HomeCockpitView @JvmOverloads constructor(
         contentCol.addView(smartspaceView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8)
         })
+        contentCol.addView(smartCheckInStrip, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        })
         contentCol.addView(spacer, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         contentCol.addView(unifiedGrid, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        smartspaceView.addOnLayoutChangeListener { _, _, t, _, b, _, oldT, _, oldB ->
+            if (t != oldT || b != oldB) {
+                syncSmartCheckInPlacement()
+            }
+        }
+        smartCheckInStrip.onVisibilityStateChanged = {
+            syncSmartCheckInPlacement()
+        }
         unifiedGrid.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (isInWidgetPlacementMode() && (l != oldL || t != oldT || r != oldR || b != oldB)) {
                 placementOverlay.refreshLayout()
+            }
+            if (t != oldT || b != oldB) {
+                syncSmartCheckInPlacement()
             }
         }
 
@@ -572,6 +591,102 @@ class HomeCockpitView @JvmOverloads constructor(
         } else {
             smartspaceView.visibility = GONE
         }
+        syncSmartCheckInPlacement()
+    }
+
+    /**
+     * Places [smartCheckInStrip] inline inside [contentCol] whenever >= 48dp of free spacer height
+     * exists, and falls back to an edge-anchored overlay pinned to [smartspaceView] on dense 5-6 row
+     * or compact grids so [unifiedGrid] never shifts or shrinks.
+     */
+    fun isSmartCheckInUsingOverlay(): Boolean = checkInUsesOverlay
+
+    private fun computeFreeSpacerHeightPx(): Int {
+        val containerH = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val baseAvailH = (containerH - lastTopInset - effectiveBottomReservePx() - dp(16)).coerceAtLeast(0)
+        val smartspaceH = if (isPrimaryPage) {
+            (smartspaceView.height.takeIf { it > 0 } ?: dp(92)) + dp(8)
+        } else {
+            0
+        }
+        val rows = currentRows.coerceAtLeast(1)
+        val expectedGridH = computeSharedCellHeightPx(rows) * rows
+        val gridH = maxOf(unifiedGrid.height, expectedGridH)
+        return (baseAvailH - smartspaceH - topHeaderReservePx() - gridH).coerceAtLeast(0)
+    }
+
+    internal fun syncSmartCheckInPlacement() {
+        val shouldShow = isPrimaryPage &&
+            !editMode &&
+            !isInWidgetPlacementMode() &&
+            smartCheckInStrip.hasActiveContent()
+        if (!shouldShow) {
+            smartCheckInStrip.visibility = GONE
+            return
+        }
+
+        val freeSpacerPx = computeFreeSpacerHeightPx()
+        val useOverlay = freeSpacerPx < dp(48)
+        checkInUsesOverlay = useOverlay
+
+        if (useOverlay) {
+            if (smartCheckInStrip.parent !== cardFrame) {
+                (smartCheckInStrip.parent as? android.view.ViewGroup)?.removeView(smartCheckInStrip)
+                cardFrame.addView(smartCheckInStrip)
+            }
+            val lp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(16)
+                marginEnd = dp(16)
+                if (smartspacePosition == SmartspacePosition.BOTTOM) {
+                    gravity = Gravity.BOTTOM
+                    val ssH = smartspaceView.height.takeIf { it > 0 } ?: dp(92)
+                    bottomMargin = effectiveBottomReservePx() + ssH + dp(12)
+                } else {
+                    gravity = Gravity.TOP
+                    val ssH = smartspaceView.height.takeIf { it > 0 } ?: dp(92)
+                    topMargin = lastTopInset + dp(12) + topHeaderReservePx() + ssH + dp(6)
+                }
+            }
+            smartCheckInStrip.layoutParams = lp
+            smartCheckInStrip.elevation = dp(6).toFloat()
+        } else {
+            smartCheckInStrip.elevation = 0f
+            if (smartCheckInStrip.parent !== contentCol) {
+                (smartCheckInStrip.parent as? android.view.ViewGroup)?.removeView(smartCheckInStrip)
+                attachSmartCheckInInline()
+            } else {
+                val targetIndex = targetInlineCheckInIndex()
+                val curIndex = contentCol.indexOfChild(smartCheckInStrip)
+                if (curIndex != targetIndex && targetIndex in 0..contentCol.childCount) {
+                    contentCol.removeView(smartCheckInStrip)
+                    attachSmartCheckInInline()
+                }
+            }
+        }
+        smartCheckInStrip.visibility = VISIBLE
+    }
+
+    private fun targetInlineCheckInIndex(): Int {
+        val ssIdx = contentCol.indexOfChild(smartspaceView)
+        return if (smartspacePosition == SmartspacePosition.BOTTOM) {
+            if (ssIdx >= 0) ssIdx else contentCol.childCount
+        } else {
+            if (ssIdx >= 0) ssIdx + 1 else 0
+        }
+    }
+
+    private fun attachSmartCheckInInline() {
+        val lp = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            if (smartspacePosition == SmartspacePosition.BOTTOM) {
+                topMargin = dp(4)
+                bottomMargin = 0
+            } else {
+                topMargin = 0
+                bottomMargin = dp(6)
+            }
+        }
+        val insertAt = targetInlineCheckInIndex().coerceIn(0, contentCol.childCount)
+        contentCol.addView(smartCheckInStrip, insertAt, lp)
     }
 
     private fun syncContentPaddingAndGrid(forceRelayoutGrid: Boolean = true) {
@@ -696,6 +811,7 @@ class HomeCockpitView @JvmOverloads constructor(
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
         smartspaceView.applyPalette(palette)
+        smartCheckInStrip.applyPalette(palette)
         widgetViews.values.forEach { it.applyPalette(palette) }
         largeFolderViews.values.forEach { it.applyPalette(palette) }
         val pillAlpha = if (palette.isNightMode) 0xCC else 0xE6
@@ -755,6 +871,12 @@ class HomeCockpitView @JvmOverloads constructor(
         if (isPrimaryPage) smartspaceView.submitCards(cards)
     }
 
+    fun submitSmartCheckIn(prompt: SmartCheckInPrompt?) {
+        if (!isPrimaryPage) return
+        smartCheckInStrip.submitPrompt(prompt)
+        syncSmartCheckInPlacement()
+    }
+
     fun setSmartspacePosition(position: SmartspacePosition) {
         if (smartspacePosition == position) return
         smartspacePosition = position
@@ -762,6 +884,7 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     private fun reorderSmartspaceSlot() {
+        (smartCheckInStrip.parent as? android.view.ViewGroup)?.removeView(smartCheckInStrip)
         contentCol.removeAllViews()
         if (smartspacePosition == SmartspacePosition.BOTTOM) {
             contentCol.addView(spacer, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
@@ -784,6 +907,7 @@ class HomeCockpitView @JvmOverloads constructor(
             contentCol.addView(spacer, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
             contentCol.addView(unifiedGrid, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
+        syncSmartCheckInPlacement()
     }
 
     fun isEditMode(): Boolean = editMode
@@ -1306,6 +1430,7 @@ class HomeCockpitView @JvmOverloads constructor(
         if (isInWidgetPlacementMode()) {
             placementOverlay.refreshLayout()
         }
+        syncSmartCheckInPlacement()
     }
 
     private fun expectedTileAlpha(item: WorkspaceItem, resolvedApp: AppEntry?): Float {
@@ -1455,11 +1580,12 @@ class HomeCockpitView @JvmOverloads constructor(
                     interceptDownY = ev.y
                     interceptDownInWidget = isPointInAnyClaimingWidget(ev.x, ev.y)
                     interceptDownInSmartspace = isPointInSwipeableSmartspace(ev.x, ev.y)
+                    interceptDownInCheckIn = isPointInSmartCheckIn(ev.x, ev.y)
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    if (touchMode == TouchMode.IDLE && armedDragIndex < 0) {
+                    if (touchMode == TouchMode.IDLE && armedDragIndex < 0 && !interceptDownInCheckIn) {
                         val dx = ev.x - interceptDownX
                         val dy = ev.y - interceptDownY
                         if (abs(dx) > touchSlop * 0.45f || abs(dy) > touchSlop * 0.45f) {
@@ -1534,9 +1660,16 @@ class HomeCockpitView @JvmOverloads constructor(
             multiTouchFired = false
             interceptDownInWidget = false
             interceptDownInSmartspace = false
+            interceptDownInCheckIn = false
             parent?.requestDisallowInterceptTouchEvent(false)
         }
         return handled
+    }
+
+    private fun isPointInSmartCheckIn(x: Float, y: Float): Boolean {
+        if (!isPrimaryPage || smartCheckInStrip.visibility != VISIBLE) return false
+        val r = rectInSelf(smartCheckInStrip)
+        return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -1545,6 +1678,9 @@ class HomeCockpitView @JvmOverloads constructor(
         }
         if (editMode) {
             return handleEditModeIntercept(ev)
+        }
+        if (interceptDownInCheckIn || isPointInSmartCheckIn(ev.x, ev.y)) {
+            return false
         }
         if (touchMode == TouchMode.SWIPE_DOWN) {
             return true

@@ -102,13 +102,14 @@ class OrbitStore internal constructor(
         const val KEY_FOCUS_TIMER = "orbit_focus_timer_v1"
         const val KEY_PARKED_CAR = "orbit_parked_car_v1"
         const val KEY_PLACE_CARDS = "orbit_place_cards_v1"
+        const val KEY_SMART_CHECK_IN = "orbit_smart_check_in_v1"
         const val MAX_NOTE_TEXT_CHARS = 4_000
         const val MAX_PLACE_CARDS = 30
 
         val ALL_KEY_NAMES = listOf(
             KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS,
             KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE, KEY_FOCUS_TIMER, KEY_PARKED_CAR,
-            KEY_PLACE_CARDS
+            KEY_PLACE_CARDS, KEY_SMART_CHECK_IN
         )
     }
 
@@ -158,6 +159,9 @@ class OrbitStore internal constructor(
 
     private val _placeCards = MutableStateFlow<List<InstantPlaceCard>>(emptyList())
     val placeCards: StateFlow<List<InstantPlaceCard>> = _placeCards.asStateFlow()
+
+    private val _smartCheckInState = MutableStateFlow(com.orbit.launcher.smartspace.SmartCheckInSnoozeState())
+    val smartCheckInState: StateFlow<com.orbit.launcher.smartspace.SmartCheckInSnoozeState> = _smartCheckInState.asStateFlow()
 
     @Volatile
     private var isHydrated: Boolean = false
@@ -238,6 +242,13 @@ class OrbitStore internal constructor(
                     runCatching { json.decodeFromString<List<InstantPlaceCard>>(it) }.getOrNull()
                 }?.take(MAX_PLACE_CARDS) ?: emptyList()
 
+                val decodedSmartCheckIn = snapshot[KEY_SMART_CHECK_IN]?.takeIf { it.isNotBlank() }?.let {
+                    runCatching {
+                        json.decodeFromString<com.orbit.launcher.smartspace.SmartCheckInSnoozeState>(it)
+                    }.getOrNull()
+                }?.pruned(System.currentTimeMillis())
+                    ?: com.orbit.launcher.smartspace.SmartCheckInSnoozeState()
+
                 synchronized(stateLock) {
                     _prefs.value = decodedPrefs
                     OrbitUi.hapticsEnabled = decodedPrefs.hapticsEnabled
@@ -253,6 +264,7 @@ class OrbitStore internal constructor(
                     _focusTimer.value = decodedFocusTimer
                     _parkedCar.value = decodedParkedCar
                     _placeCards.value = decodedPlaceCards
+                    _smartCheckInState.value = decodedSmartCheckIn
                     isHydrated = true
                 }
             } finally {
@@ -456,6 +468,22 @@ class OrbitStore internal constructor(
         mutateAndPersist {
             val updated = _notes.value.map {
                 if (it.id == id) it.copy(done = !it.done) else it
+            }
+            _notes.value = updated
+            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+        }
+    }
+
+    fun setNoteDoneAndPinned(id: String, done: Boolean, pinned: Boolean) {
+        mutateAndPersist {
+            val target = _notes.value.firstOrNull { it.id == id } ?: return@mutateAndPersist null
+            val safePinned = pinned && !target.isPrivate
+            val updated = _notes.value.map { note ->
+                when {
+                    note.id == id -> note.copy(done = done, pinned = safePinned)
+                    safePinned && note.pinned -> note.copy(pinned = false)
+                    else -> note
+                }
             }
             _notes.value = updated
             { mapOf(KEY_NOTES to json.encodeToString(updated)) }
@@ -688,6 +716,37 @@ class OrbitStore internal constructor(
                     KEY_PARKED_CAR to if (next != null) json.encodeToString(next) else ""
                 )
             }
+        }
+    }
+
+    fun snoozeSmartCheckIn(
+        promptId: String,
+        durationMs: Long,
+        applyGlobalCooldown: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        mutateAndPersist {
+            val globalQuietUntil = if (applyGlobalCooldown) {
+                nowMs + com.orbit.launcher.smartspace.SmartCheckInEngine.GLOBAL_QUIET_COOLDOWN_MS
+            } else {
+                _smartCheckInState.value.globalQuietUntilMs
+            }
+            val next = _smartCheckInState.value.withSnooze(
+                id = promptId,
+                snoozeUntilMs = nowMs + durationMs.coerceAtLeast(0L),
+                globalQuietUntilMs = globalQuietUntil,
+                nowMs = nowMs
+            )
+            _smartCheckInState.value = next
+            { mapOf(KEY_SMART_CHECK_IN to json.encodeToString(next)) }
+        }
+    }
+
+    fun clearSmartCheckInSnoozes() {
+        mutateAndPersist {
+            val empty = com.orbit.launcher.smartspace.SmartCheckInSnoozeState()
+            _smartCheckInState.value = empty
+            { mapOf(KEY_SMART_CHECK_IN to "") }
         }
     }
 

@@ -20,6 +20,8 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -188,6 +190,9 @@ class ParkedCarController(
         }
     }
 
+    private val cleanupHandler = Handler(Looper.getMainLooper())
+    private var pendingPhotoCleanupRunnable: Runnable? = null
+
     fun recordCarParked(deviceName: String, nowMs: Long = System.currentTimeMillis()) {
         val cleanDevice = deviceName.trim().ifBlank { "My Car" }.take(80)
         val existing = store.parkedCar.value
@@ -197,6 +202,7 @@ class ParkedCarController(
         ) {
             return
         }
+        cancelPendingPhotoCleanup()
         cancelMeterAlarm()
         dismissMeterNotification()
         deleteAllPhotos()
@@ -226,6 +232,7 @@ class ParkedCarController(
     }
 
     fun attachPhoto(fileName: String) {
+        cancelPendingPhotoCleanup()
         val safeName = File(fileName).name
         val dir = photoDir()
         val file = File(dir, safeName)
@@ -288,11 +295,67 @@ class ParkedCarController(
         }
     }
 
-    fun clearParkedSession() {
+    fun clearParkedSession(deletePhotos: Boolean = true) {
+        cancelPendingPhotoCleanup()
         cancelMeterAlarm()
         dismissMeterNotification()
-        deleteAllPhotos()
+        if (deletePhotos) {
+            deleteAllPhotos()
+        }
         store.setParkedCar(null)
+    }
+
+    /**
+     * Restores a previously cleared parked car session (e.g. from the 5s Smart Check-In Undo bar)
+     * and cancels any pending deferred photo deletion so pillar photos remain intact.
+     */
+    fun restoreParkedSession(session: ParkedCarSession) {
+        cancelPendingPhotoCleanup()
+        store.setParkedCar(session)
+        val remMs = session.meterEndsAtMs - System.currentTimeMillis()
+        if (remMs > 60_000L) {
+            val mins = ((remMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+            startMeterTimer(mins)
+        }
+    }
+
+    /**
+     * Schedules deferred deletion of parked car photos after an Undo window expires.
+     * Automatically aborts if a parked session has been restored or a new park started.
+     */
+    fun scheduleDeferredPhotoCleanup(delayMs: Long = 5_000L) {
+        cancelPendingPhotoCleanup()
+        val runnable = Runnable {
+            pendingPhotoCleanupRunnable = null
+            if (store.parkedCar.value == null) {
+                deleteAllPhotos()
+            }
+        }
+        pendingPhotoCleanupRunnable = runnable
+        cleanupHandler.postDelayed(runnable, delayMs.coerceAtLeast(0L))
+    }
+
+    /**
+     * Flushes any pending deferred photo cleanup immediately (e.g. on Activity onStop) or
+     * cleans up orphaned photo files on startup when no parked session is active.
+     */
+    fun flushDeferredPhotoCleanupIfCleared() {
+        val hadPending = pendingPhotoCleanupRunnable != null
+        cancelPendingPhotoCleanup()
+        if (hadPending && store.parkedCar.value == null) {
+            deleteAllPhotos()
+        }
+    }
+
+    fun cleanupOrphanedPhotosIfCleared() {
+        if (pendingPhotoCleanupRunnable == null && store.parkedCar.value == null) {
+            deleteAllPhotos()
+        }
+    }
+
+    private fun cancelPendingPhotoCleanup() {
+        pendingPhotoCleanupRunnable?.let { cleanupHandler.removeCallbacks(it) }
+        pendingPhotoCleanupRunnable = null
     }
 
     fun onMeterAlarmFired(expectedEndsAtMs: Long) {

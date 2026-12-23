@@ -83,7 +83,8 @@ data class ActiveNotificationItem(
     val canReply: Boolean = false,
     val replyHint: String? = null,
     val otpCode: String? = null,
-    val expandedText: String? = null
+    val expandedText: String? = null,
+    val isGroupSummary: Boolean = false
 )
 
 data class LiveActivityItem(
@@ -490,7 +491,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                 canReply = replyHolder != null,
                 replyHint = replyHolder?.label,
                 otpCode = otpCode,
-                expandedText = extracted.expandedText
+                expandedText = extracted.expandedText,
+                isGroupSummary = isGroupSummary
             )
         }
 

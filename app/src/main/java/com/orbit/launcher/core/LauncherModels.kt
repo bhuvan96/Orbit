@@ -884,5 +884,6 @@ data class OrbitPrefs(
     val instantPlaceCardsEnabled: Boolean = true,
     val pickupRadarEnabled: Boolean = true,
     val screenshotRadarEnabled: Boolean = true,
-    val ghostActionsEnabled: Boolean = true
+    val ghostActionsEnabled: Boolean = true,
+    val smartCheckInEnabled: Boolean = true
 )
