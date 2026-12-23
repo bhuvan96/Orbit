@@ -1,7 +1,6 @@
 package com.orbit.launcher.smartspace
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -113,6 +112,7 @@ class SmartCheckInStripView @JvmOverloads constructor(
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding(dp(12), dp(5), dp(12), dp(5))
+            isDuplicateParentStateEnabled = true
         }
         yesWrap.apply {
             tag = "smart_check_in_yes"
@@ -136,6 +136,7 @@ class SmartCheckInStripView @JvmOverloads constructor(
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding(dp(11), dp(5), dp(11), dp(5))
+            isDuplicateParentStateEnabled = true
         }
         noWrap.apply {
             tag = "smart_check_in_no"
@@ -159,6 +160,7 @@ class SmartCheckInStripView @JvmOverloads constructor(
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding(dp(12), dp(5), dp(12), dp(5))
+            isDuplicateParentStateEnabled = true
         }
         undoWrap.apply {
             tag = "smart_check_in_undo"

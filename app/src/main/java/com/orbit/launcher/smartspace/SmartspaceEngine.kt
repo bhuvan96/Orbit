@@ -9,6 +9,7 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.core.ActiveContextModes
 import com.orbit.launcher.core.ContextModeEngine
+import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusTimerSession
 import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.OrbitPrefs
@@ -617,7 +618,7 @@ class SmartspaceEngine(
             prefs.departureCardEnabled ||
             (prefs.instantPlaceCardsEnabled && store.placeCards.value.isNotEmpty()) ||
             prefs.ghostActionsEnabled ||
-            prefs.smartCheckInEnabled
+            (prefs.smartCheckInEnabled && prefs.focusMode == FocusMode.WORK)
         ) {
             calendarSource.onActive()
         }
