@@ -372,49 +372,30 @@ class UniversalAndroidCompatTest {
         val detector = CompulsiveCheckDetector()
         val samsungClock = "com.sec.android.app.clockpackage"
         val customDialer = "com.custom.oem.dialer"
-        for (i in 0 until 6) {
-            val t = i * 20_000L
-            detector.recordForeground(
-                newPackage = samsungClock,
-                nowMs = t,
+        assertTrue(
+            detector.evaluateForLaunch(
+                packageName = samsungClock,
+                todayUsageMs = 90 * 60_000L,
+                dailyLimitMinutes = 30,
                 enabled = true,
                 orbitPackage = "com.orbit.launcher",
                 hiddenApps = emptySet(),
                 permanentMindfulPackages = emptySet(),
-                thresholdChecks = 3,
                 dynamicExemptPackages = setOf(customDialer)
-            )
-            detector.recordForeground(
-                newPackage = "com.orbit.launcher",
-                nowMs = t + 5_000L,
+            ) == null
+        )
+        assertTrue(
+            detector.evaluateForLaunch(
+                packageName = customDialer,
+                todayUsageMs = 90 * 60_000L,
+                dailyLimitMinutes = 30,
                 enabled = true,
                 orbitPackage = "com.orbit.launcher",
                 hiddenApps = emptySet(),
                 permanentMindfulPackages = emptySet(),
-                thresholdChecks = 3,
                 dynamicExemptPackages = setOf(customDialer)
-            )
-            detector.recordForeground(
-                newPackage = customDialer,
-                nowMs = t + 10_000L,
-                enabled = true,
-                orbitPackage = "com.orbit.launcher",
-                hiddenApps = emptySet(),
-                permanentMindfulPackages = emptySet(),
-                thresholdChecks = 3,
-                dynamicExemptPackages = setOf(customDialer)
-            )
-            detector.recordForeground(
-                newPackage = "com.orbit.launcher",
-                nowMs = t + 15_000L,
-                enabled = true,
-                orbitPackage = "com.orbit.launcher",
-                hiddenApps = emptySet(),
-                permanentMindfulPackages = emptySet(),
-                thresholdChecks = 3,
-                dynamicExemptPackages = setOf(customDialer)
-            )
-        }
+            ) == null
+        )
         assertNull(detector.activeReason(samsungClock, 200_000L))
         assertNull(detector.activeReason(customDialer, 200_000L))
     }

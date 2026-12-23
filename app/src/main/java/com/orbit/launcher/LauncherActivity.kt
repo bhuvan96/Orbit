@@ -1826,13 +1826,17 @@ class LauncherActivity : AppCompatActivity() {
                         action = action,
                         onToggleFlashlight = { SystemCommands.execute(this, "flashlight") },
                         onQuickNote = { paletteOverlay.open("note ") },
-                        onFallbackPalette = { paletteOverlay.open("") }
+                        onFallbackPalette = { paletteOverlay.open("") },
+                        onOpenAssistant = { openAssistantFlow(forcePicker = false) }
                     )
                 }
             }
         }
         dockView.onOpenGemini = {
-            runCatching { com.orbit.launcher.search.UniversalAppRouter.openDefaultAssistant(this) }
+            runCatching { openAssistantFlow(forcePicker = false) }
+        }
+        dockView.onOpenGeminiLongPress = {
+            runCatching { openAssistantFlow(forcePicker = true) }
         }
 
         drawerSheet.onAppClick = { entry, v ->
@@ -3136,14 +3140,17 @@ class LauncherActivity : AppCompatActivity() {
     private fun launchAppWithMindfulCheck(entry: AppEntry, source: View?) {
         val prefs = graph.store.prefs.value
         val pkg = entry.key.packageName
-        val autoReason = if (prefs.compulsiveCheckGuardEnabled) {
-            graph.compulsiveCheckDetector.activeReason(pkg)
-        } else {
-            null
+        if (graph.mindfulTimer.hasActiveGraceFor(pkg)) {
+            graph.appLauncher.launch(entry, source)
+            return
         }
-        if ((pkg in prefs.mindfulPackages || autoReason != null) && !graph.mindfulTimer.hasActiveGraceFor(pkg)) {
-            val strict = graph.smartspace.contextModes.value.strictMindfulPause
-            if (prefs.usageAccessEnabled && UsageAccessSource.hasPermission(this)) {
+
+        val strict = graph.smartspace.contextModes.value.strictMindfulPause
+        val isManualMindful = pkg in prefs.mindfulPackages
+        val hasUsagePermission = UsageAccessSource.hasPermission(this)
+
+        if (isManualMindful) {
+            if (prefs.usageAccessEnabled && hasUsagePermission) {
                 lifecycleScope.launch {
                     val summary = withContext(Dispatchers.IO) {
                         UsageAccessSource.getTodayUsageForPackage(this@LauncherActivity, pkg)
@@ -3155,7 +3162,7 @@ class LauncherActivity : AppCompatActivity() {
                         iconPipeline = graph.iconPipeline,
                         dailyUsageSummary = summary,
                         strictMode = strict,
-                        customSubtitle = autoReason
+                        customSubtitle = null
                     )
                 }
             } else {
@@ -3165,11 +3172,78 @@ class LauncherActivity : AppCompatActivity() {
                     iconPipeline = graph.iconPipeline,
                     dailyUsageSummary = null,
                     strictMode = strict,
-                    customSubtitle = autoReason
+                    customSubtitle = null
                 )
             }
             return
         }
+
+        // Smart Auto-Mindful: only pause when the user has genuinely spent too much time in one app today
+        if (prefs.compulsiveCheckGuardEnabled &&
+            !graph.compulsiveCheckDetector.isExempt(
+                packageName = pkg,
+                orbitPackage = packageName,
+                hiddenApps = prefs.hiddenApps,
+                permanentMindfulPackages = prefs.mindfulPackages,
+                dynamicExemptPackages = graph.dynamicUtilityPackages
+            ) &&
+            !graph.compulsiveCheckDetector.isSnoozed(pkg)
+        ) {
+            if (hasUsagePermission) {
+                lifecycleScope.launch {
+                    val usage = withContext(Dispatchers.IO) {
+                        UsageAccessSource.getTodayUsageForPackage(this@LauncherActivity, pkg)
+                    }
+                    val reason = graph.compulsiveCheckDetector.evaluateForLaunch(
+                        packageName = pkg,
+                        todayUsageMs = usage?.totalForegroundMs,
+                        dailyLimitMinutes = prefs.autoMindfulDailyLimitMinutes,
+                        enabled = true,
+                        orbitPackage = packageName,
+                        hiddenApps = prefs.hiddenApps,
+                        permanentMindfulPackages = prefs.mindfulPackages,
+                        dynamicExemptPackages = graph.dynamicUtilityPackages
+                    )
+                    if (reason != null) {
+                        mindfulPauseOverlay.open(
+                            entry = entry,
+                            anchor = source,
+                            iconPipeline = graph.iconPipeline,
+                            dailyUsageSummary = usage?.let { UsageAccessSource.formatDailyUsage(it) },
+                            strictMode = strict,
+                            customSubtitle = reason
+                        )
+                    } else {
+                        graph.appLauncher.launch(entry, source)
+                    }
+                }
+                return
+            } else {
+                // Fallback when Usage Access isn't granted: check accumulated foreground time today
+                val reason = graph.compulsiveCheckDetector.evaluateForLaunch(
+                    packageName = pkg,
+                    todayUsageMs = null,
+                    dailyLimitMinutes = prefs.autoMindfulDailyLimitMinutes,
+                    enabled = true,
+                    orbitPackage = packageName,
+                    hiddenApps = prefs.hiddenApps,
+                    permanentMindfulPackages = prefs.mindfulPackages,
+                    dynamicExemptPackages = graph.dynamicUtilityPackages
+                )
+                if (reason != null) {
+                    mindfulPauseOverlay.open(
+                        entry = entry,
+                        anchor = source,
+                        iconPipeline = graph.iconPipeline,
+                        dailyUsageSummary = null,
+                        strictMode = strict,
+                        customSubtitle = reason
+                    )
+                    return
+                }
+            }
+        }
+
         graph.appLauncher.launch(entry, source)
     }
 
@@ -3786,6 +3860,42 @@ class LauncherActivity : AppCompatActivity() {
         )
         onBackPressedDispatcher.addCallback(this, coordinator.createCallback())
         updateHomeGestureExclusion()
+    }
+
+    private fun openAssistantFlow(forcePicker: Boolean) {
+        val currentPreferred = graph.store.prefs.value.preferredAssistantPackage
+        val showPicker: (List<com.orbit.launcher.search.InstalledAssistantApp>) -> Unit = { assistants ->
+            com.orbit.launcher.settings.SettingsUniversalPickersSheet.showAssistantPickerSheet(
+                context = this,
+                palette = OrbitTheme.resolve(this),
+                assistants = assistants,
+                currentPreferredId = currentPreferred,
+                onSelect = { chosen, remember ->
+                    graph.store.updatePrefs { p ->
+                        p.copy(preferredAssistantPackage = if (remember) chosen.id else "")
+                    }
+                    com.orbit.launcher.search.UniversalAppRouter.launchAssistantApp(this, chosen)
+                },
+                onClearRemembered = {
+                    graph.store.updatePrefs { p -> p.copy(preferredAssistantPackage = "") }
+                }
+            )
+        }
+
+        if (forcePicker) {
+            val assistants = com.orbit.launcher.search.UniversalAppRouter.discoverAssistantApps(this)
+            if (assistants.isNotEmpty()) {
+                showPicker(assistants)
+            } else {
+                GoogleSearchHelper.openGemini(this)
+            }
+        } else {
+            com.orbit.launcher.search.UniversalAppRouter.openDefaultAssistant(
+                context = this,
+                preferredAssistantId = currentPreferred,
+                onShowPicker = showPicker
+            )
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()

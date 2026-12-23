@@ -1817,6 +1817,53 @@ class SettingsActivity : AppCompatActivity() {
                 rebuildUi()
             }
         }
+        val usageGranted = UsageAccessSource.hasPermission(this)
+        val effectiveLimit = prefs.autoMindfulDailyLimitMinutes.coerceIn(
+            com.orbit.launcher.mindful.CompulsiveCheckDetector.MIN_DAILY_LIMIT_MINUTES,
+            com.orbit.launcher.mindful.CompulsiveCheckDetector.MAX_DAILY_LIMIT_MINUTES
+        )
+        val limitLabel = com.orbit.launcher.mindful.CompulsiveCheckDetector.formatMinutes(effectiveLimit)
+        ui.addSwitch(
+            iconRes = R.drawable.ic_shield,
+            title = "Smart Auto-Mindful",
+            subtitle = if (usageGranted) {
+                "Auto-pause any app once you spend $limitLabel+ in it today (excludes utilities & Maps)"
+            } else {
+                "Auto-pause apps after $limitLabel+ spent in one app today — needs Usage Access"
+            },
+            checked = prefs.compulsiveCheckGuardEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            itemId = "focus_auto_mindful"
+        ) { on ->
+            graph.store.updatePrefs { cur ->
+                cur.copy(
+                    compulsiveCheckGuardEnabled = on,
+                    usageAccessEnabled = if (on) true else cur.usageAccessEnabled
+                )
+            }
+            if (on && !UsageAccessSource.hasPermission(this)) {
+                UsageAccessSource.openSettings(this)
+            }
+            rebuildUi()
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_tune,
+            title = "Daily Single-App Limit",
+            subtitle = "Trigger Mindful Pause once you spend this long in one app today (1h snooze if opened anyway)",
+            chipText = limitLabel,
+            chipAccent = prefs.compulsiveCheckGuardEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            itemId = "focus_auto_mindful_limit"
+        ) {
+            val next = when (effectiveLimit) {
+                15 -> 30
+                30 -> 45
+                45 -> 60
+                else -> 15
+            }
+            graph.store.updatePrefs { it.copy(autoMindfulDailyLimitMinutes = next) }
+            rebuildUi()
+        }
         val overlayOn = Settings.canDrawOverlays(this)
         ui.addActionRow(
             iconRes = R.drawable.ic_shield,
@@ -1939,7 +1986,7 @@ class SettingsActivity : AppCompatActivity() {
                     "Requires Orbit Accessibility (used only if Blurred Check-In is off)"
                 },
                 checked = prefs.mindfulAutoReturnHome,
-                pos = OrbitUi.SegmentPos.MIDDLE,
+                pos = OrbitUi.SegmentPos.BOTTOM,
                 itemId = "power_mindful_auto_home"
             ) { on ->
                 graph.store.updatePrefs { it.copy(mindfulAutoReturnHome = on) }
@@ -1947,35 +1994,6 @@ class SettingsActivity : AppCompatActivity() {
                 if (on && !OrbitAccessibilityService.isEnabled(this)) {
                     openAccessibilityWithDisclosure()
                 }
-            }
-            ui.addSwitch(
-                iconRes = R.drawable.ic_shield,
-                title = "Auto-Pause Rapid Micro-Checks",
-                subtitle = "Temporarily enables Mindful Pause for 1h after repeated <30s opens in 12m",
-                checked = prefs.compulsiveCheckGuardEnabled,
-                pos = OrbitUi.SegmentPos.MIDDLE,
-                itemId = "power_compulsive_guard"
-            ) { on ->
-                graph.store.updatePrefs { it.copy(compulsiveCheckGuardEnabled = on) }
-                if (on && !OrbitAccessibilityService.isRunning()) {
-                    openAccessibilityWithDisclosure()
-                }
-            }
-            ui.addActionRow(
-                iconRes = R.drawable.ic_tune,
-                title = "Micro-Check Threshold",
-                subtitle = "Trigger temporary 1h Mindful Pause after this many quick checks in 12m",
-                chipText = "${prefs.compulsiveCheckThreshold} checks",
-                chipAccent = prefs.compulsiveCheckGuardEnabled,
-                pos = OrbitUi.SegmentPos.BOTTOM
-            ) {
-                val next = when (prefs.compulsiveCheckThreshold) {
-                    3 -> 4
-                    4 -> 5
-                    else -> 3
-                }
-                graph.store.updatePrefs { it.copy(compulsiveCheckThreshold = next) }
-                rebuildUi()
             }
         }
 

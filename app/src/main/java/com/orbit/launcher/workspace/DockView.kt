@@ -260,6 +260,7 @@ class DockView @JvmOverloads constructor(
     var onOpenGoogleLens: (() -> Unit)? = null
     var onQuickActionClick: ((DockSearchAction) -> Unit)? = null
     var onOpenGemini: (() -> Unit)? = null
+    var onOpenGeminiLongPress: (() -> Unit)? = null
     var smartFolderResolver: ((SmartFolderMode) -> SmartFolderResolution)? = null
     private var activeSearchProvider: com.orbit.launcher.core.DockSearchProvider =
         com.orbit.launcher.core.DockSearchProvider.ORBIT_PALETTE
@@ -351,6 +352,12 @@ class DockView @JvmOverloads constructor(
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 onOpenGemini?.invoke()
+            }
+            setOnLongClickListener {
+                val lp = onOpenGeminiLongPress ?: return@setOnLongClickListener false
+                OrbitUi.haptic(this, HapticPreset.LONG_PRESS)
+                lp.invoke()
+                true
             }
         }
 

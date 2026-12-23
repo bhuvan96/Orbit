@@ -332,6 +332,20 @@ object GoogleSearchHelper {
      * 4. System digital assistant (`Intent.ACTION_ASSIST`)
      * 5. Browser-targeted `https://gemini.google.com`
      */
+    /**
+     * Returns true when standalone Gemini (`com.google.android.apps.bard`) or a public
+     * Gemini launcher entry inside the Google App is installed on this device.
+     */
+    fun hasGeminiInstalled(context: Context): Boolean {
+        if (safeLaunchIntentForPackage(context, GEMINI_APP_PACKAGE) != null) return true
+        return runCatching {
+            val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return@runCatching false
+            launcherApps.getActivityList(GOOGLE_APP_PACKAGE, Process.myUserHandle()).any { info ->
+                isGeminiCandidate(info.componentName.className, info.label, info.name)
+            }
+        }.getOrDefault(false)
+    }
+
     fun openGemini(context: Context): Boolean = runCatching {
         for (step in SearchIntentChainPlanner.GEMINI_CHAIN) {
             val handled = when (step) {
@@ -350,10 +364,18 @@ object GoogleSearchHelper {
                 }
 
                 SearchLaunchStep.SYSTEM_ASSIST_FALLBACK -> {
-                    val assist = Intent(Intent.ACTION_ASSIST).apply {
+                    val googleAssist = Intent(Intent.ACTION_ASSIST).apply {
+                        setPackage(GOOGLE_APP_PACKAGE)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    tryStartVerified(context, assist)
+                    if (tryStartVerified(context, googleAssist)) {
+                        true
+                    } else {
+                        val assist = Intent(Intent.ACTION_ASSIST).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        tryStartVerified(context, assist)
+                    }
                 }
 
                 SearchLaunchStep.WEB_GEMINI_FALLBACK -> {

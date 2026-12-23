@@ -165,58 +165,123 @@ class EdgeOverlayAndClipboardTest {
     }
 
     @Test
-    fun compulsiveCheckDetector_triggersOnBurstIgnoresLongSessionsAndSnoozes() {
+    fun compulsiveCheckDetector_triggersOnDailyTimeLimitIgnoresBriefChecksMapsAndSnoozes() {
         val detector = CompulsiveCheckDetector()
         val orbit = "com.orbit.launcher"
         val ig = "com.instagram.android"
         val hidden = setOf("com.secret.vault/com.secret.vault.Main@0")
+        val dayStart = java.util.Calendar.getInstance().apply {
+            set(2025, 0, 15, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
 
-        // Check #1 (10s duration) -> left back to orbit
-        detector.recordForeground(ig, nowMs = 1_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet())
-        assertNull(detector.recordForeground(orbit, nowMs = 11_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet()))
+        // Default daily limit is 30m
+        assertEquals(30, OrbitPrefs().autoMindfulDailyLimitMinutes)
+        assertEquals(30, CompulsiveCheckDetector.DEFAULT_DAILY_LIMIT_MINUTES)
 
-        // Check #2 (12s duration)
-        detector.recordForeground(ig, nowMs = 60_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet())
-        assertNull(detector.recordForeground(orbit, nowMs = 72_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet()))
-
-        // Long intentional session (90s) must NOT count as impulsive check
-        detector.recordForeground(ig, nowMs = 120_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet())
-        detector.recordForeground(orbit, nowMs = 210_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet())
-
-        // Check #3 (8s duration) -> now 3 quick checks recorded
-        detector.recordForeground(ig, nowMs = 250_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet())
-        detector.recordForeground(orbit, nowMs = 258_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet())
-
-        // Opening 4th time within 12m triggers 1-hour auto-mindful!
-        val trigger = detector.recordForeground(ig, nowMs = 300_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet(), thresholdChecks = 4)
-        assertNotNull(trigger)
-        assertEquals(ig, trigger!!.packageName)
-        assertEquals(4, trigger.checkCount)
-        assertTrue(ig in detector.activePackages(nowMs = 305_000L))
-        assertNotNull(detector.activeReason(ig, nowMs = 305_000L))
-
-        // Stock system launcher / Recents provider must never trigger Compulsive Check Guard even after rapid checks
-        repeat(6) { i ->
-            val t = 400_000L + i * 25_000L
-            detector.recordForeground("com.google.android.apps.nexuslauncher", t, true, orbit, hidden, emptySet(), 3)
-            detector.recordForeground(orbit, t + 4_000L, true, orbit, hidden, emptySet(), 3)
+        // 10 quick 15-second checks (= 2.5m total) must NOT annoy the user
+        repeat(10) { i ->
+            val t = dayStart + i * 30_000L
+            detector.recordForeground(ig, nowMs = t, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet(), dailyLimitMinutes = 30)
+            assertNull(detector.recordForeground(orbit, nowMs = t + 15_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet(), dailyLimitMinutes = 30))
         }
-        assertFalse("com.google.android.apps.nexuslauncher" in detector.activePackages(nowMs = 560_000L))
+        assertNull(
+            detector.evaluateForLaunch(
+                packageName = ig,
+                todayUsageMs = 20 * 60_000L,
+                dailyLimitMinutes = 30,
+                enabled = true,
+                orbitPackage = orbit,
+                hiddenApps = hidden,
+                permanentMindfulPackages = emptySet(),
+                nowMs = dayStart + 400_000L
+            )
+        )
 
-        // Exempt utility app (Settings) must never trigger even after 4 quick opens
-        repeat(4) { i ->
-            val t = 400_000L + i * 30_000L
-            detector.recordForeground("com.android.settings", t, true, orbit, hidden, emptySet(), 3)
-            detector.recordForeground(orbit, t + 5_000L, true, orbit, hidden, emptySet(), 3)
+        // 15m option triggers once 16m is spent today
+        val fifteenMinReason = detector.evaluateForLaunch(
+            packageName = ig,
+            todayUsageMs = 16 * 60_000L,
+            dailyLimitMinutes = 15,
+            enabled = true,
+            orbitPackage = orbit,
+            hiddenApps = hidden,
+            permanentMindfulPackages = emptySet(),
+            nowMs = dayStart + 450_000L
+        )
+        assertNotNull(fifteenMinReason)
+        assertTrue(fifteenMinReason!!.contains("16m") && fifteenMinReason.contains("15m"))
+
+        // Spending 35 minutes today in Instagram (>= 30m default limit) triggers Auto-Mindful via Usage Access!
+        val overLimitReason = detector.evaluateForLaunch(
+            packageName = ig,
+            todayUsageMs = 35 * 60_000L,
+            dailyLimitMinutes = 30,
+            enabled = true,
+            orbitPackage = orbit,
+            hiddenApps = hidden,
+            permanentMindfulPackages = emptySet(),
+            nowMs = dayStart + 500_000L
+        )
+        assertNotNull(overLimitReason)
+        assertTrue(overLimitReason!!.contains("35m") && overLimitReason.contains("30m"))
+        assertTrue(ig in detector.activePackages(nowMs = dayStart + 505_000L))
+
+        // Navigation apps (Google Maps / Waze), Settings, and stock launchers must NEVER trigger even after 2 hours
+        for (exemptPkg in listOf("com.google.android.apps.maps", "com.waze", "com.android.settings", "com.google.android.apps.nexuslauncher")) {
+            assertNull(
+                "Exempt app $exemptPkg must never auto-pause",
+                detector.evaluateForLaunch(
+                    packageName = exemptPkg,
+                    todayUsageMs = 120 * 60_000L,
+                    dailyLimitMinutes = 30,
+                    enabled = true,
+                    orbitPackage = orbit,
+                    hiddenApps = hidden,
+                    permanentMindfulPackages = emptySet(),
+                    nowMs = dayStart + 510_000L
+                )
+            )
         }
-        assertFalse("com.android.settings" in detector.activePackages(nowMs = 550_000L))
-
-        // Expires cleanly after 1 hour
-        assertTrue(detector.activePackages(nowMs = 300_000L + CompulsiveCheckDetector.AUTO_MINDFUL_DURATION_MS + 1L).isEmpty())
 
         // Snooze clears active flag & suppresses for 1 hour
-        detector.snoozeForOneHour(ig, nowMs = 600_000L)
-        assertFalse(ig in detector.activePackages(nowMs = 601_000L))
+        detector.snoozeForOneHour(ig, nowMs = dayStart + 600_000L)
+        assertFalse(ig in detector.activePackages(nowMs = dayStart + 601_000L))
+        assertNull(
+            detector.evaluateForLaunch(
+                packageName = ig,
+                todayUsageMs = 60 * 60_000L,
+                dailyLimitMinutes = 45,
+                enabled = true,
+                orbitPackage = orbit,
+                hiddenApps = hidden,
+                permanentMindfulPackages = emptySet(),
+                nowMs = dayStart + 1_000_000L
+            )
+        )
+        // Re-triggers cleanly once the 1-hour snooze expires
+        assertNotNull(
+            detector.evaluateForLaunch(
+                packageName = ig,
+                todayUsageMs = 65 * 60_000L,
+                dailyLimitMinutes = 45,
+                enabled = true,
+                orbitPackage = orbit,
+                hiddenApps = hidden,
+                permanentMindfulPackages = emptySet(),
+                nowMs = dayStart + 600_000L + CompulsiveCheckDetector.SNOOZE_DURATION_MS + 1L
+            )
+        )
+
+        // Fallback in-memory foreground session tracking triggers once accumulated sessions hit limit
+        val tiktok = "com.zhiliaoapp.musically"
+        detector.recordForeground(tiktok, nowMs = dayStart + 5_000_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet(), dailyLimitMinutes = 30)
+        detector.recordForeground(orbit, nowMs = dayStart + 5_000_000L + 32 * 60_000L, enabled = true, orbitPackage = orbit, hiddenApps = hidden, permanentMindfulPackages = emptySet(), dailyLimitMinutes = 30)
+        assertTrue(tiktok in detector.activePackages(nowMs = dayStart + 5_000_000L + 32 * 60_000L + 1_000L))
+
+        // Next calendar day automatically resets tracked totals and active flags
+        val nextDay = dayStart + 24L * 60 * 60_000L
+        assertTrue(detector.activePackages(nowMs = nextDay).isEmpty())
     }
 
     @Test
@@ -235,7 +300,8 @@ class EdgeOverlayAndClipboardTest {
             parkedCarEnabled = true,
             parkedCarDeviceName = "Hyundai Tucson",
             compulsiveCheckGuardEnabled = true,
-            compulsiveCheckThreshold = 9 // clamped to 6
+            compulsiveCheckThreshold = 9, // clamped to 6
+            autoMindfulDailyLimitMinutes = 300 // clamped to 60
         )
 
         val json = OrbitBackupManager.encodeBackup(prefs, layout, emptyList(), emptyList())
@@ -245,6 +311,7 @@ class EdgeOverlayAndClipboardTest {
         assertEquals("Hyundai Tucson", decoded.prefs.parkedCarDeviceName)
         assertTrue(decoded.prefs.compulsiveCheckGuardEnabled)
         assertEquals(6, decoded.prefs.compulsiveCheckThreshold)
+        assertEquals(60, decoded.prefs.autoMindfulDailyLimitMinutes)
 
         val decodedFolder = decoded.layout.effectivePages().first().items.first() as WorkspaceItem.Folder
         assertEquals(SmartFolderMode.UNREAD_NOW, decodedFolder.smartMode)

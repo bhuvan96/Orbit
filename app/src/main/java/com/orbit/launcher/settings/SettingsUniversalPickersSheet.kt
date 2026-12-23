@@ -6,8 +6,11 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.orbit.launcher.R
 import com.orbit.launcher.core.AccentPaletteMode
 import com.orbit.launcher.core.BlurCapabilityTier
@@ -19,6 +22,7 @@ import com.orbit.launcher.core.OrbitAccentSeeds
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.WallpaperLabelContrast
+import com.orbit.launcher.search.InstalledAssistantApp
 import com.orbit.launcher.search.UniversalAppRouter
 import com.orbit.launcher.ui.OrbitRadii
 import com.orbit.launcher.ui.OrbitSpacing
@@ -324,6 +328,164 @@ internal object SettingsUniversalPickersSheet {
                     }.apply { minimumHeight = context.dp(OrbitSpacing.MIN_TOUCH_DP) }
                 )
             }
+        }.show()
+    }
+
+    /**
+     * Clean Material 3 Expressive picker shown when multiple assistants (e.g. Gemini, Muse,
+     * Claude, ChatGPT) are installed, replacing Android's raw chooser that labels Gemini as "Google".
+     */
+    fun showAssistantPickerSheet(
+        context: Context,
+        palette: OrbitPalette,
+        assistants: List<InstalledAssistantApp>,
+        currentPreferredId: String,
+        onSelect: (assistant: InstalledAssistantApp, rememberChoice: Boolean) -> Unit,
+        onClearRemembered: (() -> Unit)? = null
+    ) {
+        if (assistants.isEmpty()) return
+        var rememberChoice = currentPreferredId.isNotBlank()
+
+        OrbitUi.createBottomSheet(
+            context = context,
+            palette = palette,
+            title = "Choose Assistant",
+            subtitle = "Tap an assistant to open — long-press the Dock icon anytime to switch"
+        ) { dialog, col ->
+            val pm = context.packageManager
+
+            assistants.forEachIndexed { idx, app ->
+                val isDefault = currentPreferredId.isNotBlank() &&
+                    (currentPreferredId == app.id || currentPreferredId == app.packageName)
+                val pos = OrbitUi.SegmentPos.forIndex(idx, assistants.size)
+
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    minimumHeight = context.dp(OrbitSpacing.MIN_TOUCH_DP)
+                    contentDescription = app.label
+                    setPadding(context.dp(14), context.dp(10), context.dp(14), context.dp(10))
+                    background = OrbitUi.segmentedCard(
+                        fillColor = if (isDefault) palette.primaryContainer else palette.surfaceContainerHighest,
+                        pos = pos,
+                        largePx = context.dp(OrbitRadii.CARD_OUTER).toFloat(),
+                        smallPx = context.dp(OrbitRadii.CARD_INNER).toFloat(),
+                        palette = palette
+                    )
+                    setOnClickListener {
+                        OrbitUi.haptic(this, HapticPreset.TAP)
+                        dialog.dismiss()
+                        onSelect(app, rememberChoice)
+                    }
+                }
+
+                val appIconDrawable = runCatching {
+                    if (app.isGemini) {
+                        runCatching { pm.getApplicationIcon(com.orbit.launcher.search.GoogleSearchHelper.GEMINI_APP_PACKAGE) }.getOrNull()
+                    } else {
+                        pm.getApplicationIcon(app.packageName)
+                    }
+                }.getOrNull()
+
+                val iconView = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    if (appIconDrawable != null) {
+                        setImageDrawable(appIconDrawable)
+                    } else {
+                        setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_gemini))
+                        setColorFilter(if (isDefault) palette.onPrimaryContainer else palette.primary)
+                        setPadding(context.dp(4), context.dp(4), context.dp(4), context.dp(4))
+                    }
+                }
+                row.addView(
+                    iconView,
+                    LinearLayout.LayoutParams(context.dp(34), context.dp(34)).apply {
+                        marginEnd = context.dp(14)
+                    }
+                )
+
+                val textCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+                textCol.addView(TextView(context).apply {
+                    text = app.label
+                    textSize = 15.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(if (isDefault) palette.onPrimaryContainer else palette.onSurface)
+                })
+                if (app.isGemini) {
+                    textCol.addView(TextView(context).apply {
+                        text = "Google Gemini"
+                        textSize = 12f
+                        setTextColor(if (isDefault) palette.onPrimaryContainer else palette.onSurfaceVariant)
+                        alpha = if (isDefault) 0.85f else 1f
+                    })
+                }
+                row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                if (isDefault) {
+                    row.addView(TextView(context).apply {
+                        text = "Default"
+                        textSize = 12f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(palette.onPrimaryContainer)
+                        setPadding(context.dp(8), 0, 0, 0)
+                    })
+                }
+
+                col.addView(
+                    row,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        bottomMargin = if (idx == assistants.lastIndex) context.dp(10) else context.dp(2)
+                    }
+                )
+            }
+
+            // Remember choice toggle row
+            val rememberRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = context.dp(OrbitSpacing.MIN_TOUCH_DP)
+                setPadding(context.dp(14), context.dp(6), context.dp(10), context.dp(6))
+                background = OrbitUi.rippleCard(
+                    fillColor = palette.surfaceContainerHighest,
+                    radiusPx = context.dp(OrbitRadii.CARD_OUTER).toFloat(),
+                    palette = palette
+                )
+            }
+            val switchView = MaterialSwitch(context).apply {
+                isChecked = rememberChoice
+                contentDescription = "Remember my choice"
+                setOnCheckedChangeListener { _, checked ->
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    rememberChoice = checked
+                    if (!checked && currentPreferredId.isNotBlank()) {
+                        onClearRemembered?.invoke()
+                    }
+                }
+            }
+            rememberRow.addView(
+                TextView(context).apply {
+                    text = "Remember my choice"
+                    textSize = 14f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(palette.onSurface)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            rememberRow.addView(switchView)
+            rememberRow.setOnClickListener { switchView.isChecked = !switchView.isChecked }
+
+            col.addView(
+                rememberRow,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
         }.show()
     }
 }

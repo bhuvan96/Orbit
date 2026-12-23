@@ -365,6 +365,20 @@ object SettingsRegistry {
             keywords = listOf("wind down", "night", "bedtime", "schedule")
         ),
         SettingsSearchItem(
+            id = "focus_auto_mindful",
+            category = SettingsCategory.FOCUS_MINDFUL,
+            title = "Smart Auto-Mindful",
+            subtitle = "Auto-pause any app once you spend too much time in it today",
+            keywords = listOf("auto mindful", "smart mindful", "screen time", "daily limit", "doomscroll", "mindful", "compulsive")
+        ),
+        SettingsSearchItem(
+            id = "focus_auto_mindful_limit",
+            category = SettingsCategory.FOCUS_MINDFUL,
+            title = "Daily Single-App Limit",
+            subtitle = "Choose how many minutes in one app today triggers Auto-Mindful",
+            keywords = listOf("daily limit", "app limit", "screen time", "auto mindful", "minutes")
+        ),
+        SettingsSearchItem(
             id = "focus_departure_card",
             category = SettingsCategory.FOCUS_MINDFUL,
             title = "Before You Leave Card",
@@ -490,14 +504,6 @@ object SettingsRegistry {
             title = "Smart Split-Screen Nudge",
             subtitle = "Offer 1-tap Split-Screen when bouncing rapidly between two apps",
             keywords = listOf("split", "split screen", "multitask", "nudge"),
-            capability = SettingCapability.ACCESSIBILITY
-        ),
-        SettingsSearchItem(
-            id = "power_compulsive_guard",
-            category = SettingsCategory.POWER_TOOLS,
-            title = "Compulsive-Check Guard",
-            subtitle = "Auto-enable 1h Mindful Pause after rapid micro-checks",
-            keywords = listOf("compulsive", "doomscroll", "micro check", "mindful"),
             capability = SettingCapability.ACCESSIBILITY
         ),
         SettingsSearchItem(

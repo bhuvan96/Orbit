@@ -806,6 +806,7 @@ data class OrbitPrefs(
     val blurStyle: BlurStyle = BlurStyle.AUTO,
     val hapticIntensity: HapticIntensity = HapticIntensity.STANDARD,
     val preferredWeatherPackage: String = "",
+    val preferredAssistantPackage: String = "",
     val wallpaperParallaxEnabled: Boolean = true,
     val blurEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
@@ -873,6 +874,7 @@ data class OrbitPrefs(
     val parkedCarDeviceName: String = "",
     val compulsiveCheckGuardEnabled: Boolean = false,
     val compulsiveCheckThreshold: Int = 4,
+    val autoMindfulDailyLimitMinutes: Int = 30,
     // On-device smart features (zero polling, zero extra permissions)
     val catchUpCapsuleEnabled: Boolean = true,
     val catchUpVipPackages: Set<String> = emptySet(),

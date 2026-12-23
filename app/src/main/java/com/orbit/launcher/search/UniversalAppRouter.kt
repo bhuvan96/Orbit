@@ -1,6 +1,7 @@
 package com.orbit.launcher.search
 
 import android.app.SearchManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -75,11 +76,72 @@ object UniversalRoutePlanner {
                 if (q.isEmpty()) "https://www.google.com/" else "https://www.google.com/search?q=$q"
         }
     }
+
+    /**
+     * Pure-Kotlin assistant list normalization:
+     * - Replaces generic `com.google.android.googlequicksearchbox` ("Google") with **Gemini**
+     *   so users see "Gemini" alongside other installed assistants (Muse, Claude, ChatGPT, Bixby, etc.).
+     * - Deduplicates packages and skips Orbit's own package or system resolver stubs.
+     * - Places Gemini first when present, keeping remaining assistants in alphabetical order.
+     */
+    fun normalizeAssistantCandidates(
+        rawAssistants: List<InstalledAssistantApp>,
+        hasStandaloneGemini: Boolean,
+        orbitPackage: String = ""
+    ): List<InstalledAssistantApp> {
+        val byId = LinkedHashMap<String, InstalledAssistantApp>()
+        var hasGemini = hasStandaloneGemini
+
+        for (raw in rawAssistants) {
+            val pkg = raw.packageName.trim()
+            if (pkg.isEmpty() || pkg == "android" || pkg == orbitPackage) continue
+            if (pkg == GoogleSearchHelper.GOOGLE_APP_PACKAGE || pkg == GoogleSearchHelper.GEMINI_APP_PACKAGE) {
+                hasGemini = true
+                continue
+            }
+            byId.putIfAbsent(
+                pkg,
+                raw.copy(
+                    id = pkg,
+                    label = raw.label.trim().ifEmpty {
+                        pkg.substringAfterLast('.').replaceFirstChar { it.uppercaseChar() }
+                    },
+                    isGemini = false
+                )
+            )
+        }
+
+        val others = byId.values.sortedBy { it.label.lowercase() }
+        return if (hasGemini) {
+            val geminiEntry = InstalledAssistantApp(
+                id = GoogleSearchHelper.GEMINI_APP_PACKAGE,
+                label = "Gemini",
+                packageName = if (hasStandaloneGemini) {
+                    GoogleSearchHelper.GEMINI_APP_PACKAGE
+                } else {
+                    GoogleSearchHelper.GOOGLE_APP_PACKAGE
+                },
+                activityName = null,
+                isGemini = true
+            )
+            listOf(geminiEntry) + others
+        } else {
+            others
+        }
+    }
 }
 
 data class InstalledWeatherApp(
     val packageName: String,
     val label: String
+)
+
+data class InstalledAssistantApp(
+    val id: String,
+    val label: String,
+    val packageName: String,
+    val activityName: String?,
+    val isGemini: Boolean = false
 )
 
 /**
@@ -256,16 +318,126 @@ object UniversalAppRouter {
     }
 
     /**
-     * Launches the device's default digital assistant (Gemini, Bixby, Alexa, Perplexity, etc.)
-     * using Android's standard ACTION_ASSIST first, then falling back cleanly.
+     * Discovers installed AI & digital assistants via `Intent.ACTION_ASSIST` + Gemini,
+     * replacing generic "Google" (`com.google.android.googlequicksearchbox`) with **Gemini**.
      */
-    fun openDefaultAssistant(context: Context): Boolean {
-        val assist = Intent(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (assist.resolveActivity(context.packageManager) != null &&
-            runCatching { context.startActivity(assist) }.isSuccess
-        ) {
+    fun discoverAssistantApps(context: Context): List<InstalledAssistantApp> {
+        val pm = context.packageManager
+        val assistIntent = Intent(Intent.ACTION_ASSIST)
+        val resolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(assistIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(assistIntent, PackageManager.MATCH_ALL)
+            }
+        }.getOrDefault(emptyList())
+
+        val raw = ArrayList<InstalledAssistantApp>(resolved.size)
+        for (ri in resolved) {
+            val ai = ri.activityInfo ?: continue
+            if (!ai.exported || !ai.enabled) continue
+            val pkg = ai.packageName?.trim().orEmpty()
+            if (pkg.isEmpty()) continue
+            val appLabel = runCatching {
+                ai.applicationInfo?.let { pm.getApplicationLabel(it).toString().trim() }
+            }.getOrNull().orEmpty()
+            val actLabel = runCatching { ri.loadLabel(pm).toString().trim() }.getOrNull().orEmpty()
+            val label = appLabel.ifEmpty { actLabel }
+            raw += InstalledAssistantApp(
+                id = pkg,
+                label = label,
+                packageName = pkg,
+                activityName = ai.name
+            )
+        }
+
+        val hasStandaloneGemini = GoogleSearchHelper.hasGeminiInstalled(context)
+        return UniversalRoutePlanner.normalizeAssistantCandidates(
+            rawAssistants = raw,
+            hasStandaloneGemini = hasStandaloneGemini,
+            orbitPackage = context.packageName
+        )
+    }
+
+    /**
+     * Launches a specific [InstalledAssistantApp] directly without triggering Android's system chooser.
+     */
+    fun launchAssistantApp(context: Context, assistant: InstalledAssistantApp): Boolean {
+        if (assistant.isGemini) {
+            return GoogleSearchHelper.openGemini(context)
+        }
+        val actName = assistant.activityName
+        if (!actName.isNullOrBlank()) {
+            val explicit = Intent(Intent.ACTION_ASSIST).apply {
+                component = ComponentName(assistant.packageName, actName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(explicit) }.isSuccess) {
+                return true
+            }
+        }
+        val launch = runCatching {
+            context.packageManager.getLaunchIntentForPackage(assistant.packageName)
+        }.getOrNull()?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return launch != null && runCatching { context.startActivity(launch) }.isSuccess
+    }
+
+    /**
+     * Launches the user's preferred assistant or shows Orbit's clean Assistant picker
+     * (replacing generic "Google" with "Gemini") when multiple assistants are installed.
+     */
+    fun openDefaultAssistant(
+        context: Context,
+        preferredAssistantId: String = "",
+        onShowPicker: ((List<InstalledAssistantApp>) -> Unit)? = null
+    ): Boolean {
+        val assistants = discoverAssistantApps(context)
+
+        val preferred = preferredAssistantId.trim()
+        if (preferred.isNotEmpty()) {
+            val match = assistants.firstOrNull { it.id == preferred || it.packageName == preferred }
+            if (match != null && launchAssistantApp(context, match)) {
+                return true
+            }
+        }
+
+        if (assistants.size == 1) {
+            return launchAssistantApp(context, assistants.first())
+        }
+
+        if (assistants.size > 1 && onShowPicker != null) {
+            onShowPicker(assistants)
             return true
         }
+
+        if (assistants.isNotEmpty()) {
+            // Non-UI caller fallback: prefer system default if unambiguous, mapping Google -> Gemini
+            val assist = Intent(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val resolvedPkg = runCatching {
+                val ri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.packageManager.resolveActivity(
+                        assist,
+                        PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.resolveActivity(assist, PackageManager.MATCH_DEFAULT_ONLY)
+                }
+                ri?.activityInfo?.packageName
+            }.getOrNull()
+            if (resolvedPkg == GoogleSearchHelper.GOOGLE_APP_PACKAGE || resolvedPkg == GoogleSearchHelper.GEMINI_APP_PACKAGE) {
+                return GoogleSearchHelper.openGemini(context)
+            }
+            val matchedDefault = resolvedPkg?.let { pkg -> assistants.firstOrNull { it.packageName == pkg } }
+            if (matchedDefault != null && launchAssistantApp(context, matchedDefault)) {
+                return true
+            }
+            return launchAssistantApp(context, assistants.first())
+        }
+
         return GoogleSearchHelper.openGemini(context)
     }
 
@@ -277,11 +449,18 @@ object UniversalAppRouter {
         action: DockSearchAction,
         onToggleFlashlight: () -> Unit,
         onQuickNote: () -> Unit,
-        onFallbackPalette: () -> Unit
+        onFallbackPalette: () -> Unit,
+        onOpenAssistant: (() -> Unit)? = null
     ) {
         when (action) {
             DockSearchAction.LENS -> GoogleSearchHelper.openGoogleLens(context)
-            DockSearchAction.ASSISTANT -> openDefaultAssistant(context)
+            DockSearchAction.ASSISTANT -> {
+                if (onOpenAssistant != null) {
+                    onOpenAssistant()
+                } else {
+                    openDefaultAssistant(context)
+                }
+            }
             DockSearchAction.VOICE -> GoogleSearchHelper.openVoiceSearch(
                 context = context,
                 onFallbackOpenPalette = onFallbackPalette

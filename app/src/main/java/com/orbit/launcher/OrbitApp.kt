@@ -194,7 +194,7 @@ class OrbitApp : Application() {
                                     orbitPackage = this@OrbitApp.packageName,
                                     hiddenApps = p.hiddenApps,
                                     permanentMindfulPackages = p.mindfulPackages,
-                                    thresholdChecks = p.compulsiveCheckThreshold,
+                                    dailyLimitMinutes = p.autoMindfulDailyLimitMinutes,
                                     dynamicExemptPackages = g.dynamicUtilityPackages
                                 )
                             }

@@ -159,7 +159,8 @@ object OrbitBackupManager {
                 .take(EdgeFlickPolicy.MAX_PINNED_APPS)
                 .toList(),
             parkedCarDeviceName = decoded.prefs.parkedCarDeviceName.trim().take(80),
-            compulsiveCheckThreshold = decoded.prefs.compulsiveCheckThreshold.coerceIn(3, 6)
+            compulsiveCheckThreshold = decoded.prefs.compulsiveCheckThreshold.coerceIn(3, 6),
+            autoMindfulDailyLimitMinutes = decoded.prefs.autoMindfulDailyLimitMinutes.coerceIn(15, 60)
         )
 
         val sanitizedPages = decoded.layout.effectivePages().take(MAX_PAGES).map { page ->

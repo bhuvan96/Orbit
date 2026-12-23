@@ -493,4 +493,67 @@ class MultiDeviceStressAndEdgeCasesRobolectricTest {
             assertTrue("Preset $preset gridRows in 4..5", appliedWithoutPerms.gridRows in 4..5)
         }
     }
+
+    @Test
+    fun assistantPicker_replacesGoogleWithGeminiAlongsideMuseClaudeChatGpt() {
+        val raw = listOf(
+            com.orbit.launcher.search.InstalledAssistantApp(
+                id = "com.google.android.googlequicksearchbox",
+                label = "Google",
+                packageName = "com.google.android.googlequicksearchbox",
+                activityName = "com.google.android.apps.search.assistant.AssistActivity"
+            ),
+            com.orbit.launcher.search.InstalledAssistantApp(
+                id = "com.muse.assistant",
+                label = "Muse",
+                packageName = "com.muse.assistant",
+                activityName = "com.muse.assistant.AssistActivity"
+            ),
+            com.orbit.launcher.search.InstalledAssistantApp(
+                id = "com.anthropic.claude",
+                label = "Claude",
+                packageName = "com.anthropic.claude",
+                activityName = "com.anthropic.claude.AssistActivity"
+            ),
+            com.orbit.launcher.search.InstalledAssistantApp(
+                id = "com.openai.chatgpt",
+                label = "ChatGPT",
+                packageName = "com.openai.chatgpt",
+                activityName = "com.openai.chatgpt.AssistActivity"
+            )
+        )
+
+        val normalized = com.orbit.launcher.search.UniversalRoutePlanner.normalizeAssistantCandidates(
+            rawAssistants = raw,
+            hasStandaloneGemini = true,
+            orbitPackage = "com.orbit.launcher"
+        )
+        assertEquals(listOf("Gemini", "ChatGPT", "Claude", "Muse"), normalized.map { it.label })
+        assertTrue("Gemini entry must have isGemini=true", normalized.first().isGemini)
+        assertFalse("Generic Google entry must be replaced with Gemini", normalized.any { it.label == "Google" })
+
+        // De-Googled phone without Google App or Gemini must NOT inject a fake Gemini entry
+        val deGoogled = com.orbit.launcher.search.UniversalRoutePlanner.normalizeAssistantCandidates(
+            rawAssistants = raw.filterNot { it.packageName == "com.google.android.googlequicksearchbox" },
+            hasStandaloneGemini = false,
+            orbitPackage = "com.orbit.launcher"
+        )
+        assertEquals(listOf("ChatGPT", "Claude", "Muse"), deGoogled.map { it.label })
+
+        // Verify the Material 3 Assistant Picker Sheet inflates and displays cleanly
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        val activity = controller.get()
+        com.orbit.launcher.settings.SettingsUniversalPickersSheet.showAssistantPickerSheet(
+            context = activity,
+            palette = OrbitTheme.resolve(activity),
+            assistants = normalized,
+            currentPreferredId = "",
+            onSelect = { _, _ -> }
+        )
+        val dlg = ShadowDialog.getLatestDialog()
+        assertNotNull("Assistant picker dialog must show", dlg)
+        assertTrue("Assistant picker dialog must be showing", dlg.isShowing)
+        dlg.dismiss()
+        controller.pause().stop().destroy()
+    }
 }
