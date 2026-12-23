@@ -3,6 +3,7 @@ package com.orbit.launcher
 import android.content.ComponentName
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.ProfileKind
+import com.orbit.launcher.core.AppDailyUsage
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.OrbitBackupManager
@@ -10,6 +11,7 @@ import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.ParkedCarSession
 import com.orbit.launcher.core.SmartFolderMode
+import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.mindful.CompulsiveCheckDetector
 import com.orbit.launcher.smartspace.ActiveNotificationItem
@@ -296,9 +298,12 @@ class EdgeOverlayAndClipboardTest {
             smartMode = SmartFolderMode.UNREAD_NOW
         )
         val layout = OrbitLayout(pages = listOf(HomePage(id = "page_1", items = listOf(smartFolder))))
+        val longPkg = "  " + "a".repeat(140) + "  "
         val prefs = OrbitPrefs(
             parkedCarEnabled = true,
             parkedCarDeviceName = "Hyundai Tucson",
+            preferredWeatherPackage = "  com.nothing.weather  ",
+            preferredAssistantPackage = longPkg,
             compulsiveCheckGuardEnabled = true,
             compulsiveCheckThreshold = 9, // clamped to 6
             autoMindfulDailyLimitMinutes = 300 // clamped to 60
@@ -309,6 +314,8 @@ class EdgeOverlayAndClipboardTest {
         assertNotNull(decoded)
         assertTrue(decoded!!.prefs.parkedCarEnabled)
         assertEquals("Hyundai Tucson", decoded.prefs.parkedCarDeviceName)
+        assertEquals("com.nothing.weather", decoded.prefs.preferredWeatherPackage)
+        assertEquals("a".repeat(120), decoded.prefs.preferredAssistantPackage)
         assertTrue(decoded.prefs.compulsiveCheckGuardEnabled)
         assertEquals(6, decoded.prefs.compulsiveCheckThreshold)
         assertEquals(60, decoded.prefs.autoMindfulDailyLimitMinutes)
@@ -316,5 +323,71 @@ class EdgeOverlayAndClipboardTest {
         val decodedFolder = decoded.layout.effectivePages().first().items.first() as WorkspaceItem.Folder
         assertEquals(SmartFolderMode.UNREAD_NOW, decodedFolder.smartMode)
         assertTrue(decodedFolder.isSmartFolder)
+    }
+
+    @Test
+    fun usageAccessSource_dailySnapshotCacheHitsWithinTtlExpiresAndResetsAcrossMidnight() {
+        UsageAccessSource.clearCache()
+        val noon = java.util.Calendar.getInstance().apply {
+            set(2026, 5, 10, 12, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        UsageAccessSource.putTodayUsageSnapshotForTest(
+            snapshot = mapOf(
+                "com.instagram.android" to AppDailyUsage("com.instagram.android", 34 * 60_000L, 6)
+            ),
+            nowMs = noon
+        )
+
+        // Within TTL: hit for recorded package + instant 0m entry for unrecorded package
+        val igHit = UsageAccessSource.getCachedTodayUsageForPackage(
+            packageName = "com.instagram.android",
+            nowMs = noon + 15_000L
+        )
+        assertNotNull(igHit)
+        assertEquals(34 * 60_000L, igHit!!.totalForegroundMs)
+        assertEquals(6, igHit.openCount)
+
+        val otherHit = UsageAccessSource.getCachedTodayUsageForPackage(
+            packageName = "com.slack",
+            nowMs = noon + 15_000L
+        )
+        assertNotNull(otherHit)
+        assertEquals(0L, otherHit!!.totalForegroundMs)
+
+        // Past TTL -> cache miss (returns null)
+        assertNull(
+            UsageAccessSource.getCachedTodayUsageForPackage(
+                packageName = "com.instagram.android",
+                nowMs = noon + UsageAccessSource.TODAY_USAGE_CACHE_TTL_MS
+            )
+        )
+
+        // Across local midnight -> cache miss even if delta < TTL
+        val beforeMidnight = java.util.Calendar.getInstance().apply {
+            set(2026, 5, 10, 23, 59, 50)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        UsageAccessSource.putTodayUsageSnapshotForTest(
+            snapshot = mapOf(
+                "com.instagram.android" to AppDailyUsage("com.instagram.android", 40 * 60_000L, 8)
+            ),
+            nowMs = beforeMidnight
+        )
+        assertNull(
+            UsageAccessSource.getCachedTodayUsageForPackage(
+                packageName = "com.instagram.android",
+                nowMs = beforeMidnight + 15_000L
+            )
+        )
+
+        // clearCache clears active snapshot
+        UsageAccessSource.putTodayUsageSnapshotForTest(
+            snapshot = mapOf("com.instagram.android" to AppDailyUsage("com.instagram.android", 10_000L, 1)),
+            nowMs = noon
+        )
+        UsageAccessSource.clearCache()
+        assertNull(UsageAccessSource.getCachedTodayUsageForPackage("com.instagram.android", noon + 1_000L))
     }
 }

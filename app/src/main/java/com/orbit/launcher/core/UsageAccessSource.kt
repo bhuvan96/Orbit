@@ -30,15 +30,23 @@ data class ForegroundResumeEvent(
  *
  * Power posture:
  * - Never runs in the background, never schedules alarms or workers.
- * - [getTodayUsageForPackage] is queried ONLY at the exact moment the user taps a Mindful Pause app.
+ * - [getTodayUsageForPackage] is queried ONLY at the exact moment the user taps an app under
+ *   Mindful Pause / Smart Auto-Mindful, backed by an in-memory 45s snapshot cache so repeat taps are instant.
  * - [getRecentForegroundEntries] is queried ONLY on Home resume with a 500ms burst throttle.
  */
 object UsageAccessSource {
 
+    internal const val TODAY_USAGE_CACHE_TTL_MS = 45_000L
+    private const val MAX_CACHED_TODAY_PACKAGES = 256
     private const val RECENT_CACHE_TTL_MS = 3_000L
     private const val RECENT_EVENTS_LOOKBACK_MS = 2L * 60L * 60L * 1000L
     private const val RECENT_LOOKBACK_MS = 24L * 60L * 60L * 1000L
     private const val RECENT_FALLBACK_THRESHOLD = 6
+
+    private val todayCacheLock = Any()
+    private var cachedTodayDayStartMs: Long = -1L
+    private var cachedTodayFetchedAtMs: Long = 0L
+    private var cachedTodayUsageByPkg: Map<String, AppDailyUsage> = emptyMap()
 
     @Volatile
     private var cachedRecentAtMs: Long = 0L
@@ -47,6 +55,11 @@ object UsageAccessSource {
     private var cachedRecentEntries: List<RecentForegroundPackage> = emptyList()
 
     fun clearCache() {
+        synchronized(todayCacheLock) {
+            cachedTodayDayStartMs = -1L
+            cachedTodayFetchedAtMs = 0L
+            cachedTodayUsageByPkg = emptyMap()
+        }
         cachedRecentAtMs = 0L
         cachedRecentEntries = emptyList()
     }
@@ -115,42 +128,119 @@ object UsageAccessSource {
     }
 
     /**
+     * Returns today's cached [AppDailyUsage] for [packageName] when a snapshot from the same local
+     * calendar day is fresh (within [TODAY_USAGE_CACHE_TTL_MS]), or `null` if expired/uninitialized.
+     */
+    fun getCachedTodayUsageForPackage(
+        packageName: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): AppDailyUsage? {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return null
+        val dayStart = startOfLocalDayMs(nowMs)
+        synchronized(todayCacheLock) {
+            val ageMs = nowMs - cachedTodayFetchedAtMs
+            if (cachedTodayFetchedAtMs <= 0L ||
+                ageMs !in 0L until TODAY_USAGE_CACHE_TTL_MS ||
+                cachedTodayDayStartMs != dayStart
+            ) {
+                return null
+            }
+            return cachedTodayUsageByPkg[clean] ?: AppDailyUsage(clean, 0L, 0)
+        }
+    }
+
+    internal fun putTodayUsageSnapshotForTest(
+        snapshot: Map<String, AppDailyUsage>,
+        nowMs: Long
+    ) {
+        val dayStart = startOfLocalDayMs(nowMs)
+        synchronized(todayCacheLock) {
+            cachedTodayDayStartMs = dayStart
+            cachedTodayFetchedAtMs = nowMs
+            cachedTodayUsageByPkg = snapshot.toMap()
+        }
+    }
+
+    /**
      * Queries today's local-midnight-to-now foreground time and launch count for [packageName].
+     * Uses an in-memory [TODAY_USAGE_CACHE_TTL_MS] multi-package snapshot so repeated launches are 0ms.
      * Returns null when permission is missing or UsageStatsManager is unavailable.
      */
     fun getTodayUsageForPackage(
         context: Context,
         packageName: String,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        force: Boolean = false
     ): AppDailyUsage? {
         if (!hasPermission(context)) return null
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return null
+        if (!force) {
+            getCachedTodayUsageForPackage(clean, nowMs)?.let { return it }
+        }
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return null
         val startOfDay = startOfLocalDayMs(nowMs)
         return runCatching {
-            val accumulator = DailyUsageAccumulator()
+            val byPkg = HashMap<String, DailyUsageAccumulator>(32)
             val events = usm.queryEvents(startOfDay, nowMs)
             val event = UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
-                if (event.packageName != packageName) continue
-                accumulator.onEvent(event.eventType, event.className, event.timeStamp)
+                val pkg = event.packageName
+                if (pkg.isNullOrBlank()) continue
+                byPkg.getOrPut(pkg) { DailyUsageAccumulator() }
+                    .onEvent(event.eventType, event.className, event.timeStamp)
             }
-            val computed = accumulator.finish(packageName, nowMs)
-            var totalMs = computed.totalForegroundMs
+
+            val resultMap = HashMap<String, AppDailyUsage>(byPkg.size.coerceAtLeast(16))
+            for ((pkg, acc) in byPkg) {
+                resultMap[pkg] = acc.finish(pkg, nowMs)
+            }
 
             // Fallback to aggregated interval stats if event stream was trimmed by OEM.
-            if (totalMs == 0L) {
+            if ((resultMap[clean]?.totalForegroundMs ?: 0L) == 0L) {
                 val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startOfDay, nowMs)
-                val aggregated = stats?.firstOrNull { it.packageName == packageName }
-                if (aggregated != null) {
-                    totalMs = aggregated.totalTimeInForeground
+                if (stats != null) {
+                    for (agg in stats) {
+                        val aggPkg = agg.packageName
+                        if (aggPkg.isNullOrBlank() || agg.totalTimeInForeground <= 0L) continue
+                        val existing = resultMap[aggPkg]
+                        if (existing == null || existing.totalForegroundMs == 0L) {
+                            resultMap[aggPkg] = AppDailyUsage(
+                                packageName = aggPkg,
+                                totalForegroundMs = agg.totalTimeInForeground.coerceAtLeast(0L),
+                                openCount = existing?.openCount ?: 0
+                            )
+                        }
+                    }
                 }
             }
 
-            AppDailyUsage(
-                packageName = packageName,
-                totalForegroundMs = totalMs.coerceAtLeast(0L),
-                openCount = computed.openCount
+            val boundedSnapshot = if (resultMap.size <= MAX_CACHED_TODAY_PACKAGES) {
+                resultMap.toMap()
+            } else {
+                val trimmed = LinkedHashMap<String, AppDailyUsage>(MAX_CACHED_TODAY_PACKAGES)
+                resultMap[clean]?.let { trimmed[clean] = it }
+                resultMap.values
+                    .asSequence()
+                    .filter { it.packageName != clean }
+                    .sortedByDescending { it.totalForegroundMs }
+                    .take(MAX_CACHED_TODAY_PACKAGES - trimmed.size)
+                    .forEach { trimmed[it.packageName] = it }
+                trimmed
+            }
+
+            synchronized(todayCacheLock) {
+                cachedTodayDayStartMs = startOfDay
+                cachedTodayFetchedAtMs = nowMs
+                cachedTodayUsageByPkg = boundedSnapshot
+            }
+
+            resultMap[clean] ?: AppDailyUsage(
+                packageName = clean,
+                totalForegroundMs = 0L,
+                openCount = 0
             )
         }.getOrNull()
     }

@@ -138,6 +138,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -3151,10 +3152,24 @@ class LauncherActivity : AppCompatActivity() {
 
         if (isManualMindful) {
             if (prefs.usageAccessEnabled && hasUsagePermission) {
+                val cachedUsage = UsageAccessSource.getCachedTodayUsageForPackage(pkg)
+                if (cachedUsage != null) {
+                    mindfulPauseOverlay.open(
+                        entry = entry,
+                        anchor = source,
+                        iconPipeline = graph.iconPipeline,
+                        dailyUsageSummary = UsageAccessSource.formatDailyUsage(cachedUsage),
+                        strictMode = strict,
+                        customSubtitle = null
+                    )
+                    return
+                }
                 lifecycleScope.launch {
-                    val summary = withContext(Dispatchers.IO) {
-                        UsageAccessSource.getTodayUsageForPackage(this@LauncherActivity, pkg)
-                            ?.let { UsageAccessSource.formatDailyUsage(it) }
+                    val summary = withTimeoutOrNull(250L) {
+                        withContext(Dispatchers.IO) {
+                            UsageAccessSource.getTodayUsageForPackage(this@LauncherActivity, pkg)
+                                ?.let { UsageAccessSource.formatDailyUsage(it) }
+                        }
                     }
                     mindfulPauseOverlay.open(
                         entry = entry,
@@ -3190,32 +3205,30 @@ class LauncherActivity : AppCompatActivity() {
             !graph.compulsiveCheckDetector.isSnoozed(pkg)
         ) {
             if (hasUsagePermission) {
-                lifecycleScope.launch {
-                    val usage = withContext(Dispatchers.IO) {
-                        UsageAccessSource.getTodayUsageForPackage(this@LauncherActivity, pkg)
-                    }
-                    val reason = graph.compulsiveCheckDetector.evaluateForLaunch(
-                        packageName = pkg,
-                        todayUsageMs = usage?.totalForegroundMs,
-                        dailyLimitMinutes = prefs.autoMindfulDailyLimitMinutes,
-                        enabled = true,
-                        orbitPackage = packageName,
-                        hiddenApps = prefs.hiddenApps,
-                        permanentMindfulPackages = prefs.mindfulPackages,
-                        dynamicExemptPackages = graph.dynamicUtilityPackages
+                val cachedUsage = UsageAccessSource.getCachedTodayUsageForPackage(pkg)
+                if (cachedUsage != null) {
+                    evaluateAutoMindfulAndLaunch(
+                        entry = entry,
+                        source = source,
+                        usage = cachedUsage,
+                        strictMode = strict,
+                        prefs = prefs
                     )
-                    if (reason != null) {
-                        mindfulPauseOverlay.open(
-                            entry = entry,
-                            anchor = source,
-                            iconPipeline = graph.iconPipeline,
-                            dailyUsageSummary = usage?.let { UsageAccessSource.formatDailyUsage(it) },
-                            strictMode = strict,
-                            customSubtitle = reason
-                        )
-                    } else {
-                        graph.appLauncher.launch(entry, source)
+                    return
+                }
+                lifecycleScope.launch {
+                    val usage = withTimeoutOrNull(250L) {
+                        withContext(Dispatchers.IO) {
+                            UsageAccessSource.getTodayUsageForPackage(this@LauncherActivity, pkg)
+                        }
                     }
+                    evaluateAutoMindfulAndLaunch(
+                        entry = entry,
+                        source = source,
+                        usage = usage,
+                        strictMode = strict,
+                        prefs = prefs
+                    )
                 }
                 return
             } else {
@@ -3245,6 +3258,37 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         graph.appLauncher.launch(entry, source)
+    }
+
+    private fun evaluateAutoMindfulAndLaunch(
+        entry: AppEntry,
+        source: View?,
+        usage: com.orbit.launcher.core.AppDailyUsage?,
+        strictMode: Boolean,
+        prefs: OrbitPrefs
+    ) {
+        val reason = graph.compulsiveCheckDetector.evaluateForLaunch(
+            packageName = entry.key.packageName,
+            todayUsageMs = usage?.totalForegroundMs,
+            dailyLimitMinutes = prefs.autoMindfulDailyLimitMinutes,
+            enabled = true,
+            orbitPackage = packageName,
+            hiddenApps = prefs.hiddenApps,
+            permanentMindfulPackages = prefs.mindfulPackages,
+            dynamicExemptPackages = graph.dynamicUtilityPackages
+        )
+        if (reason != null) {
+            mindfulPauseOverlay.open(
+                entry = entry,
+                anchor = source,
+                iconPipeline = graph.iconPipeline,
+                dailyUsageSummary = usage?.let { UsageAccessSource.formatDailyUsage(it) },
+                strictMode = strictMode,
+                customSubtitle = reason
+            )
+        } else {
+            graph.appLauncher.launch(entry, source)
+        }
     }
 
     private fun filteredBadgesFor(payload: RenderPayload): Map<String, Int> {

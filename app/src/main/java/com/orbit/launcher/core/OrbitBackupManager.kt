@@ -158,6 +158,8 @@ object OrbitBackupManager {
                 .distinct()
                 .take(EdgeFlickPolicy.MAX_PINNED_APPS)
                 .toList(),
+            preferredWeatherPackage = decoded.prefs.preferredWeatherPackage.trim().take(120),
+            preferredAssistantPackage = decoded.prefs.preferredAssistantPackage.trim().take(120),
             parkedCarDeviceName = decoded.prefs.parkedCarDeviceName.trim().take(80),
             compulsiveCheckThreshold = decoded.prefs.compulsiveCheckThreshold.coerceIn(3, 6),
             autoMindfulDailyLimitMinutes = decoded.prefs.autoMindfulDailyLimitMinutes.coerceIn(15, 60)

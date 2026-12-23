@@ -1,11 +1,10 @@
 package com.orbit.launcher
 
 import android.app.ActivityManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ActivityInfo
-import android.content.pm.ApplicationInfo
-import android.content.pm.ResolveInfo
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -493,22 +492,18 @@ class MultiDeviceOemMatrixRobolectricTest {
         pkg: String,
         label: String
     ) {
-        val launchIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            setPackage(pkg)
-        }
-        val actInfo = ActivityInfo().apply {
-            packageName = pkg
-            name = "$pkg.MainActivity"
-            applicationInfo = ApplicationInfo().apply {
-                packageName = pkg
-                nonLocalizedLabel = label
-            }
-        }
-        val ri = ResolveInfo().apply {
-            activityInfo = actInfo
+        val component = ComponentName(pkg, "$pkg.MainActivity")
+        val actInfo = shadowPm.addActivityIfNotPresent(component)
+        actInfo.exported = true
+        actInfo.enabled = true
+        actInfo.nonLocalizedLabel = label
+        actInfo.applicationInfo?.apply {
             nonLocalizedLabel = label
+            enabled = true
         }
-        shadowPm.addResolveInfoForIntent(launchIntent, ri)
+        val filter = IntentFilter(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        shadowPm.addIntentFilterForActivity(component, filter)
     }
 }
