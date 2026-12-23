@@ -103,13 +103,14 @@ class OrbitStore internal constructor(
         const val KEY_PARKED_CAR = "orbit_parked_car_v1"
         const val KEY_PLACE_CARDS = "orbit_place_cards_v1"
         const val KEY_SMART_CHECK_IN = "orbit_smart_check_in_v1"
+        const val KEY_PRO_ENTITLEMENT = "orbit_pro_entitlement_v1"
         const val MAX_NOTE_TEXT_CHARS = 4_000
         const val MAX_PLACE_CARDS = 30
 
         val ALL_KEY_NAMES = listOf(
             KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS,
             KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE, KEY_FOCUS_TIMER, KEY_PARKED_CAR,
-            KEY_PLACE_CARDS, KEY_SMART_CHECK_IN
+            KEY_PLACE_CARDS, KEY_SMART_CHECK_IN, KEY_PRO_ENTITLEMENT
         )
     }
 
@@ -162,6 +163,9 @@ class OrbitStore internal constructor(
 
     private val _smartCheckInState = MutableStateFlow(com.orbit.launcher.smartspace.SmartCheckInSnoozeState())
     val smartCheckInState: StateFlow<com.orbit.launcher.smartspace.SmartCheckInSnoozeState> = _smartCheckInState.asStateFlow()
+
+    private val _proEntitlement = MutableStateFlow(com.orbit.launcher.billing.ProEntitlementState())
+    val proEntitlement: StateFlow<com.orbit.launcher.billing.ProEntitlementState> = _proEntitlement.asStateFlow()
 
     @Volatile
     private var isHydrated: Boolean = false
@@ -249,6 +253,12 @@ class OrbitStore internal constructor(
                 }?.pruned(System.currentTimeMillis())
                     ?: com.orbit.launcher.smartspace.SmartCheckInSnoozeState()
 
+                val decodedProEntitlement = snapshot[KEY_PRO_ENTITLEMENT]?.takeIf { it.isNotBlank() }?.let {
+                    runCatching {
+                        json.decodeFromString<com.orbit.launcher.billing.ProEntitlementState>(it)
+                    }.getOrNull()
+                } ?: com.orbit.launcher.billing.ProEntitlementState()
+
                 synchronized(stateLock) {
                     _prefs.value = decodedPrefs
                     OrbitUi.hapticsEnabled = decodedPrefs.hapticsEnabled
@@ -265,6 +275,7 @@ class OrbitStore internal constructor(
                     _parkedCar.value = decodedParkedCar
                     _placeCards.value = decodedPlaceCards
                     _smartCheckInState.value = decodedSmartCheckIn
+                    _proEntitlement.value = decodedProEntitlement
                     isHydrated = true
                 }
             } finally {
@@ -286,6 +297,17 @@ class OrbitStore internal constructor(
             OrbitUi.hapticsEnabled = updated.hapticsEnabled
             OrbitUi.blurEnabled = updated.blurEnabled
             { mapOf(KEY_PREFS to json.encodeToString(updated)) }
+        }
+    }
+
+    fun updateProEntitlement(next: com.orbit.launcher.billing.ProEntitlementState) {
+        mutateAndPersist {
+            if (_proEntitlement.value == next) {
+                null
+            } else {
+                _proEntitlement.value = next
+                { mapOf(KEY_PRO_ENTITLEMENT to json.encodeToString(next)) }
+            }
         }
     }
 

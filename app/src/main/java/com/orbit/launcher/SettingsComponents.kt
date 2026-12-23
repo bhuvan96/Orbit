@@ -13,6 +13,9 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.orbit.launcher.apps.ExpressiveIconShapes
+import com.orbit.launcher.billing.DebugEntitlementOverride
+import com.orbit.launcher.billing.ProEntitlementState
+import com.orbit.launcher.billing.ProTier
 import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
@@ -49,6 +52,165 @@ internal class SettingsComponents(
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
+    }
+
+    fun addProHubCard(
+        entitlement: ProEntitlementState,
+        itemId: String = "hub_pro_card",
+        onClick: () -> Unit
+    ) {
+        val isPro = entitlement.isPro
+        val fillColor = if (isPro) palette.surfaceContainerHigh else palette.primaryContainer
+        val titleColor = if (isPro) palette.onSurface else palette.onPrimaryContainer
+        val subColor = if (isPro) palette.onSurfaceVariant else palette.onPrimaryContainer
+
+        val row = LinearLayout(context).apply {
+            tag = itemId
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = context.dp(56)
+            isClickable = true
+            isFocusable = true
+            setPadding(context.dp(14), context.dp(13), context.dp(14), context.dp(13))
+            background = OrbitUi.segmentedCard(
+                fillColor = fillColor,
+                pos = OrbitUi.SegmentPos.SINGLE,
+                largePx = context.dp(22).toFloat(),
+                smallPx = context.dp(6).toFloat(),
+                palette = palette,
+                strokeColor = if (isPro) OrbitUi.frostedStrokeColor(palette, subtle = true) else palette.primary,
+                strokePx = context.dp(1)
+            )
+            layoutParams = rowLp(OrbitUi.SegmentPos.SINGLE)
+            setOnClickListener {
+                OrbitUi.haptic(this, HapticPreset.TAP)
+                onClick()
+            }
+        }
+
+        val titleText = when (entitlement.tier) {
+            ProTier.PRO_LIFETIME -> "Orbit Pro Active — Lifetime"
+            ProTier.PRO_ANNUAL -> "Orbit Pro Active — Annual"
+            ProTier.FREE -> if (entitlement.pendingPurchase) {
+                "Orbit Pro — Pending in Play"
+            } else {
+                "Explore Orbit Pro"
+            }
+        }
+        val subtitleText = when (entitlement.tier) {
+            ProTier.PRO_LIFETIME -> "All Calm Intelligence & Power Cockpit tools unlocked forever"
+            ProTier.PRO_ANNUAL -> "All Pro tools unlocked • Tap to view or manage in Google Play"
+            ProTier.FREE -> if (entitlement.pendingPurchase) {
+                "Waiting for Google Play confirmation — Pro unlocks automatically"
+            } else {
+                "Smart Check-In, Auto-Mindful, Widget Stacks, Edge Flick & more"
+            }
+        }
+        val chipLabel = when (entitlement.tier) {
+            ProTier.PRO_LIFETIME -> "Active"
+            ProTier.PRO_ANNUAL -> "Manage"
+            ProTier.FREE -> if (entitlement.pendingPurchase) "Pending" else "Upgrade"
+        }
+
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(context).apply {
+            text = titleText
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(titleColor)
+        })
+        col.addView(TextView(context).apply {
+            text = subtitleText
+            textSize = 12.5f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(subColor)
+            alpha = if (isPro) 0.92f else 0.88f
+        })
+
+        val chip = TextView(context).apply {
+            text = chipLabel
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = context.dp(16).toFloat()
+                setColor(if (isPro) palette.surfaceContainerHighest else palette.primary)
+            }
+            setTextColor(if (isPro) palette.onSurface else palette.onPrimary)
+        }
+
+        row.addView(
+            iconBadge(R.drawable.ic_sparkle, accentPrimary = !isPro),
+            LinearLayout.LayoutParams(context.dp(40), context.dp(40)).apply { marginEnd = context.dp(12) }
+        )
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = context.dp(10)
+        })
+        row.addView(chip)
+        contentCol.addView(row)
+    }
+
+    fun addDebugEntitlementPreviewCard(
+        active: DebugEntitlementOverride,
+        onSelect: (DebugEntitlementOverride) -> Unit
+    ) {
+        val card = LinearLayout(context).apply {
+            tag = "debug_pro_preview"
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
+            background = OrbitUi.segmentedCard(
+                fillColor = palette.surfaceContainerHigh,
+                pos = OrbitUi.SegmentPos.SINGLE,
+                largePx = context.dp(22).toFloat(),
+                smallPx = context.dp(6).toFloat(),
+                palette = palette
+            )
+            layoutParams = rowLp(OrbitUi.SegmentPos.SINGLE)
+        }
+        card.addView(TextView(context).apply {
+            text = "Debug Entitlement Preview"
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.onSurface)
+        })
+        card.addView(TextView(context).apply {
+            text = "Debug builds only — preview Free, Annual, Lifetime or live Play state"
+            textSize = 12f
+            setTextColor(palette.onSurfaceVariant)
+        })
+        val segRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, context.dp(10), 0, 0)
+        }
+        val options = DebugEntitlementOverride.entries
+        options.forEachIndexed { idx, opt ->
+            val selected = opt == active
+            val chip = TextView(context).apply {
+                text = opt.label
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                minimumHeight = context.dp(48)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(context.dp(6), context.dp(8), context.dp(6), context.dp(8))
+                setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+                background = OrbitUi.rippleCard(
+                    fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    radiusPx = context.dp(14).toFloat(),
+                    palette = palette
+                )
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    onSelect(opt)
+                }
+            }
+            segRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < options.lastIndex) marginEnd = context.dp(6)
+            })
+        }
+        card.addView(segRow)
+        contentCol.addView(card)
     }
 
     fun addFocusModeCard(
@@ -515,6 +677,7 @@ internal class SettingsComponents(
         checked: Boolean,
         pos: OrbitUi.SegmentPos,
         itemId: String? = null,
+        showProBadge: Boolean = false,
         onChange: (Boolean) -> Unit
     ): MaterialSwitch {
         val row = LinearLayout(context).apply {
@@ -546,14 +709,23 @@ internal class SettingsComponents(
         })
 
         val sw = MaterialSwitch(context).apply {
+            tag = itemId?.let { "switch_$it" }
             isChecked = checked
             setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
         }
         row.setOnClickListener { sw.toggle() }
         row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply { marginEnd = context.dp(12) })
         row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = context.dp(10)
+            marginEnd = context.dp(8)
         })
+        if (showProBadge) {
+            row.addView(
+                createProBadge(itemId),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = context.dp(8)
+                }
+            )
+        }
         row.addView(sw)
         contentCol.addView(row)
         return sw
@@ -567,6 +739,7 @@ internal class SettingsComponents(
         chipAccent: Boolean = true,
         pos: OrbitUi.SegmentPos,
         itemId: String? = null,
+        showProBadge: Boolean = false,
         onClick: () -> Unit
     ) {
         val row = LinearLayout(context).apply {
@@ -613,10 +786,32 @@ internal class SettingsComponents(
         }
         row.addView(iconBadge(iconRes), LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply { marginEnd = context.dp(12) })
         row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = context.dp(10)
+            marginEnd = context.dp(8)
         })
+        if (showProBadge) {
+            row.addView(
+                createProBadge(itemId),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = context.dp(6)
+                }
+            )
+        }
         row.addView(chip)
         contentCol.addView(row)
+    }
+
+    private fun createProBadge(itemId: String?): TextView = TextView(context).apply {
+        tag = itemId?.let { "pro_badge_$it" }
+        text = "PRO"
+        textSize = 10.5f
+        letterSpacing = 0.05f
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        setTextColor(palette.onPrimaryContainer)
+        setPadding(context.dp(7), context.dp(3), context.dp(7), context.dp(3))
+        background = GradientDrawable().apply {
+            cornerRadius = context.dp(10).toFloat()
+            setColor(palette.primaryContainer)
+        }
     }
 
     private fun iconBadge(iconRes: Int, accentPrimary: Boolean = false): FrameLayout {

@@ -46,9 +46,13 @@ import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.CatalogSnapshot
 import com.orbit.launcher.apps.IconRenderStyle
 import com.orbit.launcher.apps.ProfileKind
+import com.orbit.launcher.billing.OrbitProFeature
+import com.orbit.launcher.billing.OrbitProSheet
+import com.orbit.launcher.core.AccentPaletteMode
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.AppRoutineHistogram
 import com.orbit.launcher.core.BlurEngine
+import com.orbit.launcher.core.BlurStyle
 import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
@@ -486,7 +490,8 @@ class LauncherActivity : AppCompatActivity() {
             },
             onStackWidgetAdded = { widgetItemId ->
                 recordSmartStackManualOverride(widgetItemId)
-            }
+            },
+            onProUpgradeRequired = { feature -> openProSheet(feature) }
         )
 
         workspaceActions = WorkspaceActionsCoordinator(
@@ -511,7 +516,8 @@ class LauncherActivity : AppCompatActivity() {
             onOpenPalette = { initial -> paletteOverlay.open(initial) },
             onLaunchAppWithMindfulCheck = { entry, source -> launchAppWithMindfulCheck(entry, source) },
             onRequestBluetoothPermissions = { perms -> bluetoothRoutingPermLauncher.launch(perms) },
-            rootAnchorProvider = { rootFrame }
+            rootAnchorProvider = { rootFrame },
+            onProUpgradeRequired = { feature -> openProSheet(feature) }
         )
 
         itemPopupCoordinator = LauncherItemPopupCoordinator(
@@ -522,7 +528,8 @@ class LauncherActivity : AppCompatActivity() {
             widgetCoordinator = widgetCoordinator,
             obtainHomePageView = { page, idx -> obtainHomePageView(page, idx) },
             updateLayoutWithEditUndo = { transform -> updateLayoutWithEditUndo(transform) },
-            startTapToMove = { pending -> startTapToMove(pending) }
+            startTapToMove = { pending -> startTapToMove(pending) },
+            onProUpgradeRequired = { feature -> openProSheet(feature) }
         )
 
         privateVaultController = PrivateVaultController(
@@ -531,7 +538,9 @@ class LauncherActivity : AppCompatActivity() {
             iconPipeline = graph.iconPipeline,
             paletteProvider = { OrbitTheme.resolve(this) },
             appsProvider = { graph.catalog.snapshot.value.apps },
-            onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) }
+            onLaunchApp = { entry, anchor -> launchAppWithMindfulCheck(entry, anchor) },
+            canAddItemsProvider = { graph.proEntitlement.hasAccess(OrbitProFeature.PRIVATE_VAULT) },
+            onProUpgradeRequired = { openProSheet(OrbitProFeature.PRIVATE_VAULT) }
         )
 
         gestureDispatcher = HomeGestureDispatcher(
@@ -543,7 +552,7 @@ class LauncherActivity : AppCompatActivity() {
             onCycleFocusMode = { cycleFocusMode() },
             onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
             onOpenAudioOutput = { workspaceActions.openAudioSheet() },
-            onOpenPrivateVault = { privateVaultController.requestUnlock() },
+            onOpenPrivateVault = { openPrivateVaultWithGate() },
             onOpenAppByKey = { key ->
                 val entry = graph.catalog.find(key) ?: return@HomeGestureDispatcher false
                 launchAppWithMindfulCheck(entry, rootFrame)
@@ -985,23 +994,27 @@ class LauncherActivity : AppCompatActivity() {
             }
         }
         onCommitWidgetStack = { srcPageIdx, srcWidgetId, dstPageIdx, dstWidgetId ->
-            val prefs = graph.store.prefs.value
-            updateLayoutWithEditUndo { cur ->
-                cur.stackWidgets(
-                    sourcePageIndex = srcPageIdx,
-                    sourceWidgetItemId = srcWidgetId,
-                    targetPageIndex = dstPageIdx,
-                    targetWidgetItemId = dstWidgetId,
-                    gridColumns = prefs.gridColumns,
-                    gridRows = prefs.gridRows
-                )
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.WIDGET_STACKS)) {
+                openProSheet(OrbitProFeature.WIDGET_STACKS)
+            } else {
+                val prefs = graph.store.prefs.value
+                updateLayoutWithEditUndo { cur ->
+                    cur.stackWidgets(
+                        sourcePageIndex = srcPageIdx,
+                        sourceWidgetItemId = srcWidgetId,
+                        targetPageIndex = dstPageIdx,
+                        targetWidgetItemId = dstWidgetId,
+                        gridColumns = prefs.gridColumns,
+                        gridRows = prefs.gridRows
+                    )
+                }
+                recordSmartStackManualOverride(dstWidgetId)
+                Toast.makeText(
+                    this@LauncherActivity,
+                    "Stacked widgets • swipe up or down to flip",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
-            recordSmartStackManualOverride(dstWidgetId)
-            Toast.makeText(
-                this@LauncherActivity,
-                "Stacked widgets • swipe up or down to flip",
-                Toast.LENGTH_SHORT
-            ).show()
         }
         onCommitNewWidgetDrop = { info, targetPageIdx, targetRow, targetCol, colSpan, rowSpan, stackTargetId ->
             widgetCoordinator.bindNewWidgetAtPosition(
@@ -1065,11 +1078,13 @@ class LauncherActivity : AppCompatActivity() {
         PlatformCapabilities.clearRefreshRateHint(pager)
         graph.edgeFlickController.setOrbitHomeVisible(false)
         graph.smartspace.pauseCheckInWakeup()
+        graph.billingManager.onActivityPaused()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        graph.billingManager.onActivityResumed()
         graph.edgeFlickController.setOrbitHomeVisible(true)
         graph.smartspace.resumeCheckInWakeup()
         OrbitNotificationListener.requestRebindIfDisconnected(this)
@@ -1621,7 +1636,7 @@ class LauncherActivity : AppCompatActivity() {
             },
             onOpenFeed = { openFeedPage() },
             onOpenDrawer = { openDrawerSheet() },
-            onOpenPrivateVault = { privateVaultController.requestUnlock() },
+            onOpenPrivateVault = { openPrivateVaultWithGate() },
             onManageSnippets = {
                 SnippetManagerSheet.show(this, OrbitTheme.resolve(this), graph.store)
             },
@@ -2422,7 +2437,7 @@ class LauncherActivity : AppCompatActivity() {
             feedPane.updateFeedWidget(payload.layout.feedWidgetId)
             feedPane.updateQuietDigest(
                 OrbitNotificationListener.snapshot.value.notifications,
-                payload.prefs,
+                eff,
                 eff.focusMode
             )
         }
@@ -2495,15 +2510,18 @@ class LauncherActivity : AppCompatActivity() {
                             lastScreenshotPrefEnabled = payload.prefs.screenshotActionsEnabled
                             graph.screenshotWatcher.syncRegistration()
                         }
+                        val hasThemePro = graph.proEntitlement.hasAccess(OrbitProFeature.CUSTOM_THEMES_AND_BLUR)
+                        val effectiveAccent = if (hasThemePro) payload.prefs.accentPaletteMode else AccentPaletteMode.SYSTEM_DYNAMIC
+                        val effectiveBlurStyle = if (hasThemePro) payload.prefs.blurStyle else BlurStyle.AUTO
                         val themePrefsChanged = OrbitTheme.configure(
-                            accentMode = payload.prefs.accentPaletteMode,
+                            accentMode = effectiveAccent,
                             labelContrast = payload.prefs.wallpaperLabelContrast
                         )
                         OrbitUi.applyFeedbackPrefs(
                             hapticsEnabled = payload.prefs.hapticsEnabled,
                             hapticIntensity = payload.prefs.hapticIntensity
                         )
-                        OrbitUi.blurStyle = payload.prefs.blurStyle
+                        OrbitUi.blurStyle = effectiveBlurStyle
                         val currentPalette = OrbitTheme.resolve(this@LauncherActivity)
                         val renderKey = HomeRenderKey(
                             prefs = payload.prefs,
@@ -2539,17 +2557,17 @@ class LauncherActivity : AppCompatActivity() {
                             IconRenderStyle.from(effPrefs, currentPalette)
                         )
                         val blurPrefChanged = lastBlurPrefEnabled != payload.prefs.blurEnabled ||
-                            lastBlurStylePref != payload.prefs.blurStyle
+                            lastBlurStylePref != effectiveBlurStyle
                         lastBlurPrefEnabled = payload.prefs.blurEnabled
-                        lastBlurStylePref = payload.prefs.blurStyle
+                        lastBlurStylePref = effectiveBlurStyle
                         val blurListenerNotified = blurEngine.setBlurConfig(
                             enabled = payload.prefs.blurEnabled,
-                            style = payload.prefs.blurStyle
+                            style = effectiveBlurStyle
                         )
                         if (::wallpaperDepthEngine.isInitialized) {
                             wallpaperDepthEngine.setParallaxEnabled(payload.prefs.wallpaperParallaxEnabled)
                             wallpaperDepthEngine.setZoomEnabled(
-                                payload.prefs.blurEnabled && payload.prefs.blurStyle != com.orbit.launcher.core.BlurStyle.SOLID
+                                payload.prefs.blurEnabled && effectiveBlurStyle != BlurStyle.SOLID
                             )
                         }
                         if (themePrefsChanged || iconStyleChanged || (blurPrefChanged && !blurListenerNotified)) {
@@ -2675,10 +2693,11 @@ class LauncherActivity : AppCompatActivity() {
                         }
                         if (isFeedVisibleNow()) {
                             val prefs = graph.store.prefs.value
+                            val eff = effectivePrefs(prefs)
                             feedPane.updateQuietDigest(
                                 snap.notifications,
-                                prefs,
-                                effectivePrefs(prefs).focusMode
+                                eff,
+                                eff.focusMode
                             )
                         } else {
                             feedDataDirty = true
@@ -2741,7 +2760,7 @@ class LauncherActivity : AppCompatActivity() {
                                 feedPane.updateFocusMode(eff.focusMode)
                                 feedPane.updateQuietDigest(
                                     OrbitNotificationListener.snapshot.value.notifications,
-                                    payload.prefs,
+                                    eff,
                                     eff.focusMode
                                 )
                             } else {
@@ -2749,6 +2768,34 @@ class LauncherActivity : AppCompatActivity() {
                             }
                         }
                         evaluateSmartStacks(animate = true)
+                    }
+                }
+
+                launch {
+                    graph.proEntitlement.entitlement.collect {
+                        val prefs = graph.store.prefs.value
+                        val hasThemePro = graph.proEntitlement.hasAccess(OrbitProFeature.CUSTOM_THEMES_AND_BLUR)
+                        val effectiveAccent = if (hasThemePro) prefs.accentPaletteMode else AccentPaletteMode.SYSTEM_DYNAMIC
+                        val effectiveBlurStyle = if (hasThemePro) prefs.blurStyle else BlurStyle.AUTO
+                        OrbitTheme.configure(
+                            accentMode = effectiveAccent,
+                            labelContrast = prefs.wallpaperLabelContrast
+                        )
+                        OrbitUi.blurStyle = effectiveBlurStyle
+                        lastBlurStylePref = effectiveBlurStyle
+                        blurEngine.setBlurConfig(enabled = prefs.blurEnabled, style = effectiveBlurStyle)
+                        if (::wallpaperDepthEngine.isInitialized) {
+                            wallpaperDepthEngine.setZoomEnabled(
+                                prefs.blurEnabled && effectiveBlurStyle != BlurStyle.SOLID
+                            )
+                        }
+                        homeResumeFilter.invalidate()
+                        applyPaletteToAll(rerenderHomePages = true)
+                        feedDataDirty = true
+                        if (isFeedVisibleNow()) {
+                            flushFeedDataIfNeeded()
+                        }
+                        evaluateSmartStacks(animate = false, force = true)
                     }
                 }
 
@@ -2891,16 +2938,45 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
+    private fun openProSheet(
+        highlight: OrbitProFeature,
+        onUnlocked: (() -> Unit)? = null
+    ) {
+        OrbitProSheet.show(
+            activity = this,
+            palette = OrbitTheme.resolve(this),
+            entitlementManager = graph.proEntitlement,
+            billingManager = graph.billingManager,
+            highlightFeature = highlight,
+            onUnlocked = onUnlocked
+        )
+    }
+
+    private fun openPrivateVaultWithGate() {
+        val hasExistingVaultItems = graph.store.prefs.value.hiddenApps.isNotEmpty() ||
+            graph.store.notes.value.any { it.isPrivate }
+        if (graph.proEntitlement.canOpenPrivateVault(hasExistingVaultItems)) {
+            privateVaultController.requestUnlock()
+        } else {
+            openProSheet(OrbitProFeature.PRIVATE_VAULT) {
+                privateVaultController.requestUnlock()
+            }
+        }
+    }
+
     private fun effectivePrefs(raw: OrbitPrefs): OrbitPrefs {
         val modes = graph.smartspace.contextModes.value
         val effFocus = modes.effectiveFocusMode
         val effAutoMono = modes.effectiveAutoMonochrome
         val effThemed = raw.themedIcons || effAutoMono
         val effAudioDock = raw.smartAudioDockEnabled || modes.preferAudioDock
+        val effCatchUp = raw.catchUpCapsuleEnabled &&
+            graph.proEntitlement.hasAccess(OrbitProFeature.CATCH_UP_CAPSULE)
         return if (effFocus == raw.focusMode &&
             effAutoMono == raw.autoMonochrome &&
             effThemed == raw.themedIcons &&
-            effAudioDock == raw.smartAudioDockEnabled
+            effAudioDock == raw.smartAudioDockEnabled &&
+            effCatchUp == raw.catchUpCapsuleEnabled
         ) {
             raw
         } else {
@@ -2908,7 +2984,8 @@ class LauncherActivity : AppCompatActivity() {
                 focusMode = effFocus,
                 autoMonochrome = effAutoMono,
                 themedIcons = effThemed,
-                smartAudioDockEnabled = effAudioDock
+                smartAudioDockEnabled = effAudioDock,
+                catchUpCapsuleEnabled = effCatchUp
             )
         }
     }
@@ -3039,6 +3116,7 @@ class LauncherActivity : AppCompatActivity() {
     private fun evaluateSmartStacks(animate: Boolean, force: Boolean = false) {
         if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         if (hasActiveEditMode() || (::dragController.isInitialized && dragController.isDragging)) return
+        if (!graph.proEntitlement.hasAccess(OrbitProFeature.WIDGET_STACKS)) return
 
         val prefs = graph.store.prefs.value
         val layout = graph.store.layout.value
@@ -3107,6 +3185,7 @@ class LauncherActivity : AppCompatActivity() {
     private fun applySmartStackEvaluation(animate: Boolean) {
         if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         if (hasActiveEditMode() || (::dragController.isInitialized && dragController.isDragging)) return
+        if (!graph.proEntitlement.hasAccess(OrbitProFeature.WIDGET_STACKS)) return
 
         val prefs = graph.store.prefs.value
         val layout = graph.store.layout.value

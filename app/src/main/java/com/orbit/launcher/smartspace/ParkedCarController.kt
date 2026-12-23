@@ -122,7 +122,8 @@ object ParkedCarPolicy {
  */
 class ParkedCarController(
     context: Context,
-    private val store: OrbitStore
+    private val store: OrbitStore,
+    private val proAccessProvider: () -> Boolean = { true }
 ) {
     private val appContext = context.applicationContext
     private val bluetoothAdapter: BluetoothAdapter? =
@@ -140,7 +141,7 @@ class ParkedCarController(
                 return
             }
             val prefs = store.prefs.value
-            if (!prefs.parkedCarEnabled || !hasBluetoothPermission()) return
+            if (!prefs.parkedCarEnabled || !proAccessProvider() || !hasBluetoothPermission()) return
             val device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                 ?: return
             val rawName = runCatching { device.name }.getOrNull()
@@ -167,7 +168,9 @@ class ParkedCarController(
     }
 
     fun syncRegistration() {
-        val shouldWatch = store.prefs.value.parkedCarEnabled && hasBluetoothPermission()
+        val shouldWatch = store.prefs.value.parkedCarEnabled &&
+            proAccessProvider() &&
+            hasBluetoothPermission()
         synchronized(this) {
             if (shouldWatch && !receiverRegistered) {
                 val filter = IntentFilter().apply {

@@ -487,6 +487,13 @@ object SettingsRegistry {
             subtitle = "Import layout & preferences from an .orbit.json file",
             keywords = listOf("restore", "import", "load", "backup")
         ),
+        SettingsSearchItem(
+            id = "pro_membership",
+            category = SettingsCategory.BACKUP,
+            title = "Orbit Pro Membership",
+            subtitle = "Annual plan with 30-day trial, Lifetime unlock & Restore Purchases",
+            keywords = listOf("pro", "upgrade", "subscription", "lifetime", "annual", "trial", "billing", "restore", "purchase")
+        ),
 
         // Sideload-only Power Tools
         SettingsSearchItem(

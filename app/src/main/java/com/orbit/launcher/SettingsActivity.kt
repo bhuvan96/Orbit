@@ -29,7 +29,12 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.snackbar.Snackbar
 import com.orbit.launcher.apps.IconRenderStyle
+import com.orbit.launcher.billing.OrbitProFeature
+import com.orbit.launcher.billing.OrbitProSheet
+import com.orbit.launcher.billing.ProTier
+import com.orbit.launcher.core.AccentPaletteMode
 import com.orbit.launcher.core.AppKey
+import com.orbit.launcher.core.BlurStyle
 import com.orbit.launcher.edge.EdgeFlickPolicy
 import com.orbit.launcher.edge.EdgeSide
 import com.orbit.launcher.core.FocusModeFilter
@@ -113,6 +118,7 @@ class SettingsActivity : AppCompatActivity() {
     private var currentPage: SettingsPage = SettingsPage.HUB
     private var searchQuery: String = ""
     private var pendingPlacePassImageCallback: ((Uri) -> Unit)? = null
+    private var pendingProHighlight: OrbitProFeature? = null
 
     private val placeAndLocationSheets: SettingsPlaceAndLocationSheets by lazy {
         SettingsPlaceAndLocationSheets(object : SettingsPlaceAndLocationSheets.Host {
@@ -138,6 +144,9 @@ class SettingsActivity : AppCompatActivity() {
             }
             override fun resolveAppLabel(key: AppKey): String? = this@SettingsActivity.resolveAppLabel(key)
             override fun rebuildUi() = this@SettingsActivity.rebuildUi()
+            override fun openProUpgrade(feature: OrbitProFeature, onUnlocked: () -> Unit) {
+                openProSheet(highlight = feature, onUnlocked = onUnlocked)
+            }
         })
     }
 
@@ -280,7 +289,9 @@ class SettingsActivity : AppCompatActivity() {
             iconPipeline = graph.iconPipeline,
             paletteProvider = { palette },
             appsProvider = { graph.catalog.snapshot.value.apps },
-            onLaunchApp = { entry, anchor -> graph.appLauncher.launch(entry, anchor) }
+            onLaunchApp = { entry, anchor -> graph.appLauncher.launch(entry, anchor) },
+            canAddItemsProvider = { graph.proEntitlement.hasAccess(OrbitProFeature.PRIVATE_VAULT) },
+            onProUpgradeRequired = { openProSheet(OrbitProFeature.PRIVATE_VAULT) }
         )
         rootScroll.addView(
             contentCol,
@@ -326,6 +337,17 @@ class SettingsActivity : AppCompatActivity() {
 
         applyInitialPageIntent(intent)
 
+        lifecycleScope.launch {
+            var initialized = false
+            graph.proEntitlement.entitlement.collect {
+                if (initialized) {
+                    graph.smartspace.refreshEntitlement()
+                    rebuildUi()
+                }
+                initialized = true
+            }
+        }
+
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -344,9 +366,11 @@ class SettingsActivity : AppCompatActivity() {
         setIntent(intent)
         applyInitialPageIntent(intent)
         rebuildUi()
+        consumePendingProHighlightIfAny()
     }
 
     private fun applyInitialPageIntent(intent: Intent?) {
+        pendingProHighlight = OrbitProFeature.fromId(intent?.getStringExtra(EXTRA_PRO_HIGHLIGHT))
         val raw = intent?.getStringExtra(EXTRA_INITIAL_PAGE)?.lowercase() ?: return
         currentPage = when (raw) {
             "backup" -> SettingsPage.BACKUP
@@ -363,15 +387,90 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        graph.billingManager.onActivityResumed()
         graph.smartspace.refreshPermissions()
         graph.edgeFlickController.syncState()
         graph.parkedCarController.syncRegistration()
         rebuildUi()
+        consumePendingProHighlightIfAny()
+    }
+
+    override fun onPause() {
+        graph.billingManager.onActivityPaused()
+        super.onPause()
     }
 
     override fun onStop() {
         if (::privateVaultController.isInitialized) privateVaultController.lock()
         super.onStop()
+    }
+
+    private fun consumePendingProHighlightIfAny() {
+        val highlight = pendingProHighlight ?: return
+        pendingProHighlight = null
+        rootContainer.post {
+            if (!isFinishing && !isDestroyed) {
+                openProSheet(highlight = highlight)
+            }
+        }
+    }
+
+    private fun openProSheet(
+        highlight: OrbitProFeature? = null,
+        onUnlocked: (() -> Unit)? = null
+    ) {
+        OrbitProSheet.show(
+            activity = this,
+            palette = palette,
+            entitlementManager = graph.proEntitlement,
+            billingManager = graph.billingManager,
+            highlightFeature = highlight
+        ) {
+            graph.smartspace.refreshEntitlement()
+            onUnlocked?.invoke()
+            graph.edgeFlickController.syncState(previewPulse = false)
+            graph.parkedCarController.syncRegistration()
+            rebuildUi()
+        }
+    }
+
+    private fun addProSwitch(
+        feature: OrbitProFeature,
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        rawPrefEnabled: Boolean,
+        pos: OrbitUi.SegmentPos,
+        itemId: String? = null,
+        onUnlockedEnable: () -> Unit,
+        onToggleWhenEntitled: (Boolean) -> Unit
+    ): MaterialSwitch {
+        val hasAccess = graph.proEntitlement.hasAccess(feature)
+        val displayChecked = graph.proEntitlement.effectiveSwitchChecked(feature, rawPrefEnabled)
+        var switchRef: MaterialSwitch? = null
+        var reverting = false
+        switchRef = ui.addSwitch(
+            iconRes = iconRes,
+            title = title,
+            subtitle = subtitle,
+            checked = displayChecked,
+            pos = pos,
+            itemId = itemId,
+            showProBadge = !hasAccess
+        ) { on ->
+            if (reverting) return@addSwitch
+            if (!graph.proEntitlement.hasAccess(feature)) {
+                reverting = true
+                switchRef?.isChecked = false
+                reverting = false
+                openProSheet(highlight = feature) {
+                    onUnlockedEnable()
+                }
+                return@addSwitch
+            }
+            onToggleWhenEntitled(on)
+        }
+        return switchRef
     }
 
     private fun navigateTo(page: SettingsPage, highlightItemId: String? = null) {
@@ -404,13 +503,16 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun rebuildUi() {
         val prefs = graph.store.prefs.value
-        OrbitTheme.configure(prefs.accentPaletteMode, prefs.wallpaperLabelContrast)
+        val hasThemePro = graph.proEntitlement.hasAccess(OrbitProFeature.CUSTOM_THEMES_AND_BLUR)
+        val effectiveAccent = if (hasThemePro) prefs.accentPaletteMode else AccentPaletteMode.SYSTEM_DYNAMIC
+        val effectiveBlurStyle = if (hasThemePro) prefs.blurStyle else BlurStyle.AUTO
+        OrbitTheme.configure(effectiveAccent, prefs.wallpaperLabelContrast)
         OrbitUi.applyFeedbackPrefs(
             hapticsEnabled = prefs.hapticsEnabled,
             hapticIntensity = prefs.hapticIntensity
         )
         OrbitUi.blurEnabled = prefs.blurEnabled
-        OrbitUi.blurStyle = prefs.blurStyle
+        OrbitUi.blurStyle = effectiveBlurStyle
         palette = OrbitTheme.resolve(this)
         rootContainer.setBackgroundColor(palette.surface)
         rootScroll.setBackgroundColor(palette.surface)
@@ -463,6 +565,15 @@ class SettingsActivity : AppCompatActivity() {
                 pos = OrbitUi.SegmentPos.SINGLE
             ) {
                 requestDefaultHome()
+            }
+        }
+
+        val entitlementState = graph.proEntitlement.entitlement.value
+        ui.addProHubCard(entitlement = entitlementState) {
+            if (entitlementState.tier == ProTier.PRO_ANNUAL && OrbitCapabilities.isPlayEdition) {
+                OrbitProSheet.openManageSubscriptions(this)
+            } else {
+                openProSheet()
             }
         }
 
@@ -557,6 +668,19 @@ class SettingsActivity : AppCompatActivity() {
                 navigateTo(cat.page)
             }
         }
+
+        if (graph.proEntitlement.isDebugPreviewAvailable) {
+            ui.addSectionHeader("Developer Preview")
+            ui.addDebugEntitlementPreviewCard(
+                active = graph.proEntitlement.debugOverride.value
+            ) { next ->
+                graph.proEntitlement.setDebugOverride(next)
+                graph.smartspace.refreshEntitlement()
+                graph.edgeFlickController.syncState(previewPulse = false)
+                graph.parkedCarController.syncRegistration()
+                rebuildUi()
+            }
+        }
     }
 
     private fun renderSearchResults() {
@@ -630,10 +754,14 @@ class SettingsActivity : AppCompatActivity() {
                 chipAccent = false,
                 pos = OrbitUi.SegmentPos.forIndex(idx, results.size)
             ) {
-                val targetPage = pageForCategory(item.category)
                 searchQuery = ""
                 searchBarView.setQuery("", notify = false)
-                navigateTo(targetPage, highlightItemId = item.id)
+                if (item.id == "pro_membership") {
+                    openProSheet()
+                } else {
+                    val targetPage = pageForCategory(item.category)
+                    navigateTo(targetPage, highlightItemId = item.id)
+                }
             }
         }
     }
@@ -648,8 +776,10 @@ class SettingsActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(4))
         }
+        val hasPresetsPro = graph.proEntitlement.hasAccess(OrbitProFeature.PRO_STARTER_PRESETS)
         val presets = SettingsPresetsEngine.allPresets()
         presets.forEachIndexed { idx, spec ->
+            val lockedByPro = SettingsPresetsEngine.isProPreset(spec.id) && !hasPresetsPro
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -680,12 +810,32 @@ class SettingsActivity : AppCompatActivity() {
                 )
             }
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(TextView(this).apply {
+            val titleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(TextView(this).apply {
                 text = spec.title
                 textSize = 14f
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 setTextColor(palette.onSurface)
             })
+            if (lockedByPro) {
+                titleRow.addView(TextView(this).apply {
+                    text = "PRO"
+                    textSize = 9.5f
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                    setTextColor(palette.onPrimaryContainer)
+                    setPadding(dp(6), dp(2), dp(6), dp(2))
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = dp(8).toFloat()
+                        setColor(palette.primaryContainer)
+                    }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(6)
+                })
+            }
+            col.addView(titleRow)
             col.addView(TextView(this).apply {
                 text = spec.tagline
                 textSize = 11.5f
@@ -714,11 +864,14 @@ class SettingsActivity : AppCompatActivity() {
         val hasOverlay = Settings.canDrawOverlays(this)
         val hasLocation = SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ||
             SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+        val isProPreset = SettingsPresetsEngine.isProPreset(spec.id)
+        val hasProAccess = graph.proEntitlement.hasAccess(OrbitProFeature.PRO_STARTER_PRESETS)
         val changes = SettingsPresetsEngine.describeChanges(
             presetId = spec.id,
             current = currentPrefs,
             hasOverlayPermission = hasOverlay,
-            hasLocationPermission = hasLocation
+            hasLocationPermission = hasLocation,
+            hasProAccess = true
         )
         OrbitUi.createBottomSheet(
             context = this,
@@ -782,8 +935,38 @@ class SettingsActivity : AppCompatActivity() {
                 })
             }
 
+            fun applyPresetNow() {
+                val previousPrefs = graph.store.prefs.value
+                val proAllowed = graph.proEntitlement.hasAccess(OrbitProFeature.PRO_STARTER_PRESETS)
+                graph.store.updatePrefs {
+                    SettingsPresetsEngine.apply(
+                        presetId = spec.id,
+                        current = it,
+                        hasOverlayPermission = hasOverlay,
+                        hasLocationPermission = hasLocation,
+                        hasProAccess = proAllowed
+                    )
+                }
+                rebuildUi()
+                syncIconPipelineStyle()
+                graph.edgeFlickController.syncState(previewPulse = false)
+                Snackbar.make(rootContainer, "Applied ${spec.title}", Snackbar.LENGTH_LONG)
+                    .setAction("Undo") {
+                        graph.store.updatePrefs { previousPrefs }
+                        rebuildUi()
+                        syncIconPipelineStyle()
+                        graph.edgeFlickController.syncState(previewPulse = false)
+                    }
+                    .show()
+            }
+
+            val lockedByPro = isProPreset && !hasProAccess
             val applyBtn = TextView(this).apply {
-                text = if (changes.isEmpty()) "Done" else "Apply ${spec.title}"
+                text = when {
+                    lockedByPro -> "Unlock ${spec.title} with Orbit Pro"
+                    changes.isEmpty() -> "Done"
+                    else -> "Apply ${spec.title}"
+                }
                 textSize = 14.5f
                 gravity = Gravity.CENTER
                 minHeight = dp(OrbitSpacing.MIN_TOUCH_DP)
@@ -798,27 +981,12 @@ class SettingsActivity : AppCompatActivity() {
                 setOnClickListener {
                     OrbitUi.haptic(this, HapticPreset.TAP)
                     sheet.dismiss()
-                    if (changes.isNotEmpty()) {
-                        val previousPrefs = graph.store.prefs.value
-                        graph.store.updatePrefs {
-                            SettingsPresetsEngine.apply(
-                                presetId = spec.id,
-                                current = it,
-                                hasOverlayPermission = hasOverlay,
-                                hasLocationPermission = hasLocation
-                            )
+                    if (lockedByPro) {
+                        openProSheet(highlight = OrbitProFeature.PRO_STARTER_PRESETS) {
+                            applyPresetNow()
                         }
-                        rebuildUi()
-                        syncIconPipelineStyle()
-                        graph.edgeFlickController.syncState(previewPulse = false)
-                        Snackbar.make(rootContainer, "Applied ${spec.title}", Snackbar.LENGTH_LONG)
-                            .setAction("Undo") {
-                                graph.store.updatePrefs { previousPrefs }
-                                rebuildUi()
-                                syncIconPipelineStyle()
-                                graph.edgeFlickController.syncState(previewPulse = false)
-                            }
-                            .show()
+                    } else if (changes.isNotEmpty()) {
+                        applyPresetNow()
                     }
                 }
             }
@@ -930,20 +1098,30 @@ class SettingsActivity : AppCompatActivity() {
             graph.store.updatePrefs { it.copy(showHomeLabels = on) }
         }
 
+        val hasThemePro = graph.proEntitlement.hasAccess(OrbitProFeature.CUSTOM_THEMES_AND_BLUR)
+        val shownAccent = if (hasThemePro) prefs.accentPaletteMode else AccentPaletteMode.SYSTEM_DYNAMIC
         ui.addActionRow(
             iconRes = R.drawable.ic_sparkle,
             title = "Accent Palette",
-            subtitle = prefs.accentPaletteMode.subtitle,
-            chipText = prefs.accentPaletteMode.displayName,
+            subtitle = shownAccent.subtitle,
+            chipText = shownAccent.displayName,
             chipAccent = true,
             pos = OrbitUi.SegmentPos.MIDDLE,
-            itemId = "appearance_accent_palette"
+            itemId = "appearance_accent_palette",
+            showProBadge = !hasThemePro
         ) {
-            SettingsUniversalPickersSheet.showAccentPaletteSheet(this, palette, prefs.accentPaletteMode) { chosen ->
-                graph.store.updatePrefs { it.copy(accentPaletteMode = chosen) }
-                OrbitTheme.configure(chosen, graph.store.prefs.value.wallpaperLabelContrast)
-                syncIconPipelineStyle()
-                rebuildUi()
+            fun openAccentPicker() {
+                SettingsUniversalPickersSheet.showAccentPaletteSheet(this, palette, prefs.accentPaletteMode) { chosen ->
+                    graph.store.updatePrefs { it.copy(accentPaletteMode = chosen) }
+                    OrbitTheme.configure(chosen, graph.store.prefs.value.wallpaperLabelContrast)
+                    syncIconPipelineStyle()
+                    rebuildUi()
+                }
+            }
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.CUSTOM_THEMES_AND_BLUR)) {
+                openProSheet(highlight = OrbitProFeature.CUSTOM_THEMES_AND_BLUR) { openAccentPicker() }
+            } else {
+                openAccentPicker()
             }
         }
 
@@ -958,7 +1136,12 @@ class SettingsActivity : AppCompatActivity() {
         ) {
             SettingsUniversalPickersSheet.showLabelContrastSheet(this, palette, prefs.wallpaperLabelContrast) { chosen ->
                 graph.store.updatePrefs { it.copy(wallpaperLabelContrast = chosen) }
-                OrbitTheme.configure(graph.store.prefs.value.accentPaletteMode, chosen)
+                val effectiveAccent = if (graph.proEntitlement.hasAccess(OrbitProFeature.CUSTOM_THEMES_AND_BLUR)) {
+                    graph.store.prefs.value.accentPaletteMode
+                } else {
+                    AccentPaletteMode.SYSTEM_DYNAMIC
+                }
+                OrbitTheme.configure(effectiveAccent, chosen)
                 rebuildUi()
             }
         }
@@ -996,19 +1179,28 @@ class SettingsActivity : AppCompatActivity() {
             rebuildUi()
         }
 
+        val shownBlurStyle = if (hasThemePro) prefs.blurStyle else BlurStyle.AUTO
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
             title = "Surface Blur Style",
-            subtitle = prefs.blurStyle.subtitle,
-            chipText = prefs.blurStyle.displayName.substringBefore(" ("),
+            subtitle = shownBlurStyle.subtitle,
+            chipText = shownBlurStyle.displayName.substringBefore(" ("),
             chipAccent = prefs.blurEnabled,
             pos = OrbitUi.SegmentPos.BOTTOM,
-            itemId = "appearance_blur_style"
+            itemId = "appearance_blur_style",
+            showProBadge = !hasThemePro
         ) {
-            val oemTier = OemCompatProfile.current(this).blurTier
-            SettingsUniversalPickersSheet.showBlurStyleSheet(this, palette, prefs.blurStyle, oemTier) { chosen ->
-                graph.store.updatePrefs { it.copy(blurStyle = chosen) }
-                rebuildUi()
+            fun openBlurPicker() {
+                val oemTier = OemCompatProfile.current(this).blurTier
+                SettingsUniversalPickersSheet.showBlurStyleSheet(this, palette, prefs.blurStyle, oemTier) { chosen ->
+                    graph.store.updatePrefs { it.copy(blurStyle = chosen) }
+                    rebuildUi()
+                }
+            }
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.CUSTOM_THEMES_AND_BLUR)) {
+                openProSheet(highlight = OrbitProFeature.CUSTOM_THEMES_AND_BLUR) { openBlurPicker() }
+            } else {
+                openBlurPicker()
             }
         }
     }
@@ -1182,7 +1374,8 @@ class SettingsActivity : AppCompatActivity() {
     private fun renderEdgeFlickSection(prefs: OrbitPrefs) {
         ui.addSectionHeader("Edge Flick Overlay (Over Any App)")
         val overlayGranted = Settings.canDrawOverlays(this)
-        ui.addSwitch(
+        addProSwitch(
+            feature = OrbitProFeature.EDGE_FLICK,
             iconRes = R.drawable.ic_chevron_right,
             title = "Edge Flick Overlay",
             subtitle = if (overlayGranted) {
@@ -1190,9 +1383,17 @@ class SettingsActivity : AppCompatActivity() {
             } else {
                 "Requires Display Over Other Apps permission to float over any app"
             },
-            checked = prefs.edgeFlickEnabled,
+            rawPrefEnabled = prefs.edgeFlickEnabled,
             pos = OrbitUi.SegmentPos.TOP,
-            itemId = "gestures_edge_flick_toggle"
+            itemId = "gestures_edge_flick_toggle",
+            onUnlockedEnable = {
+                graph.store.updatePrefs { it.copy(edgeFlickEnabled = true) }
+                if (!Settings.canDrawOverlays(this)) {
+                    openOverlayWithDisclosure()
+                } else {
+                    graph.edgeFlickController.syncState(previewPulse = true)
+                }
+            }
         ) { on ->
             graph.store.updatePrefs { it.copy(edgeFlickEnabled = on) }
             if (on && !Settings.canDrawOverlays(this)) {
@@ -1340,13 +1541,18 @@ class SettingsActivity : AppCompatActivity() {
             graph.edgeFlickController.syncState()
         }
 
-        ui.addSwitch(
+        addProSwitch(
+            feature = OrbitProFeature.EDGE_FLICK,
             iconRes = R.drawable.ic_next,
             title = "Flick-Up Cmd+Tab",
             subtitle = "Flick up or diagonally inward-up on the Edge pill to jump straight to your previous app",
-            checked = prefs.edgeFlickCmdTabEnabled,
+            rawPrefEnabled = prefs.edgeFlickCmdTabEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE,
-            itemId = "gestures_edge_cmd_tab"
+            itemId = "gestures_edge_cmd_tab",
+            onUnlockedEnable = {
+                graph.store.updatePrefs { it.copy(edgeFlickCmdTabEnabled = true) }
+                graph.edgeFlickController.syncState()
+            }
         ) { on ->
             graph.store.updatePrefs { it.copy(edgeFlickCmdTabEnabled = on) }
             graph.edgeFlickController.syncState()
@@ -1363,15 +1569,27 @@ class SettingsActivity : AppCompatActivity() {
             graph.store.updatePrefs { it.copy(clipboardIntentChipEnabled = on) }
         }
 
+        val hasEdgePro = graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)
         ui.addActionRow(
             iconRes = R.drawable.ic_open_in_new,
             title = "Preview Edge Panel",
             subtitle = "Open the floating Edge Panel right now to test Search, OTP & Clipboard",
             chipText = "Try Now",
             chipAccent = true,
-            pos = OrbitUi.SegmentPos.BOTTOM
+            pos = OrbitUi.SegmentPos.BOTTOM,
+            showProBadge = !hasEdgePro
         ) {
             OrbitUi.haptic(contentCol, HapticPreset.TAP)
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) {
+                openProSheet(highlight = OrbitProFeature.EDGE_FLICK) {
+                    if (Settings.canDrawOverlays(this)) {
+                        graph.edgeFlickController.openPanel(fromPreview = true)
+                    } else {
+                        openOverlayWithDisclosure()
+                    }
+                }
+                return@addActionRow
+            }
             if (Settings.canDrawOverlays(this)) {
                 graph.edgeFlickController.openPanel(fromPreview = true)
             } else {
@@ -1675,45 +1893,66 @@ class SettingsActivity : AppCompatActivity() {
         ) {
             placeAndLocationSheets.showPlaceCardsManagerSheet()
         }
-        ui.addSwitch(
+        addProSwitch(
+            feature = OrbitProFeature.PICKUP_RADAR,
             iconRes = R.drawable.ic_delivery,
             title = "Pickup & Locker Code Radar",
             subtitle = "Extract locker PINs, order pickup #s & flight gates into a 1-tap bright display card (2h TTL)",
-            checked = prefs.pickupRadarEnabled,
+            rawPrefEnabled = prefs.pickupRadarEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE,
-            itemId = "smartspace_pickup_radar"
+            itemId = "smartspace_pickup_radar",
+            onUnlockedEnable = {
+                graph.store.updatePrefs { it.copy(pickupRadarEnabled = true) }
+            }
         ) { on ->
             graph.store.updatePrefs { it.copy(pickupRadarEnabled = on) }
         }
-        ui.addSwitch(
+        addProSwitch(
+            feature = OrbitProFeature.GHOST_ACTIONS,
             iconRes = R.drawable.ic_flight,
             title = "Contextual Ghost Actions",
             subtitle = "Temporary 1-tap cards for travel events, connected headphones & Work Focus",
-            checked = prefs.ghostActionsEnabled,
+            rawPrefEnabled = prefs.ghostActionsEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE,
-            itemId = "smartspace_ghost_actions"
+            itemId = "smartspace_ghost_actions",
+            onUnlockedEnable = {
+                graph.store.updatePrefs { it.copy(ghostActionsEnabled = true) }
+            }
         ) { on ->
             graph.store.updatePrefs { it.copy(ghostActionsEnabled = on) }
         }
-        ui.addSwitch(
+        addProSwitch(
+            feature = OrbitProFeature.SMART_CHECK_IN,
             iconRes = R.drawable.ic_sparkle,
             title = "Smart Check-In",
             subtitle = "Quiet Yes/No strip below Smartspace only when high-confidence loose ends linger",
-            checked = prefs.smartCheckInEnabled,
+            rawPrefEnabled = prefs.smartCheckInEnabled,
             pos = OrbitUi.SegmentPos.BOTTOM,
-            itemId = "smartspace_smart_check_in"
+            itemId = "smartspace_smart_check_in",
+            onUnlockedEnable = {
+                graph.store.updatePrefs { it.copy(smartCheckInEnabled = true) }
+            }
         ) { on ->
             graph.store.updatePrefs { it.copy(smartCheckInEnabled = on) }
         }
 
         ui.addSectionHeader("Smart Parked Car (Zero GPS)")
-        ui.addSwitch(
+        val hasParkedPro = graph.proEntitlement.hasAccess(OrbitProFeature.SMART_PARKED_CAR)
+        addProSwitch(
+            feature = OrbitProFeature.SMART_PARKED_CAR,
             iconRes = R.drawable.ic_ride,
             title = "Auto-Detect Parked Car",
             subtitle = "Drops a Parked Card when your Car Bluetooth disconnects and clears on reconnect",
-            checked = prefs.parkedCarEnabled,
+            rawPrefEnabled = prefs.parkedCarEnabled,
             pos = OrbitUi.SegmentPos.TOP,
-            itemId = "smartspace_parked_car"
+            itemId = "smartspace_parked_car",
+            onUnlockedEnable = {
+                graph.store.updatePrefs { it.copy(parkedCarEnabled = true) }
+                if (!graph.parkedCarController.hasBluetoothPermission()) {
+                    openBluetoothWithDisclosure(alsoScan = false)
+                }
+                graph.parkedCarController.syncRegistration()
+            }
         ) { on ->
             graph.store.updatePrefs { it.copy(parkedCarEnabled = on) }
             if (on && !graph.parkedCarController.hasBluetoothPermission()) {
@@ -1727,8 +1966,13 @@ class SettingsActivity : AppCompatActivity() {
             subtitle = "Filter which paired Bluetooth device triggers Parked Car alerts",
             chipText = prefs.parkedCarDeviceName.ifBlank { "Auto-detect" },
             chipAccent = prefs.parkedCarDeviceName.isNotBlank(),
-            pos = OrbitUi.SegmentPos.MIDDLE
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            showProBadge = !hasParkedPro
         ) {
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_PARKED_CAR)) {
+                openProSheet(highlight = OrbitProFeature.SMART_PARKED_CAR)
+                return@addActionRow
+            }
             if (!graph.parkedCarController.hasBluetoothPermission()) {
                 openBluetoothWithDisclosure(alsoScan = false)
                 return@addActionRow
@@ -1774,15 +2018,23 @@ class SettingsActivity : AppCompatActivity() {
             subtitle = "Test level/pillar notes, photo snap, and meter alerts right now",
             chipText = "Drop",
             chipAccent = true,
-            pos = OrbitUi.SegmentPos.BOTTOM
+            pos = OrbitUi.SegmentPos.BOTTOM,
+            showProBadge = !hasParkedPro
         ) {
-            val deviceLabel = prefs.parkedCarDeviceName.ifBlank { "My Car" }
-            if (!prefs.parkedCarEnabled) {
-                graph.store.updatePrefs { it.copy(parkedCarEnabled = true) }
+            fun dropCardNow() {
+                val deviceLabel = graph.store.prefs.value.parkedCarDeviceName.ifBlank { "My Car" }
+                if (!graph.store.prefs.value.parkedCarEnabled) {
+                    graph.store.updatePrefs { it.copy(parkedCarEnabled = true) }
+                }
+                graph.parkedCarController.recordCarParked(deviceLabel)
+                Toast.makeText(this, "Parked card added to Smartspace & Feed", Toast.LENGTH_SHORT).show()
+                rebuildUi()
             }
-            graph.parkedCarController.recordCarParked(deviceLabel)
-            Toast.makeText(this, "Parked card added to Smartspace & Feed", Toast.LENGTH_SHORT).show()
-            rebuildUi()
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_PARKED_CAR)) {
+                openProSheet(highlight = OrbitProFeature.SMART_PARKED_CAR) { dropCardNow() }
+            } else {
+                dropCardNow()
+            }
         }
     }
 
@@ -1833,7 +2085,9 @@ class SettingsActivity : AppCompatActivity() {
             com.orbit.launcher.mindful.CompulsiveCheckDetector.MAX_DAILY_LIMIT_MINUTES
         )
         val limitLabel = com.orbit.launcher.mindful.CompulsiveCheckDetector.formatMinutes(effectiveLimit)
-        ui.addSwitch(
+        val hasAutoMindfulPro = graph.proEntitlement.hasAccess(OrbitProFeature.SMART_AUTO_MINDFUL)
+        addProSwitch(
+            feature = OrbitProFeature.SMART_AUTO_MINDFUL,
             iconRes = R.drawable.ic_shield,
             title = "Smart Auto-Mindful",
             subtitle = if (usageGranted) {
@@ -1841,9 +2095,20 @@ class SettingsActivity : AppCompatActivity() {
             } else {
                 "Auto-pause apps after $limitLabel+ spent in one app today — needs Usage Access"
             },
-            checked = prefs.compulsiveCheckGuardEnabled,
+            rawPrefEnabled = prefs.compulsiveCheckGuardEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE,
-            itemId = "focus_auto_mindful"
+            itemId = "focus_auto_mindful",
+            onUnlockedEnable = {
+                graph.store.updatePrefs { cur ->
+                    cur.copy(
+                        compulsiveCheckGuardEnabled = true,
+                        usageAccessEnabled = true
+                    )
+                }
+                if (!UsageAccessSource.hasPermission(this)) {
+                    UsageAccessSource.openSettings(this)
+                }
+            }
         ) { on ->
             graph.store.updatePrefs { cur ->
                 cur.copy(
@@ -1861,10 +2126,15 @@ class SettingsActivity : AppCompatActivity() {
             title = "Daily Single-App Limit",
             subtitle = "Trigger Mindful Pause once you spend this long in one app today (1h snooze if opened anyway)",
             chipText = limitLabel,
-            chipAccent = prefs.compulsiveCheckGuardEnabled,
+            chipAccent = hasAutoMindfulPro && prefs.compulsiveCheckGuardEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE,
-            itemId = "focus_auto_mindful_limit"
+            itemId = "focus_auto_mindful_limit",
+            showProBadge = !hasAutoMindfulPro
         ) {
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_AUTO_MINDFUL)) {
+                openProSheet(highlight = OrbitProFeature.SMART_AUTO_MINDFUL)
+                return@addActionRow
+            }
             val next = when (effectiveLimit) {
                 15 -> 30
                 30 -> 45
@@ -1931,13 +2201,17 @@ class SettingsActivity : AppCompatActivity() {
         ) {
             showWindDownScheduleSheet(prefs)
         }
-        ui.addSwitch(
+        addProSwitch(
+            feature = OrbitProFeature.DEPARTURE_CARD,
             iconRes = R.drawable.ic_ride,
             title = "Before You Leave Card",
             subtitle = "Morning unplug & 15m pre-event departure brief fusing battery, Watch/Buds, weather & Maps",
-            checked = prefs.departureCardEnabled,
+            rawPrefEnabled = prefs.departureCardEnabled,
             pos = OrbitUi.SegmentPos.BOTTOM,
-            itemId = "focus_departure_card"
+            itemId = "focus_departure_card",
+            onUnlockedEnable = {
+                graph.store.updatePrefs { it.copy(departureCardEnabled = true) }
+            }
         ) { on ->
             graph.store.updatePrefs { it.copy(departureCardEnabled = on) }
         }
@@ -2527,17 +2801,29 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun renderBackupPage(prefs: OrbitPrefs) {
+        val entitlement = graph.proEntitlement.entitlement.value
+        val privateNotesCount = graph.store.notes.value.count { it.isPrivate }
+        val hasExistingVaultItems = prefs.hiddenApps.isNotEmpty() || privateNotesCount > 0
+        val canOpenVault = graph.proEntitlement.canOpenPrivateVault(hasExistingVaultItems)
+
         ui.addSectionHeader("Private Vault, Snippets & Quiet Digest")
         ui.addActionRow(
             iconRes = R.drawable.ic_lock,
             title = "Open Private Vault",
-            subtitle = "Biometric-locked hidden apps (${prefs.hiddenApps.size}) & private notes (${graph.store.notes.value.count { it.isPrivate }})",
+            subtitle = "Biometric-locked hidden apps (${prefs.hiddenApps.size}) & private notes ($privateNotesCount)",
             chipText = "Unlock",
             chipAccent = true,
             pos = OrbitUi.SegmentPos.TOP,
-            itemId = "backup_private_vault"
+            itemId = "backup_private_vault",
+            showProBadge = !canOpenVault
         ) {
-            privateVaultController.requestUnlock()
+            if (canOpenVault) {
+                privateVaultController.requestUnlock()
+            } else {
+                openProSheet(highlight = OrbitProFeature.PRIVATE_VAULT) {
+                    privateVaultController.requestUnlock()
+                }
+            }
         }
         ui.addActionRow(
             iconRes = R.drawable.ic_note,
@@ -2550,13 +2836,17 @@ class SettingsActivity : AppCompatActivity() {
         ) {
             SnippetManagerSheet.show(this, palette, graph.store)
         }
-        ui.addSwitch(
+        addProSwitch(
+            feature = OrbitProFeature.CATCH_UP_CAPSULE,
             iconRes = R.drawable.ic_sparkle,
             title = "Catch-Up Capsule (Focus Digest)",
             subtitle = "Group non-urgent alerts in Feed during Work/Evening Focus while VIPs & OTPs punch through",
-            checked = prefs.catchUpCapsuleEnabled,
+            rawPrefEnabled = prefs.catchUpCapsuleEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE,
-            itemId = "backup_catch_up_capsule"
+            itemId = "backup_catch_up_capsule",
+            onUnlockedEnable = {
+                graph.store.updatePrefs { it.copy(catchUpCapsuleEnabled = true) }
+            }
         ) { on ->
             graph.store.updatePrefs { it.copy(catchUpCapsuleEnabled = on) }
         }
@@ -2577,6 +2867,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        val hasExportPro = graph.proEntitlement.hasAccess(OrbitProFeature.BACKUP_EXPORT)
         ui.addSectionHeader("Backup & Restore")
         ui.addActionRow(
             iconRes = R.drawable.ic_share,
@@ -2585,9 +2876,16 @@ class SettingsActivity : AppCompatActivity() {
             chipText = "Export",
             chipAccent = true,
             pos = OrbitUi.SegmentPos.TOP,
-            itemId = "backup_export"
+            itemId = "backup_export",
+            showProBadge = !hasExportPro
         ) {
-            exportBackupLauncher.launch("orbit-backup.orbit.json")
+            if (!graph.proEntitlement.hasAccess(OrbitProFeature.BACKUP_EXPORT)) {
+                openProSheet(highlight = OrbitProFeature.BACKUP_EXPORT) {
+                    exportBackupLauncher.launch("orbit-backup.orbit.json")
+                }
+            } else {
+                exportBackupLauncher.launch("orbit-backup.orbit.json")
+            }
         }
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
@@ -2599,6 +2897,18 @@ class SettingsActivity : AppCompatActivity() {
             itemId = "backup_restore"
         ) {
             importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+        }
+
+        ui.addSectionHeader("Orbit Pro Membership")
+        ui.addProHubCard(
+            entitlement = entitlement,
+            itemId = "pro_membership"
+        ) {
+            if (entitlement.tier == ProTier.PRO_ANNUAL && OrbitCapabilities.isPlayEdition) {
+                OrbitProSheet.openManageSubscriptions(this)
+            } else {
+                openProSheet()
+            }
         }
     }
 
@@ -2741,5 +3051,6 @@ class SettingsActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_INITIAL_PAGE = "orbit_initial_page"
+        const val EXTRA_PRO_HIGHLIGHT = "orbit_pro_highlight"
     }
 }

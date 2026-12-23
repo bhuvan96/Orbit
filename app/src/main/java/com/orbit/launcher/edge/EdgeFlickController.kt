@@ -124,7 +124,8 @@ class EdgeFlickController(
 
         val prefs = graph.store.prefs.value
         val canDraw = Settings.canDrawOverlays(appContext)
-        if (!prefs.edgeFlickEnabled || !canDraw || windowManager == null) {
+        val hasEdgePro = graph.proEntitlement.hasAccess(com.orbit.launcher.billing.OrbitProFeature.EDGE_FLICK)
+        if (!prefs.edgeFlickEnabled || !hasEdgePro || !canDraw || windowManager == null) {
             teardown()
             return
         }

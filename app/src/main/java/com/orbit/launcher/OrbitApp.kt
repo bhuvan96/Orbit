@@ -5,6 +5,9 @@ import android.appwidget.AppWidgetManager
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppLauncher
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.billing.OrbitBillingManager
+import com.orbit.launcher.billing.OrbitProFeature
+import com.orbit.launcher.billing.ProEntitlementManager
 import com.orbit.launcher.edge.EdgeFlickController
 import com.orbit.launcher.edge.EdgeHandleConfig
 import com.orbit.launcher.core.NoteAttachmentStore
@@ -37,6 +40,7 @@ import com.orbit.launcher.widgets.OrbitWidgetHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -44,6 +48,8 @@ import kotlinx.coroutines.launch
 class AppGraph(app: Application) {
     val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val store = OrbitStore(app)
+    val proEntitlement = ProEntitlementManager(store, processScope)
+    val billingManager = OrbitBillingManager(app, proEntitlement, processScope)
     val catalog = AppCatalog(app)
     val shortcutSearchProvider = ShortcutSearchProvider(app, catalog)
     @Volatile
@@ -72,13 +78,15 @@ class AppGraph(app: Application) {
     val audioOutputSource = AudioOutputSource(app)
     val localSignalsSource = LocalSystemSignalsSource(app)
     val compulsiveCheckDetector = CompulsiveCheckDetector()
-    val parkedCarController = ParkedCarController(app, store)
+    val parkedCarController = ParkedCarController(app, store) {
+        proEntitlement.hasAccess(OrbitProFeature.SMART_PARKED_CAR)
+    }
     val mindfulTimer = MindfulTimerManager(
         context = app,
         autoReturnHomeProvider = { store.prefs.value.mindfulAutoReturnHome },
         mindfulPackagesProvider = {
             val prefs = store.prefs.value
-            if (prefs.compulsiveCheckGuardEnabled) {
+            if (prefs.compulsiveCheckGuardEnabled && proEntitlement.hasAccess(OrbitProFeature.SMART_AUTO_MINDFUL)) {
                 prefs.mindfulPackages + compulsiveCheckDetector.activePackages()
             } else {
                 prefs.mindfulPackages
@@ -102,7 +110,8 @@ class AppGraph(app: Application) {
         mindfulTimer = mindfulTimer,
         context = app,
         clipboardVault = clipboardVault,
-        screenshotRadarSource = screenshotRadarSource
+        screenshotRadarSource = screenshotRadarSource,
+        proAccessProvider = { feature -> proEntitlement.hasAccess(feature) }
     )
     val screenshotWatcher = ScreenshotWatcher(app) { store.prefs.value }
     val onlineFeaturesEngine = OnlineFeaturesEngine(app, store)
@@ -143,6 +152,8 @@ class OrbitApp : Application() {
             g.catalog.start()
             g.processScope.launch {
                 g.store.awaitLoaded()
+                g.proEntitlement.refreshEffectiveState()
+                g.billingManager.initializeOnAppStart()
                 g.parkedCarController.cleanupOrphanedPhotosIfCleared()
                 if (OrbitCapabilities.canUseScreenshotStorage) {
                     launch {
@@ -161,8 +172,8 @@ class OrbitApp : Application() {
                     }
                 }
                 launch {
-                    g.store.prefs
-                        .map { p ->
+                    combine(
+                        g.store.prefs.map { p ->
                             EdgeHandleConfig(
                                 enabled = p.edgeFlickEnabled,
                                 side = p.edgeFlickSide,
@@ -172,13 +183,17 @@ class OrbitApp : Application() {
                                 hideInLandscape = p.edgeFlickHideInLandscape,
                                 pinnedApps = p.edgeFlickPinnedApps
                             )
-                        }
+                        },
+                        g.proEntitlement.entitlement.map { it.isPro }
+                    ) { config, isPro -> config to isPro }
                         .distinctUntilChanged()
                         .collect { g.edgeFlickController.syncState(previewPulse = false) }
                 }
                 launch {
-                    g.store.prefs
-                        .map { p -> p.parkedCarEnabled to p.parkedCarDeviceName }
+                    combine(
+                        g.store.prefs.map { p -> p.parkedCarEnabled to p.parkedCarDeviceName },
+                        g.proEntitlement.entitlement.map { it.isPro }
+                    ) { parkedCfg, isPro -> parkedCfg to isPro }
                         .distinctUntilChanged()
                         .collect { g.parkedCarController.syncRegistration() }
                 }
@@ -187,7 +202,9 @@ class OrbitApp : Application() {
                         var compulsiveObserverRegistered = false
                         val compulsiveObserver: (String) -> Unit = { pkg ->
                             val p = g.store.prefs.value
-                            if (p.compulsiveCheckGuardEnabled) {
+                            if (p.compulsiveCheckGuardEnabled &&
+                                g.proEntitlement.hasAccess(OrbitProFeature.SMART_AUTO_MINDFUL)
+                            ) {
                                 g.compulsiveCheckDetector.recordForeground(
                                     newPackage = pkg,
                                     nowMs = System.currentTimeMillis(),
@@ -200,8 +217,10 @@ class OrbitApp : Application() {
                                 )
                             }
                         }
-                        g.store.prefs
-                            .map { it.compulsiveCheckGuardEnabled }
+                        combine(
+                            g.store.prefs.map { it.compulsiveCheckGuardEnabled },
+                            g.proEntitlement.entitlement.map { it.isPro }
+                        ) { enabled, isPro -> enabled && isPro }
                             .distinctUntilChanged()
                             .collect { enabled ->
                                 if (enabled && !compulsiveObserverRegistered) {

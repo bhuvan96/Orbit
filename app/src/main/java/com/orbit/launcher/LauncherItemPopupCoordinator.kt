@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.view.View
 import android.widget.Toast
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.billing.OrbitProFeature
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitLayout
@@ -48,7 +49,8 @@ internal class LauncherItemPopupCoordinator(
     private val widgetCoordinator: LauncherWidgetCoordinator,
     private val obtainHomePageView: (HomePage, Int) -> HomeCockpitView,
     private val updateLayoutWithEditUndo: ((OrbitLayout) -> OrbitLayout) -> Unit,
-    private val startTapToMove: (PendingTapToMove) -> Unit
+    private val startTapToMove: (PendingTapToMove) -> Unit,
+    private val onProUpgradeRequired: ((OrbitProFeature) -> Unit)? = null
 ) {
 
     fun showItemPopup(
@@ -122,6 +124,10 @@ internal class LauncherItemPopupCoordinator(
                     onToggleLargeFolder = {
                         if (isDock) {
                             Toast.makeText(context, "Move folder to Home to expand to 2×2", Toast.LENGTH_SHORT).show()
+                        } else if (!item.isLargeFolder &&
+                            !graph.proEntitlement.hasAccess(OrbitProFeature.SMART_AND_LARGE_FOLDERS)
+                        ) {
+                            onProUpgradeRequired?.invoke(OrbitProFeature.SMART_AND_LARGE_FOLDERS)
                         } else {
                             val prefs = graph.store.prefs.value
                             updateLayoutWithEditUndo { cur ->

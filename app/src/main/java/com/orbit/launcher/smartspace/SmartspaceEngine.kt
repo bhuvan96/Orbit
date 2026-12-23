@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.orbit.launcher.billing.OrbitProFeature
 import com.orbit.launcher.core.ActiveContextModes
 import com.orbit.launcher.core.ContextModeEngine
 import com.orbit.launcher.core.FocusMode
@@ -258,8 +259,21 @@ class SmartspaceEngine(
     val mindfulTimer: MindfulTimerManager? = null,
     private val context: Context? = null,
     private val clipboardVault: ClipboardVault? = null,
-    private val screenshotRadarSource: ScreenshotRadarSource? = null
+    private val screenshotRadarSource: ScreenshotRadarSource? = null,
+    private val proAccessProvider: (OrbitProFeature) -> Boolean = { true }
 ) {
+    private fun effectivePrefs(raw: OrbitPrefs): OrbitPrefs = raw.copy(
+        parkedCarEnabled = raw.parkedCarEnabled && proAccessProvider(OrbitProFeature.SMART_PARKED_CAR),
+        pickupRadarEnabled = raw.pickupRadarEnabled && proAccessProvider(OrbitProFeature.PICKUP_RADAR),
+        ghostActionsEnabled = raw.ghostActionsEnabled && proAccessProvider(OrbitProFeature.GHOST_ACTIONS),
+        departureCardEnabled = raw.departureCardEnabled && proAccessProvider(OrbitProFeature.DEPARTURE_CARD),
+        smartCheckInEnabled = raw.smartCheckInEnabled && proAccessProvider(OrbitProFeature.SMART_CHECK_IN),
+        catchUpCapsuleEnabled = raw.catchUpCapsuleEnabled && proAccessProvider(OrbitProFeature.CATCH_UP_CAPSULE)
+    )
+
+    fun refreshEntitlement() {
+        clockTick.value = System.currentTimeMillis()
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val clockTick = MutableStateFlow(System.currentTimeMillis())
@@ -385,7 +399,7 @@ class SmartspaceEngine(
 
     private fun refreshRecentAppForegroundIfPermitted() {
         val ctx = context ?: return
-        if (!store.prefs.value.smartCheckInEnabled) return
+        if (!effectivePrefs(store.prefs.value).smartCheckInEnabled) return
         if (!UsageAccessSource.hasPermission(ctx)) {
             if (recentAppForegroundMs.value.isNotEmpty()) {
                 recentAppForegroundMs.value = emptyMap()
@@ -419,6 +433,7 @@ class SmartspaceEngine(
 
         if (fix != null &&
             prefs.onlineFeaturesEnabled &&
+            proAccessProvider(OrbitProFeature.UNLIMITED_PLACE_CARDS) &&
             placeList.any { it.enabled && it.matchAnyBranchOnline }
         ) {
             val nowMs = System.currentTimeMillis()
@@ -515,16 +530,17 @@ class SmartspaceEngine(
         if (active) {
             audioOutputSource.setMediaDiscoveryActive(media != null)
         }
+        val gatedPrefs = effectivePrefs(prefs)
         val audioConnected = audioOut.activeKind != AudioRouteKind.PHONE || bt.isNotEmpty()
         val effectiveFocus = ContextModeEngine.evaluate(
-            prefs = prefs,
+            prefs = gatedPrefs,
             nowMs = nowMs,
             audioConnected = audioConnected,
             calendarEvents = events
         ).effectiveFocusMode
         scheduleNextBoundary(
             nowMs = nowMs,
-            prefs = prefs,
+            prefs = gatedPrefs,
             notifs = notifs,
             events = events,
             mindful = mindful,
@@ -540,7 +556,7 @@ class SmartspaceEngine(
         )
         SmartspacePrioritizer.buildCards(
             nowMs = nowMs,
-            prefs = prefs,
+            prefs = gatedPrefs,
             notifSnapshot = notifs,
             calendarEvents = events,
             media = media,
@@ -567,7 +583,11 @@ class SmartspaceEngine(
             freshScreenshot = ctxSignals.freshScreenshot,
             dismissedGhostIds = ctxSignals.dismissedGhostIds,
             navMemory = ctxSignals.navMemory,
-            nearbyBrandHit = ctxSignals.nearbyBrandHit
+            nearbyBrandHit = if (proAccessProvider(OrbitProFeature.UNLIMITED_PLACE_CARDS)) {
+                ctxSignals.nearbyBrandHit
+            } else {
+                null
+            }
         )
     }.stateIn(
         scope = scope,
@@ -580,11 +600,12 @@ class SmartspaceEngine(
         combine(store.notes, calendarSource.events, contextModes, ::Triple),
         combine(store.smartCheckInState, recentAppForegroundMs, clockTick, ::Triple)
     ) { (prefs, notifs, parkedCar), (notes, events, ctxModes), (snoozeState, recentFg, _) ->
+        val gatedPrefs = effectivePrefs(prefs)
         val nowMs = System.currentTimeMillis()
         val livePkgs = notifs.liveActivities.mapTo(HashSet()) { it.packageName }
         scheduleNextCheckInBoundary(
             nowMs = nowMs,
-            prefs = prefs,
+            prefs = gatedPrefs,
             parkedCar = parkedCar,
             notifs = notifs,
             liveActivityPackages = livePkgs,
@@ -592,7 +613,7 @@ class SmartspaceEngine(
             snoozeState = snoozeState
         )
         SmartCheckInEngine.evaluate(
-            prefs = prefs,
+            prefs = gatedPrefs,
             nowMs = nowMs,
             parkedCar = parkedCar,
             notifications = notifs.notifications,
@@ -613,7 +634,7 @@ class SmartspaceEngine(
     fun onActive() {
         active = true
         checkInResumed = true
-        val prefs = store.prefs.value
+        val prefs = effectivePrefs(store.prefs.value)
         if (prefs.smartspaceShowCalendar ||
             prefs.departureCardEnabled ||
             (prefs.instantPlaceCardsEnabled && store.placeCards.value.isNotEmpty()) ||

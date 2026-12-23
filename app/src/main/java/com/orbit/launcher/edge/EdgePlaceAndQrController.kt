@@ -274,7 +274,22 @@ internal class EdgePlaceAndQrController(
         val defaultName = resolvedAppLabel.ifBlank { "" }
         val passiveFix = InstantPlaceCardEngine.readPassiveLocation(host.appContext)
         val hasFine = InstantPlaceCardEngine.hasFineLocationPermission(host.appContext)
-        var matchAnyBranch = host.graph.store.prefs.value.onlineFeaturesEnabled
+        val hasUnlimitedPlaces = host.graph.proEntitlement.hasAccess(
+            com.orbit.launcher.billing.OrbitProFeature.UNLIMITED_PLACE_CARDS
+        )
+        var matchAnyBranch = host.graph.store.prefs.value.onlineFeaturesEnabled && hasUnlimitedPlaces
+
+        fun openProUpgradeForPlaces() {
+            host.dismissOverlay(true)
+            val intent = android.content.Intent(host.appContext, com.orbit.launcher.SettingsActivity::class.java).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(
+                    com.orbit.launcher.SettingsActivity.EXTRA_PRO_HIGHLIGHT,
+                    com.orbit.launcher.billing.OrbitProFeature.UNLIMITED_PLACE_CARDS.id
+                )
+            }
+            runCatching { host.appContext.startActivity(intent) }
+        }
 
         val headerRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -375,7 +390,11 @@ internal class EdgePlaceAndQrController(
             setPadding(dp(9), dp(5), dp(9), dp(5))
         }
         fun renderAnyBranchChip() {
-            anyBranchChip.text = if (matchAnyBranch) "Any Branch: ON" else "Any Branch: OFF"
+            anyBranchChip.text = when {
+                matchAnyBranch -> "Any Branch: ON"
+                hasUnlimitedPlaces -> "Any Branch: OFF"
+                else -> "Any Branch • PRO"
+            }
             anyBranchChip.setTextColor(if (matchAnyBranch) palette.onPrimaryContainer else palette.onSurfaceVariant)
             anyBranchChip.background = OrbitUi.rippleCard(
                 if (matchAnyBranch) palette.primaryContainer else palette.surfaceContainerHighest,
@@ -386,6 +405,10 @@ internal class EdgePlaceAndQrController(
         renderAnyBranchChip()
         anyBranchChip.setOnClickListener {
             OrbitUi.haptic(it, HapticPreset.TICK)
+            if (!hasUnlimitedPlaces) {
+                openProUpgradeForPlaces()
+                return@setOnClickListener
+            }
             matchAnyBranch = !matchAnyBranch
             renderAnyBranchChip()
         }
@@ -447,11 +470,15 @@ internal class EdgePlaceAndQrController(
             return row
         }
 
+        val existingCards = host.graph.store.placeCards.value
         val existingCard = InstantPlaceCardEngine.findExistingCardForQuickSave(
-            cards = host.graph.store.placeCards.value,
+            cards = existingCards,
             targetPackage = cleanPkg,
             placeName = defaultName
         )
+        fun canCreateAnotherCard(): Boolean =
+            host.graph.proEntitlement.canAddPlaceCard(existingCards.size)
+
         if (existingCard != null && passiveFix != null) {
             bodyCol.addView(
                 buildActionOptionRow(
@@ -478,6 +505,10 @@ internal class EdgePlaceAndQrController(
                     subtitle = "Saves current screen offline • No Google Photos clutter",
                     highlight = existingCard == null
                 ) {
+                    if (!canCreateAnotherCard()) {
+                        openProUpgradeForPlaces()
+                        return@buildActionOptionRow
+                    }
                     val chosenName = currentPlaceName()
                     host.dismissOverlay(true)
                     host.savePlaceCaptureScreen(chosenName, cleanPkg, matchAnyBranch)
@@ -501,6 +532,10 @@ internal class EdgePlaceAndQrController(
                         title = "Shortcut: $scLabel",
                         subtitle = "Jumps directly via ${resolvedAppLabel.ifBlank { cleanPkg }} shortcut"
                     ) {
+                        if (!canCreateAnotherCard()) {
+                            openProUpgradeForPlaces()
+                            return@buildActionOptionRow
+                        }
                         val chosenName = currentPlaceName()
                         host.dismissOverlay(true)
                         host.savePlaceAppOrShortcut(chosenName, cleanPkg, sc.id, scLabel, matchAnyBranch)
@@ -518,6 +553,10 @@ internal class EdgePlaceAndQrController(
                     title = "Open ${resolvedAppLabel.ifBlank { cleanPkg }}",
                     subtitle = "1-tap launch whenever you're nearby"
                 ) {
+                    if (!canCreateAnotherCard()) {
+                        openProUpgradeForPlaces()
+                        return@buildActionOptionRow
+                    }
                     val chosenName = currentPlaceName()
                     host.dismissOverlay(true)
                     host.savePlaceAppOrShortcut(chosenName, cleanPkg, "", "", matchAnyBranch)

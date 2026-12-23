@@ -68,74 +68,85 @@ object SettingsPresetsEngine {
         )
     )
 
+    fun isProPreset(presetId: StarterPresetId): Boolean =
+        presetId == StarterPresetId.FOCUS_CALM || presetId == StarterPresetId.POWER_COCKPIT
+
     fun apply(
         presetId: StarterPresetId,
         current: OrbitPrefs,
         hasOverlayPermission: Boolean = true,
-        hasLocationPermission: Boolean = true
-    ): OrbitPrefs = when (presetId) {
-        StarterPresetId.CLEAN_ORBIT -> current.copy(
-            gridColumns = 4,
-            gridRows = 4,
-            themedIcons = false,
-            autoMonochrome = false,
-            showHomeLabels = true,
-            blurEnabled = true,
-            blurStyle = BlurStyle.AUTO,
-            accentPaletteMode = AccentPaletteMode.SYSTEM_DYNAMIC,
-            wallpaperLabelContrast = WallpaperLabelContrast.AUTO,
-            wallpaperParallaxEnabled = true,
-            smartspacePosition = SmartspacePosition.TOP,
-            focusMode = FocusMode.ALL,
-            contextWindDownEnabled = false
-        )
+        hasLocationPermission: Boolean = true,
+        hasProAccess: Boolean = true
+    ): OrbitPrefs {
+        if (!hasProAccess && isProPreset(presetId)) {
+            return current
+        }
+        return when (presetId) {
+            StarterPresetId.CLEAN_ORBIT -> current.copy(
+                gridColumns = 4,
+                gridRows = 4,
+                themedIcons = false,
+                autoMonochrome = false,
+                showHomeLabels = true,
+                blurEnabled = true,
+                blurStyle = BlurStyle.AUTO,
+                accentPaletteMode = AccentPaletteMode.SYSTEM_DYNAMIC,
+                wallpaperLabelContrast = WallpaperLabelContrast.AUTO,
+                wallpaperParallaxEnabled = true,
+                smartspacePosition = SmartspacePosition.TOP,
+                focusMode = FocusMode.ALL,
+                contextWindDownEnabled = false
+            )
 
-        StarterPresetId.COMPACT_ONE_HAND -> current.copy(
-            gridColumns = 4,
-            gridRows = 5,
-            showHomeLabels = true,
-            blurEnabled = true,
-            blurStyle = BlurStyle.AUTO,
-            smartspacePosition = SmartspacePosition.BOTTOM,
-            hapticsEnabled = true,
-            hapticIntensity = HapticIntensity.LIGHT
-        )
+            StarterPresetId.COMPACT_ONE_HAND -> current.copy(
+                gridColumns = 4,
+                gridRows = 5,
+                showHomeLabels = true,
+                blurEnabled = true,
+                blurStyle = BlurStyle.AUTO,
+                smartspacePosition = SmartspacePosition.BOTTOM,
+                hapticsEnabled = true,
+                hapticIntensity = HapticIntensity.LIGHT
+            )
 
-        StarterPresetId.FOCUS_CALM -> current.copy(
-            themedIcons = true,
-            autoMonochrome = true,
-            showHomeLabels = false,
-            blurEnabled = true,
-            focusMode = FocusMode.WORK,
-            contextWindDownEnabled = true,
-            catchUpCapsuleEnabled = true
-        )
+            StarterPresetId.FOCUS_CALM -> current.copy(
+                themedIcons = true,
+                autoMonochrome = true,
+                showHomeLabels = false,
+                blurEnabled = true,
+                focusMode = FocusMode.WORK,
+                contextWindDownEnabled = true,
+                catchUpCapsuleEnabled = if (hasProAccess) true else current.catchUpCapsuleEnabled
+            )
 
-        StarterPresetId.POWER_COCKPIT -> current.copy(
-            gridColumns = 5,
-            gridRows = 5,
-            showHomeLabels = true,
-            blurEnabled = true,
-            edgeFlickEnabled = if (hasOverlayPermission) true else current.edgeFlickEnabled,
-            clipboardIntentChipEnabled = true,
-            instantPlaceCardsEnabled = if (hasLocationPermission) true else current.instantPlaceCardsEnabled,
-            pickupRadarEnabled = true,
-            departureCardEnabled = true,
-            ghostActionsEnabled = true
-        )
+            StarterPresetId.POWER_COCKPIT -> current.copy(
+                gridColumns = 5,
+                gridRows = 5,
+                showHomeLabels = true,
+                blurEnabled = true,
+                edgeFlickEnabled = if (hasOverlayPermission && hasProAccess) true else current.edgeFlickEnabled,
+                clipboardIntentChipEnabled = true,
+                instantPlaceCardsEnabled = if (hasLocationPermission) true else current.instantPlaceCardsEnabled,
+                pickupRadarEnabled = if (hasProAccess) true else current.pickupRadarEnabled,
+                departureCardEnabled = if (hasProAccess) true else current.departureCardEnabled,
+                ghostActionsEnabled = if (hasProAccess) true else current.ghostActionsEnabled
+            )
+        }
     }
 
     fun describeChanges(
         presetId: StarterPresetId,
         current: OrbitPrefs,
         hasOverlayPermission: Boolean = true,
-        hasLocationPermission: Boolean = true
+        hasLocationPermission: Boolean = true,
+        hasProAccess: Boolean = true
     ): List<PresetChange> {
         val next = apply(
             presetId = presetId,
             current = current,
             hasOverlayPermission = hasOverlayPermission,
-            hasLocationPermission = hasLocationPermission
+            hasLocationPermission = hasLocationPermission,
+            hasProAccess = hasProAccess
         )
         val changes = ArrayList<PresetChange>()
 

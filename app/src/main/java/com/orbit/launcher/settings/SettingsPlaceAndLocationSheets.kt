@@ -14,6 +14,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.orbit.launcher.AppGraph
 import com.orbit.launcher.R
+import com.orbit.launcher.billing.OrbitProFeature
+import com.orbit.launcher.billing.OrbitProSkus
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.OrbitPalette
@@ -50,6 +52,7 @@ internal class SettingsPlaceAndLocationSheets(
         fun pickPlacePassImage(onPicked: (Uri) -> Unit)
         fun resolveAppLabel(key: AppKey): String?
         fun rebuildUi()
+        fun openProUpgrade(feature: OrbitProFeature, onUnlocked: () -> Unit)
     }
 
     private fun dp(v: Int): Int = host.activity.dp(v)
@@ -65,19 +68,30 @@ internal class SettingsPlaceAndLocationSheets(
             title = "Instant Place Cards",
             subtitle = "Zero-GPS unlock check using OS passive location + Calendar events"
         ) { dialog, col ->
+            val canAddMore = graph.proEntitlement.canAddPlaceCard(currentCards.size)
             col.addView(
                 OrbitUi.sheetActionRow(
                     context = activity,
                     palette = palette,
                     iconRes = R.drawable.ic_add,
-                    title = "Add Place Card",
-                    subtitle = "Save current location or Calendar keywords + App / QR / Pass Image",
+                    title = if (canAddMore) "Add Place Card" else "Add Place Card • PRO",
+                    subtitle = if (canAddMore) {
+                        "Save current location or Calendar keywords + App / QR / Pass Image"
+                    } else {
+                        "Free includes up to ${OrbitProSkus.FREE_PLACE_CARD_LIMIT} cards — unlock Orbit Pro for unlimited places"
+                    },
                     pos = OrbitUi.SegmentPos.SINGLE,
                     tintPrimary = true,
                     bottomMarginDp = if (currentCards.isEmpty()) 0 else 10
                 ) {
                     dialog.dismiss()
-                    showAddPlaceCardDialog()
+                    if (canAddMore) {
+                        showAddPlaceCardDialog()
+                    } else {
+                        host.openProUpgrade(OrbitProFeature.UNLIMITED_PLACE_CARDS) {
+                            showAddPlaceCardDialog()
+                        }
+                    }
                 }
             )
 
@@ -145,6 +159,15 @@ internal class SettingsPlaceAndLocationSheets(
                                         }
                                         2 -> {
                                             val nextOnline = !card.matchAnyBranchOnline
+                                            if (nextOnline && !graph.proEntitlement.hasAccess(OrbitProFeature.UNLIMITED_PLACE_CARDS)) {
+                                                dialog.dismiss()
+                                                host.openProUpgrade(OrbitProFeature.UNLIMITED_PLACE_CARDS) {
+                                                    graph.store.upsertPlaceCard(card.copy(matchAnyBranchOnline = true))
+                                                    host.rebuildUi()
+                                                    showPlaceCardsManagerSheet()
+                                                }
+                                                return@setItems
+                                            }
                                             graph.store.upsertPlaceCard(card.copy(matchAnyBranchOnline = nextOnline))
                                             if (nextOnline && !graph.store.prefs.value.onlineFeaturesEnabled) {
                                                 Toast.makeText(activity, "Enable Online Features in Permissions for Any Branch check", Toast.LENGTH_LONG).show()

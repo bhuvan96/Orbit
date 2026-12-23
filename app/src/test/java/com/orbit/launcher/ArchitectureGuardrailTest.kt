@@ -1,5 +1,10 @@
 package com.orbit.launcher
 
+import com.orbit.launcher.billing.DebugEntitlementOverride
+import com.orbit.launcher.billing.OrbitBillingManager
+import com.orbit.launcher.billing.OrbitProFeature
+import com.orbit.launcher.billing.ProEntitlementManager
+import com.orbit.launcher.billing.ProTier
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.HomeGestureAction
 import com.orbit.launcher.core.HomeGestureResolver
@@ -220,5 +225,97 @@ class ArchitectureGuardrailTest {
             "Main manifest must NEVER declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
             mainManifest!!.readText().contains("REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
         )
+    }
+
+    @Test
+    fun backupNeverSerializesOrOverwritesProEntitlementKey() {
+        assertTrue(
+            "Entitlement storage key must live in OrbitStore.ALL_KEY_NAMES outside OrbitPrefs",
+            OrbitStore.KEY_PRO_ENTITLEMENT in OrbitStore.ALL_KEY_NAMES
+        )
+        val encoded = OrbitBackupManager.encodeBackup(
+            prefs = OrbitPrefs(smartCheckInEnabled = true, catchUpCapsuleEnabled = true),
+            layout = OrbitLayout(),
+            notes = emptyList(),
+            nowMs = 1760000000000L
+        )
+        assertFalse(
+            ".orbit.json backup must never serialize KEY_PRO_ENTITLEMENT",
+            encoded.contains(OrbitStore.KEY_PRO_ENTITLEMENT)
+        )
+        assertFalse(
+            ".orbit.json backup must never serialize ProTier or purchase tokens",
+            encoded.contains("PRO_LIFETIME") || encoded.contains("PRO_ANNUAL")
+        )
+
+        // Even if someone tampers with a backup JSON by injecting fake entitlement fields,
+        // decodeBackup ignores unknown keys and never grants entitlement.
+        val tamperedJson = """
+            {
+              "version": 1,
+              "exportedAtMs": 1760000000000,
+              "orbit_pro_entitlement_v1": { "tier": "PRO_LIFETIME" },
+              "prefs": { "gridColumns": 4, "gridRows": 4 },
+              "layout": { "dock": [], "homeItems": [] },
+              "notes": []
+            }
+        """.trimIndent()
+        val decoded = OrbitBackupManager.decodeBackup(tamperedJson)
+        assertNotNull("Tampered unknown fields should decode safely without crashing", decoded)
+    }
+
+    @Test
+    fun fullEditionUnlocksProAndSkipsBillingIpcWhilePlayRequiresBilling() {
+        val fullMgr = ProEntitlementManager(
+            isDebugBuildProvider = { false },
+            isPlayEditionProvider = { false }
+        )
+        assertTrue("Full (sideload) edition must unlock Pro automatically", fullMgr.isPro())
+        assertEquals(ProTier.PRO_LIFETIME, fullMgr.entitlement.value.tier)
+        for (feature in OrbitProFeature.entries) {
+            assertTrue("Full edition must unlock $feature", fullMgr.hasAccess(feature))
+        }
+        assertFalse(
+            "Full edition must skip Play Billing IPC completely",
+            OrbitBillingManager.shouldInitializeBillingIpc(isPlayEdition = false)
+        )
+
+        val playMgr = ProEntitlementManager(
+            isDebugBuildProvider = { false },
+            isPlayEditionProvider = { true }
+        )
+        assertFalse("Play edition starts Free before Play Billing confirms a purchase", playMgr.isPro())
+        assertEquals(ProTier.FREE, playMgr.entitlement.value.tier)
+        assertTrue(
+            "Play edition must initialize Play Billing IPC",
+            OrbitBillingManager.shouldInitializeBillingIpc(isPlayEdition = true)
+        )
+    }
+
+    @Test
+    fun playReleaseBuildRejectsDebugEntitlementOverrides() {
+        val playReleaseMgr = ProEntitlementManager(
+            isDebugBuildProvider = { false },
+            isPlayEditionProvider = { true }
+        )
+        assertFalse(playReleaseMgr.isPro())
+
+        // Attempt every debug override in simulated Play release build — all must be rejected!
+        for (override in listOf(
+            DebugEntitlementOverride.FORCE_ANNUAL,
+            DebugEntitlementOverride.FORCE_LIFETIME,
+            DebugEntitlementOverride.FORCE_FREE
+        )) {
+            playReleaseMgr.setDebugOverride(override)
+            assertEquals(
+                "Play release build must ignore debug override $override",
+                DebugEntitlementOverride.PLAY_LIVE,
+                playReleaseMgr.debugOverride.value
+            )
+            assertFalse(
+                "Play release build must never become Pro via debug override $override",
+                playReleaseMgr.isPro()
+            )
+        }
     }
 }

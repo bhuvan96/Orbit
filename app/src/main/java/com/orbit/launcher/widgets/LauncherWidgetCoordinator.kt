@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.orbit.launcher.AppGraph
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.billing.OrbitProFeature
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitTheme
@@ -80,7 +81,8 @@ internal class LauncherWidgetCoordinator(
     private val onWidgetDeletedPermanently: ((deletedWidgetId: Int) -> Unit)? = null,
     private val onManualCycleStack: ((widgetItemId: String, nextIndex: Int) -> Unit)? = null,
     private val onSmartRotateToggled: ((widgetItemId: String, enabled: Boolean) -> Unit)? = null,
-    private val onStackWidgetAdded: ((widgetItemId: String) -> Unit)? = null
+    private val onStackWidgetAdded: ((widgetItemId: String) -> Unit)? = null,
+    private val onProUpgradeRequired: ((OrbitProFeature) -> Unit)? = null
 ) {
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingWidgetProvider: AppWidgetProviderInfo? = null
@@ -105,6 +107,10 @@ internal class LauncherWidgetCoordinator(
         stackTargetWidgetId: String? = null,
         popupApp: AppEntry? = null
     ) {
+        if (stackTargetWidgetId != null && !graph.proEntitlement.hasAccess(OrbitProFeature.WIDGET_STACKS)) {
+            onProUpgradeRequired?.invoke(OrbitProFeature.WIDGET_STACKS)
+            return
+        }
         val dragOutCallback = if (target == WidgetTarget.STACK && stackTargetWidgetId == null) {
             onBeginWidgetDragOut
         } else {
@@ -144,6 +150,10 @@ internal class LauncherWidgetCoordinator(
         rowSpan: Int,
         stackTargetWidgetId: String?
     ) {
+        if (stackTargetWidgetId != null && !graph.proEntitlement.hasAccess(OrbitProFeature.WIDGET_STACKS)) {
+            onProUpgradeRequired?.invoke(OrbitProFeature.WIDGET_STACKS)
+            return
+        }
         allocateAndBind(
             info = info,
             target = WidgetTarget.STACK,
@@ -559,6 +569,10 @@ internal class LauncherWidgetCoordinator(
     fun toggleWidgetSmartRotate(pageIndex: Int, widgetItem: HomeWidgetItem) {
         if (widgetItem.widgetIds.size <= 1) return
         val nextEnabled = !widgetItem.smartRotateEnabled
+        if (nextEnabled && !graph.proEntitlement.hasAccess(OrbitProFeature.WIDGET_STACKS)) {
+            onProUpgradeRequired?.invoke(OrbitProFeature.WIDGET_STACKS)
+            return
+        }
         val prefs = graph.store.prefs.value
         graph.store.updateLayout { cur ->
             val isPrimary = pageIndex == cur.primaryPageIndex()

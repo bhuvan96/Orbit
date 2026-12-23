@@ -18,6 +18,7 @@ import com.orbit.launcher.AppGraph
 import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.billing.OrbitProFeature
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitTheme
@@ -47,7 +48,8 @@ internal class WorkspaceActionsCoordinator(
     private val onOpenPalette: (initialQuery: String) -> Unit,
     private val onLaunchAppWithMindfulCheck: (AppEntry, View?) -> Unit,
     private val onRequestBluetoothPermissions: (Array<String>) -> Unit,
-    private val rootAnchorProvider: () -> View
+    private val rootAnchorProvider: () -> View,
+    private val onProUpgradeRequired: ((OrbitProFeature) -> Unit)? = null
 ) {
     private var pendingAudioSwitchDevice: AudioOutputDevice? = null
 
@@ -157,7 +159,11 @@ internal class WorkspaceActionsCoordinator(
                 }
             },
             onHideApp = { targetApp ->
-                graph.store.updatePrefs { p -> p.copy(hiddenApps = p.hiddenApps + targetApp.key.storageKey) }
+                if (!graph.proEntitlement.hasAccess(OrbitProFeature.PRIVATE_VAULT)) {
+                    onProUpgradeRequired?.invoke(OrbitProFeature.PRIVATE_VAULT)
+                } else {
+                    graph.store.updatePrefs { p -> p.copy(hiddenApps = p.hiddenApps + targetApp.key.storageKey) }
+                }
             },
             isMindful = entry.key.packageName in graph.store.prefs.value.mindfulPackages,
             onToggleMindful = { targetApp ->
@@ -501,6 +507,10 @@ internal class WorkspaceActionsCoordinator(
     }
 
     fun showAddSmartFolderSheet(pageIndex: Int) {
+        if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_AND_LARGE_FOLDERS)) {
+            onProUpgradeRequired?.invoke(OrbitProFeature.SMART_AND_LARGE_FOLDERS)
+            return
+        }
         val prefs = graph.store.prefs.value
         val palette = OrbitTheme.resolve(context)
         var useLarge = true
@@ -573,6 +583,10 @@ internal class WorkspaceActionsCoordinator(
     }
 
     fun showSmartFolderModeSheet(folder: WorkspaceItem.Folder) {
+        if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_AND_LARGE_FOLDERS)) {
+            onProUpgradeRequired?.invoke(OrbitProFeature.SMART_AND_LARGE_FOLDERS)
+            return
+        }
         val palette = OrbitTheme.resolve(context)
         val curMode = folder.smartMode
         OrbitUi.createBottomSheet(

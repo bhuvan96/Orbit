@@ -51,7 +51,9 @@ class PrivateVaultController(
     private val iconPipeline: IconPipeline,
     private val paletteProvider: () -> OrbitPalette,
     private val appsProvider: () -> List<AppEntry>,
-    private val onLaunchApp: (AppEntry, View?) -> Unit
+    private val onLaunchApp: (AppEntry, View?) -> Unit,
+    private val canAddItemsProvider: () -> Boolean = { true },
+    private val onProUpgradeRequired: (() -> Unit)? = null
 ) {
 
     private var activeDialog: Dialog? = null
@@ -142,11 +144,16 @@ class PrivateVaultController(
         lateinit var hiddenAppsContainer: LinearLayout
         lateinit var privateNotesContainer: LinearLayout
 
+        val canAddItems = canAddItemsProvider()
         val sheet = OrbitUi.createBottomSheet(
             context = activity,
             palette = palette,
             title = "Private Vault",
-            subtitle = "Auto-locks when you leave Orbit"
+            subtitle = if (canAddItems) {
+                "Auto-locks when you leave Orbit"
+            } else {
+                "Existing items stay accessible • Orbit Pro unlocks adding new items"
+            }
         ) { dialog, col ->
             // ---- Section 1: Hidden Apps ----
             val appsHeaderRow = LinearLayout(activity).apply {
@@ -167,11 +174,16 @@ class PrivateVaultController(
             val hideAppWrap = makePillButton(
                 context = activity,
                 palette = palette,
-                label = "+ Hide App",
+                label = if (canAddItems) "+ Hide App" else "PRO • Hide",
                 bgColor = palette.primaryContainer,
                 textColor = palette.onPrimaryContainer,
                 contentDesc = "Add an app to Private Vault"
             ) {
+                if (!canAddItemsProvider()) {
+                    dialog.dismiss()
+                    onProUpgradeRequired?.invoke()
+                    return@makePillButton
+                }
                 showHideAppPicker(palette) { renderVault() }
             }
             appsHeaderRow.addView(hideAppWrap, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)))
@@ -232,11 +244,16 @@ class PrivateVaultController(
             val addNoteBtn = makePillButton(
                 context = activity,
                 palette = palette,
-                label = "Save",
+                label = if (canAddItems) "Save" else "Pro",
                 bgColor = palette.primaryContainer,
                 textColor = palette.onPrimaryContainer,
                 contentDesc = "Save private note"
             ) {
+                if (!canAddItemsProvider()) {
+                    dialog.dismiss()
+                    onProUpgradeRequired?.invoke()
+                    return@makePillButton
+                }
                 val text = noteInput.text?.toString()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
                     store.addQuickNote(text = text, isTask = false, isPrivate = true)
