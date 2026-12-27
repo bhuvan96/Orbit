@@ -14,13 +14,11 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.orbit.launcher.AppGraph
 import com.orbit.launcher.R
-import com.orbit.launcher.billing.OrbitProFeature
-import com.orbit.launcher.billing.OrbitProSkus
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PlaceBranchPin
 import com.orbit.launcher.core.PlaceCardActionType
 import com.orbit.launcher.smartspace.InstantPlaceCardEngine
@@ -40,7 +38,7 @@ import java.util.UUID
  * Hosts Instant Place Cards management sheets and the manual weather city picker
  * outside [com.orbit.launcher.SettingsActivity].
  */
-internal class SettingsPlaceAndLocationSheets(
+class SettingsPlaceAndLocationSheets(
     private val host: Host
 ) {
     interface Host {
@@ -52,10 +50,8 @@ internal class SettingsPlaceAndLocationSheets(
         fun pickPlacePassImage(onPicked: (Uri) -> Unit)
         fun resolveAppLabel(key: AppKey): String?
         fun rebuildUi()
-        fun openProUpgrade(feature: OrbitProFeature, onUnlocked: () -> Unit)
     }
 
-    private fun dp(v: Int): Int = host.activity.dp(v)
 
     fun showPlaceCardsManagerSheet() {
         val activity = host.activity
@@ -65,42 +61,31 @@ internal class SettingsPlaceAndLocationSheets(
         OrbitUi.createBottomSheet(
             context = activity,
             palette = palette,
-            title = "Instant Place Cards",
-            subtitle = "Zero-GPS unlock check using OS passive location + Calendar events"
+            title = host.activity.getString(R.string.settings_instant_place_cards),
+            subtitle = host.activity.getString(R.string.settings_zero_gps_unlock_check_using_os_passive_locat)
         ) { dialog, col ->
-            val canAddMore = graph.proEntitlement.canAddPlaceCard(currentCards.size)
             col.addView(
                 OrbitUi.sheetActionRow(
                     context = activity,
                     palette = palette,
                     iconRes = R.drawable.ic_add,
-                    title = if (canAddMore) "Add Place Card" else "Add Place Card • PRO",
-                    subtitle = if (canAddMore) {
-                        "Save current location or Calendar keywords + App / QR / Pass Image"
-                    } else {
-                        "Free includes up to ${OrbitProSkus.FREE_PLACE_CARD_LIMIT} cards — unlock Orbit Pro for unlimited places"
-                    },
+                    title = host.activity.getString(R.string.settings_add_place_card),
+                    subtitle = host.activity.getString(R.string.settings_save_current_location_or_calendar_keywords_a),
                     pos = OrbitUi.SegmentPos.SINGLE,
                     tintPrimary = true,
                     bottomMarginDp = if (currentCards.isEmpty()) 0 else 10
                 ) {
                     dialog.dismiss()
-                    if (canAddMore) {
-                        showAddPlaceCardDialog()
-                    } else {
-                        host.openProUpgrade(OrbitProFeature.UNLIMITED_PLACE_CARDS) {
-                            showAddPlaceCardDialog()
-                        }
-                    }
+                    showAddPlaceCardDialog()
                 }
             )
 
             if (currentCards.isEmpty()) {
                 col.addView(TextView(activity).apply {
-                    text = "No Place Cards yet. Add Costco, Ace Pickleball Club, or any gym/venue!"
+                    text = host.activity.getString(R.string.settings_no_place_cards_yet_add_costco_ace_pickleball)
                     textSize = 13f
                     setTextColor(palette.onSurfaceVariant)
-                    setPadding(dp(4), dp(8), dp(4), dp(4))
+                    setPadding(host.activity.dp(4), host.activity.dp(8), host.activity.dp(4), host.activity.dp(4))
                 })
             } else {
                 currentCards.forEachIndexed { idx, card ->
@@ -159,18 +144,9 @@ internal class SettingsPlaceAndLocationSheets(
                                         }
                                         2 -> {
                                             val nextOnline = !card.matchAnyBranchOnline
-                                            if (nextOnline && !graph.proEntitlement.hasAccess(OrbitProFeature.UNLIMITED_PLACE_CARDS)) {
-                                                dialog.dismiss()
-                                                host.openProUpgrade(OrbitProFeature.UNLIMITED_PLACE_CARDS) {
-                                                    graph.store.upsertPlaceCard(card.copy(matchAnyBranchOnline = true))
-                                                    host.rebuildUi()
-                                                    showPlaceCardsManagerSheet()
-                                                }
-                                                return@setItems
-                                            }
                                             graph.store.upsertPlaceCard(card.copy(matchAnyBranchOnline = nextOnline))
                                             if (nextOnline && !graph.store.prefs.value.onlineFeaturesEnabled) {
-                                                Toast.makeText(activity, "Enable Online Features in Permissions for Any Branch check", Toast.LENGTH_LONG).show()
+                                                Toast.makeText(activity, R.string.settings_enable_online_features_in_permissions_for_an, Toast.LENGTH_LONG).show()
                                             }
                                             dialog.dismiss()
                                             host.rebuildUi()
@@ -203,19 +179,19 @@ internal class SettingsPlaceAndLocationSheets(
             setPadding(activity.dp(20), activity.dp(10), activity.dp(20), activity.dp(4))
         }
         val nameInput = EditText(activity).apply {
-            hint = "Place name (e.g. Costco, Ace Pickleball)"
+            hint = host.activity.getString(R.string.settings_place_name_e_g_costco_ace_pickleball)
             isSingleLine = true
         }
         val subtitleInput = EditText(activity).apply {
-            hint = "Subtitle / note (optional)"
+            hint = host.activity.getString(R.string.settings_subtitle_note_optional)
             isSingleLine = true
         }
         val keywordsInput = EditText(activity).apply {
-            hint = "Calendar keywords (comma-separated)"
+            hint = host.activity.getString(R.string.settings_calendar_keywords_comma_separated)
             isSingleLine = true
         }
         val locationLookupInput = EditText(activity).apply {
-            hint = "Paste Google Maps link, address, or place + city"
+            hint = host.activity.getString(R.string.settings_paste_google_maps_link_address_or_place_city)
             isSingleLine = true
         }
         box.addView(nameInput)
@@ -234,32 +210,32 @@ internal class SettingsPlaceAndLocationSheets(
         var pickedImageUri: Uri? = null
 
         val locBtn = TextView(activity).apply {
-            text = "Use Current Passive Location"
+            text = host.activity.getString(R.string.settings_use_current_passive_location)
             textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(palette.onPrimaryContainer)
             background = OrbitUi.rippleCard(palette.primaryContainer, activity.dp(12).toFloat(), palette)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(host.activity.dp(12), host.activity.dp(10), host.activity.dp(12), host.activity.dp(10))
         }
         val findLocBtn = TextView(activity).apply {
-            text = "Find Location from Link / Address"
+            text = host.activity.getString(R.string.settings_find_location_from_link_address)
             textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(palette.onPrimaryContainer)
             background = OrbitUi.rippleCard(palette.primaryContainer, activity.dp(12).toFloat(), palette)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(host.activity.dp(12), host.activity.dp(10), host.activity.dp(12), host.activity.dp(10))
         }
         findLocBtn.setOnClickListener {
             val query = locationLookupInput.text?.toString()?.trim().orEmpty()
             if (query.isEmpty()) {
-                Toast.makeText(activity, "Paste a Google Maps link, address, or place + city", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, R.string.settings_paste_a_google_maps_link_address_or_place_ci, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            findLocBtn.text = "Finding…"
+            findLocBtn.text = host.activity.getString(R.string.settings_finding)
             findLocBtn.isEnabled = false
             host.scope.launch {
                 val resolved = InstantPlaceCardEngine.resolveLocationInput(activity, query)
-                findLocBtn.text = "Find Location from Link / Address"
+                findLocBtn.text = host.activity.getString(R.string.settings_find_location_from_link_address)
                 findLocBtn.isEnabled = true
                 if (resolved != null) {
                     capturedLat = resolved.latitude
@@ -278,7 +254,7 @@ internal class SettingsPlaceAndLocationSheets(
                     if (nameInput.text?.toString()?.trim().isNullOrEmpty() && !resolved.label.isNullOrBlank()) {
                         nameInput.setText(resolved.label)
                     }
-                    Toast.makeText(activity, "Location found", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, R.string.settings_location_found, Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(
                         activity,
@@ -293,8 +269,8 @@ internal class SettingsPlaceAndLocationSheets(
             textSize = 12.5f
             gravity = Gravity.CENTER
             setTextColor(palette.onSurface)
-            background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(12).toFloat(), palette)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = OrbitUi.rippleCard(palette.surfaceContainerHighest, host.activity.dp(12).toFloat(), palette)
+            setPadding(host.activity.dp(12), host.activity.dp(10), host.activity.dp(12), host.activity.dp(10))
             setOnClickListener {
                 radiusMeters = when (radiusMeters) {
                     300 -> 800
@@ -314,14 +290,14 @@ internal class SettingsPlaceAndLocationSheets(
                     palette = palette,
                     spec = PermissionDisclosureSpec(
                         iconRes = R.drawable.ic_pin,
-                        title = "Location for Instant Place Cards",
-                        whatItEnables = "Matches this saved location passively when you visit a store or gym.",
-                        privacyGuarantee = "Zero background tracking — Orbit only reads cached OS location while Home or Edge Flick is open.",
-                        ifDeclined = "Calendar keywords and navigation memory triggers still work without location."
+                        title = host.activity.getString(R.string.settings_location_for_instant_place_cards),
+                        whatItEnables = host.activity.getString(R.string.settings_matches_this_saved_location_passively_when_y),
+                        privacyGuarantee = host.activity.getString(R.string.settings_zero_background_tracking_orbit_only_reads_ca),
+                        ifDeclined = host.activity.getString(R.string.settings_calendar_keywords_and_navigation_memory_trig)
                     )
                 ) {
                     host.requestLocationPermissions()
-                    Toast.makeText(activity, "Grant Location, then tap again (optional if using Calendar)", Toast.LENGTH_LONG).show()
+                    Toast.makeText(activity, R.string.settings_grant_location_then_tap_again_optional_if_us, Toast.LENGTH_LONG).show()
                 }
                 return@setOnClickListener
             }
@@ -331,36 +307,28 @@ internal class SettingsPlaceAndLocationSheets(
                 capturedLon = fix.longitude
                 locBtn.text = "Saved (${String.format(Locale.US, "%.4f, %.4f", fix.latitude, fix.longitude)})"
             } else {
-                Toast.makeText(activity, "No recent passive fix yet — Calendar / Nav still work", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, R.string.settings_no_recent_passive_fix_yet_calendar_nav_still, Toast.LENGTH_LONG).show()
             }
         }
         val anyBranchBtn = TextView(activity).apply {
             fun renderAnyBranchBtn() {
-                val hasPro = host.graph.proEntitlement.hasAccess(OrbitProFeature.UNLIMITED_PLACE_CARDS)
-                text = when {
-                    matchAnyBranch -> "Any Branch Anywhere (Online on Unlock): ON"
-                    hasPro -> "Any Branch Anywhere (Online on Unlock): OFF"
-                    else -> "Any Branch Anywhere (Online on Unlock): OFF • PRO"
+                text = if (matchAnyBranch) {
+                    "Any Branch Anywhere (Online on Unlock): ON"
+                } else {
+                    "Any Branch Anywhere (Online on Unlock): OFF"
                 }
                 setTextColor(if (matchAnyBranch) palette.onPrimaryContainer else palette.onSurface)
                 background = OrbitUi.rippleCard(
                     if (matchAnyBranch) palette.primaryContainer else palette.surfaceContainerHighest,
-                    dp(12).toFloat(),
+                    host.activity.dp(12).toFloat(),
                     palette
                 )
             }
             textSize = 12.5f
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(host.activity.dp(12), host.activity.dp(10), host.activity.dp(12), host.activity.dp(10))
             renderAnyBranchBtn()
             setOnClickListener {
-                if (!matchAnyBranch && !host.graph.proEntitlement.hasAccess(OrbitProFeature.UNLIMITED_PLACE_CARDS)) {
-                    host.openProUpgrade(OrbitProFeature.UNLIMITED_PLACE_CARDS) {
-                        matchAnyBranch = true
-                        renderAnyBranchBtn()
-                    }
-                    return@setOnClickListener
-                }
                 matchAnyBranch = !matchAnyBranch
                 renderAnyBranchBtn()
             }
@@ -379,25 +347,25 @@ internal class SettingsPlaceAndLocationSheets(
         })
 
         val qrInput = EditText(activity).apply {
-            hint = "QR code content (e.g. member ID or URL)"
+            hint = host.activity.getString(R.string.settings_qr_code_content_e_g_member_id_or_url)
             isSingleLine = true
             visibility = View.GONE
         }
         val targetActionBtn = TextView(activity).apply {
-            text = "Choose App to Launch…"
+            text = host.activity.getString(R.string.settings_choose_app_to_launch)
             textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(palette.onPrimaryContainer)
             background = OrbitUi.rippleCard(palette.primaryContainer, activity.dp(12).toFloat(), palette)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(host.activity.dp(12), host.activity.dp(10), host.activity.dp(12), host.activity.dp(10))
         }
         val modeBtn = TextView(activity).apply {
-            text = "Action: Open App (tap to switch)"
+            text = host.activity.getString(R.string.settings_action_open_app_tap_to_switch)
             textSize = 12.5f
             gravity = Gravity.CENTER
             setTextColor(palette.onSurface)
             background = OrbitUi.rippleCard(palette.surfaceContainerHighest, activity.dp(12).toFloat(), palette)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(host.activity.dp(12), host.activity.dp(10), host.activity.dp(12), host.activity.dp(10))
             setOnClickListener {
                 selectedType = when (selectedType) {
                     PlaceCardActionType.APP -> PlaceCardActionType.QR_TEXT
@@ -406,18 +374,18 @@ internal class SettingsPlaceAndLocationSheets(
                 }
                 when (selectedType) {
                     PlaceCardActionType.APP -> {
-                        text = "Action: Open App (tap to switch)"
+                        text = host.activity.getString(R.string.settings_action_open_app_tap_to_switch)
                         qrInput.visibility = View.GONE
                         targetActionBtn.visibility = View.VISIBLE
                         targetActionBtn.text = if (selectedPackage.isNotBlank()) "App: $selectedPackage" else "Choose App to Launch…"
                     }
                     PlaceCardActionType.QR_TEXT -> {
-                        text = "Action: Offline QR Code (tap to switch)"
+                        text = host.activity.getString(R.string.settings_action_offline_qr_code_tap_to_switch)
                         qrInput.visibility = View.VISIBLE
                         targetActionBtn.visibility = View.GONE
                     }
                     PlaceCardActionType.PASS_IMAGE -> {
-                        text = "Action: Pass Image (tap to switch)"
+                        text = host.activity.getString(R.string.settings_action_pass_image_tap_to_switch)
                         qrInput.visibility = View.GONE
                         targetActionBtn.visibility = View.VISIBLE
                         targetActionBtn.text = if (pickedImageUri != null) "Pass Image Selected" else "Pick Pass / QR Image…"
@@ -431,7 +399,7 @@ internal class SettingsPlaceAndLocationSheets(
                     val allApps = graph.catalog.snapshot.value.apps
                     AppPickerSheet.show(
                         context = activity,
-                        title = "Choose App for Place Card",
+                        title = host.activity.getString(R.string.settings_choose_app_for_place_card),
                         actionLabel = "Select",
                         apps = allApps,
                         iconPipeline = graph.iconPipeline,
@@ -448,7 +416,7 @@ internal class SettingsPlaceAndLocationSheets(
                 PlaceCardActionType.PASS_IMAGE -> {
                     host.pickPlacePassImage { uri ->
                         pickedImageUri = uri
-                        targetActionBtn.text = "Pass Image Selected"
+                        targetActionBtn.text = host.activity.getString(R.string.settings_pass_image_selected)
                     }
                 }
                 PlaceCardActionType.QR_TEXT -> Unit
@@ -474,7 +442,7 @@ internal class SettingsPlaceAndLocationSheets(
             .setPositiveButton("Save") { _, _ ->
                 val cleanName = nameInput.text?.toString()?.trim().orEmpty()
                 if (cleanName.isEmpty()) {
-                    Toast.makeText(activity, "Enter a place name", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, R.string.settings_enter_a_place_name, Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 val keywords = keywordsInput.text?.toString().orEmpty()
@@ -526,11 +494,11 @@ internal class SettingsPlaceAndLocationSheets(
             setPadding(activity.dp(20), activity.dp(10), activity.dp(20), activity.dp(4))
         }
         val labelInput = EditText(activity).apply {
-            hint = "Branch label (optional, e.g. Cedar Park)"
+            hint = host.activity.getString(R.string.settings_branch_label_optional_e_g_cedar_park)
             isSingleLine = true
         }
         val lookupInput = EditText(activity).apply {
-            hint = "Paste Google Maps link, address, or city"
+            hint = host.activity.getString(R.string.settings_paste_google_maps_link_address_or_city)
             isSingleLine = true
         }
         box.addView(labelInput)
@@ -542,32 +510,32 @@ internal class SettingsPlaceAndLocationSheets(
         var branchLon: Double? = null
 
         val statusBtn = TextView(activity).apply {
-            text = "Find Location from Link / Address"
+            text = host.activity.getString(R.string.settings_find_location_from_link_address)
             textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(palette.onPrimaryContainer)
             background = OrbitUi.rippleCard(palette.primaryContainer, activity.dp(12).toFloat(), palette)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(host.activity.dp(12), host.activity.dp(10), host.activity.dp(12), host.activity.dp(10))
         }
         val passiveBtn = TextView(activity).apply {
-            text = "Use Current Passive Location"
+            text = host.activity.getString(R.string.settings_use_current_passive_location)
             textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(palette.onSurface)
             background = OrbitUi.rippleCard(palette.surfaceContainerHighest, activity.dp(12).toFloat(), palette)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(host.activity.dp(12), host.activity.dp(10), host.activity.dp(12), host.activity.dp(10))
         }
         statusBtn.setOnClickListener {
             val q = lookupInput.text?.toString()?.trim().orEmpty()
             if (q.isEmpty()) {
-                Toast.makeText(activity, "Enter a Google Maps link or address", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, R.string.settings_enter_a_google_maps_link_or_address, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            statusBtn.text = "Finding…"
+            statusBtn.text = host.activity.getString(R.string.settings_finding)
             statusBtn.isEnabled = false
             host.scope.launch {
                 val res = InstantPlaceCardEngine.resolveLocationInput(activity, q)
-                statusBtn.text = "Find Location from Link / Address"
+                statusBtn.text = host.activity.getString(R.string.settings_find_location_from_link_address)
                 statusBtn.isEnabled = true
                 if (res != null) {
                     branchLat = res.latitude
@@ -577,7 +545,7 @@ internal class SettingsPlaceAndLocationSheets(
                         labelInput.setText(res.label)
                     }
                 } else {
-                    Toast.makeText(activity, "Location not found", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, R.string.settings_location_not_found, Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -590,10 +558,10 @@ internal class SettingsPlaceAndLocationSheets(
                     palette = palette,
                     spec = PermissionDisclosureSpec(
                         iconRes = R.drawable.ic_pin,
-                        title = "Location for Place Branch Pin",
-                        whatItEnables = "Saves this branch's coordinates so your card surfaces whenever you return here.",
-                        privacyGuarantee = "Coordinates stay stored locally in your Orbit backup; zero server uploads or background polling.",
-                        ifDeclined = "You can still type an address above to geocode a branch pin manually."
+                        title = host.activity.getString(R.string.settings_location_for_place_branch_pin),
+                        whatItEnables = host.activity.getString(R.string.settings_saves_this_branch_s_coordinates_so_your_card),
+                        privacyGuarantee = host.activity.getString(R.string.settings_coordinates_stay_stored_locally_in_your_orbi),
+                        ifDeclined = host.activity.getString(R.string.settings_you_can_still_type_an_address_above_to_geoco)
                     )
                 ) {
                     host.requestLocationPermissions()
@@ -606,7 +574,7 @@ internal class SettingsPlaceAndLocationSheets(
                 branchLon = fix.longitude
                 passiveBtn.text = "Saved (${String.format(Locale.US, "%.4f, %.4f", fix.latitude, fix.longitude)})"
             } else {
-                Toast.makeText(activity, "No passive fix yet", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, R.string.settings_no_passive_fix_yet, Toast.LENGTH_SHORT).show()
             }
         }
         box.addView(statusBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -623,7 +591,7 @@ internal class SettingsPlaceAndLocationSheets(
                 val lat = branchLat
                 val lon = branchLon
                 if (lat == null || lon == null) {
-                    Toast.makeText(activity, "Select or find a location first", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, R.string.settings_select_or_find_a_location_first, Toast.LENGTH_SHORT).show()
                     showPlaceCardsManagerSheet()
                     return@setPositiveButton
                 }
@@ -651,32 +619,32 @@ internal class SettingsPlaceAndLocationSheets(
         val sheet = OrbitUi.createBottomSheet(
             context = activity,
             palette = palette,
-            title = "Manual Weather City",
-            subtitle = "Resolved once via Open-Meteo — works with zero location permissions"
+            title = host.activity.getString(R.string.settings_manual_weather_city),
+            subtitle = host.activity.getString(R.string.settings_resolved_once_via_open_meteo_works_with_zero)
         ) { dialog, col ->
             val input = EditText(activity).apply {
-                hint = "City name (e.g. Seattle, London, Tokyo)"
+                hint = host.activity.getString(R.string.settings_city_name_e_g_seattle_london_tokyo)
                 setText(prefs.manualWeatherCity)
                 textSize = 15f
                 isSingleLine = true
                 setTextColor(palette.onSurface)
                 setHintTextColor(palette.onSurfaceVariant)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setPadding(host.activity.dp(14), host.activity.dp(12), host.activity.dp(14), host.activity.dp(12))
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = dp(14).toFloat()
+                    cornerRadius = host.activity.dp(14).toFloat()
                     setColor(palette.surfaceContainerHighest)
-                    setStroke(dp(1), (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+                    setStroke(host.activity.dp(1), (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
                 }
             }
             val saveBtn = TextView(activity).apply {
-                text = "Save & Refresh Weather"
+                text = host.activity.getString(R.string.settings_save_refresh_weather)
                 textSize = 14f
                 gravity = Gravity.CENTER
-                minHeight = dp(48)
+                minHeight = host.activity.dp(48)
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 setTextColor(palette.onPrimaryContainer)
-                background = OrbitUi.rippleCard(palette.primaryContainer, dp(16).toFloat(), palette)
-                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = OrbitUi.rippleCard(palette.primaryContainer, host.activity.dp(16).toFloat(), palette)
+                setPadding(host.activity.dp(16), host.activity.dp(12), host.activity.dp(16), host.activity.dp(12))
                 setOnClickListener {
                     val city = input.text?.toString()?.trim().orEmpty()
                     if (city.isEmpty()) {
@@ -688,7 +656,7 @@ internal class SettingsPlaceAndLocationSheets(
                         return@setOnClickListener
                     }
                     if (!graph.store.prefs.value.onlineFeaturesEnabled) {
-                        Toast.makeText(activity, "Enable Online Features above first", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(activity, R.string.settings_enable_online_features_above_first, Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     text = "Looking up $city…"
@@ -708,9 +676,9 @@ internal class SettingsPlaceAndLocationSheets(
                             dialog.dismiss()
                             host.rebuildUi()
                         } else {
-                            text = "Save & Refresh Weather"
+                            text = host.activity.getString(R.string.settings_save_refresh_weather)
                             isEnabled = true
-                            Toast.makeText(activity, "City not found or offline", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(activity, R.string.settings_city_not_found_or_offline, Toast.LENGTH_SHORT).show()
                         }
                     }
                 }

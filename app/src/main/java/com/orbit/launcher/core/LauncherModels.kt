@@ -792,6 +792,15 @@ enum class SmartspacePosition(val displayName: String) {
 }
 
 @Serializable
+data class CustomAppBang(
+    val id: String,
+    val prefix: String,
+    val label: String,
+    val urlTemplate: String,
+    val preferredPackage: String? = null
+)
+
+@Serializable
 data class OrbitPrefs(
     val gridColumns: Int = 4,
     val gridRows: Int = 4,
@@ -885,5 +894,8 @@ data class OrbitPrefs(
     val pickupRadarEnabled: Boolean = true,
     val screenshotRadarEnabled: Boolean = true,
     val ghostActionsEnabled: Boolean = true,
-    val smartCheckInEnabled: Boolean = true
+    val smartCheckInEnabled: Boolean = true,
+    // Custom command palette bangs & first-run onboarding state
+    val customAppBangs: List<CustomAppBang> = emptyList(),
+    val onboardingCompleted: Boolean = false
 )

@@ -1,5 +1,6 @@
 package com.orbit.launcher.widgets
 
+import com.orbit.launcher.ui.dp
 import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
@@ -17,11 +18,10 @@ import androidx.core.content.ContextCompat
 import com.orbit.launcher.AppGraph
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
-import com.orbit.launcher.billing.OrbitProFeature
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PopupWidgetBinding
 import com.orbit.launcher.workspace.HomeCockpitView
 import java.util.UUID
@@ -81,8 +81,7 @@ internal class LauncherWidgetCoordinator(
     private val onWidgetDeletedPermanently: ((deletedWidgetId: Int) -> Unit)? = null,
     private val onManualCycleStack: ((widgetItemId: String, nextIndex: Int) -> Unit)? = null,
     private val onSmartRotateToggled: ((widgetItemId: String, enabled: Boolean) -> Unit)? = null,
-    private val onStackWidgetAdded: ((widgetItemId: String) -> Unit)? = null,
-    private val onProUpgradeRequired: ((OrbitProFeature) -> Unit)? = null
+    private val onStackWidgetAdded: ((widgetItemId: String) -> Unit)? = null
 ) {
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingWidgetProvider: AppWidgetProviderInfo? = null
@@ -107,10 +106,6 @@ internal class LauncherWidgetCoordinator(
         stackTargetWidgetId: String? = null,
         popupApp: AppEntry? = null
     ) {
-        if (stackTargetWidgetId != null && !graph.proEntitlement.hasAccess(OrbitProFeature.WIDGET_STACKS)) {
-            onProUpgradeRequired?.invoke(OrbitProFeature.WIDGET_STACKS)
-            return
-        }
         val dragOutCallback = if (target == WidgetTarget.STACK && stackTargetWidgetId == null) {
             onBeginWidgetDragOut
         } else {
@@ -150,10 +145,6 @@ internal class LauncherWidgetCoordinator(
         rowSpan: Int,
         stackTargetWidgetId: String?
     ) {
-        if (stackTargetWidgetId != null && !graph.proEntitlement.hasAccess(OrbitProFeature.WIDGET_STACKS)) {
-            onProUpgradeRequired?.invoke(OrbitProFeature.WIDGET_STACKS)
-            return
-        }
         allocateAndBind(
             info = info,
             target = WidgetTarget.STACK,
@@ -453,10 +444,10 @@ internal class LauncherWidgetCoordinator(
                     gravity = Gravity.CENTER
                     isClickable = true
                     isFocusable = true
-                    setPadding(dp(6), dp(10), dp(6), dp(10))
+                    setPadding(activity.dp(6), activity.dp(10), activity.dp(6), activity.dp(10))
                     background = OrbitUi.rippleCard(
                         fillColor = if (accent) palette.primaryContainer else palette.surfaceContainerHighest,
-                        radiusPx = dp(18).toFloat(),
+                        radiusPx = activity.dp(18).toFloat(),
                         palette = palette
                     )
                     val ic = ImageView(activity).apply {
@@ -470,16 +461,16 @@ internal class LauncherWidgetCoordinator(
                         gravity = Gravity.CENTER
                         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                         setTextColor(if (accent) palette.onPrimaryContainer else palette.onSurface)
-                        setPadding(0, dp(4), 0, 0)
+                        setPadding(0, activity.dp(4), 0, 0)
                     }
-                    addView(ic, LinearLayout.LayoutParams(dp(20), dp(20)))
+                    addView(ic, LinearLayout.LayoutParams(activity.dp(20), activity.dp(20)))
                     addView(tv)
                     setOnClickListener { onClick() }
                 }
                 quickBar.addView(
                     btn,
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        if (!isLast) marginEnd = dp(6)
+                        if (!isLast) marginEnd = activity.dp(6)
                     }
                 )
             }
@@ -558,7 +549,7 @@ internal class LauncherWidgetCoordinator(
                         onClick = action
                     ).also { view ->
                         if (idx == 0) {
-                            (view.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10)
+                            (view.layoutParams as? LinearLayout.LayoutParams)?.topMargin = activity.dp(10)
                         }
                     }
                 )
@@ -569,10 +560,6 @@ internal class LauncherWidgetCoordinator(
     fun toggleWidgetSmartRotate(pageIndex: Int, widgetItem: HomeWidgetItem) {
         if (widgetItem.widgetIds.size <= 1) return
         val nextEnabled = !widgetItem.smartRotateEnabled
-        if (nextEnabled && !graph.proEntitlement.hasAccess(OrbitProFeature.WIDGET_STACKS)) {
-            onProUpgradeRequired?.invoke(OrbitProFeature.WIDGET_STACKS)
-            return
-        }
         val prefs = graph.store.prefs.value
         graph.store.updateLayout { cur ->
             val isPrimary = pageIndex == cur.primaryPageIndex()
@@ -604,7 +591,6 @@ internal class LauncherWidgetCoordinator(
         }
     }
 
-    private fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).roundToInt()
 
     companion object {
         const val REQUEST_CONFIGURE_WIDGET = 7701

@@ -1,26 +1,13 @@
 package com.orbit.launcher
 
-import com.orbit.launcher.billing.DebugEntitlementOverride
-import com.orbit.launcher.billing.OrbitBillingManager
-import com.orbit.launcher.billing.OrbitProFeature
-import com.orbit.launcher.billing.ProEntitlementManager
-import com.orbit.launcher.billing.ProTier
 import com.orbit.launcher.core.FocusMode
-import com.orbit.launcher.core.HomeGestureAction
-import com.orbit.launcher.core.HomeGestureResolver
-import com.orbit.launcher.core.HomeGestureSlot
 import com.orbit.launcher.core.OrbitBackupManager
-import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.core.SmartspacePosition
-import com.orbit.launcher.search.SlashCommandRegistry
-import com.orbit.launcher.settings.SettingCapability
-import com.orbit.launcher.settings.SettingsCategory
 import com.orbit.launcher.settings.SettingsPresetsEngine
 import com.orbit.launcher.settings.SettingsRegistry
-import com.orbit.launcher.settings.SettingsSearchEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -48,38 +35,6 @@ class ArchitectureGuardrailTest {
                     jargon.containsMatchIn(field)
                 )
             }
-        }
-    }
-
-    @Test
-    fun playEditionFiltersPowerToolsOutOfSettingsSearchAndVisibleItems() {
-        try {
-            OrbitCapabilities.overrideForTests(sideloadEnabled = false)
-
-            val visible = SettingsSearchEngine.visibleItems()
-            assertTrue("Expected visible Play settings", visible.isNotEmpty())
-            assertTrue(
-                "Play mode must never expose non-NONE capabilities",
-                visible.all { it.capability == SettingCapability.NONE }
-            )
-            assertTrue(
-                "Play mode must never expose Power Tools category",
-                visible.none { it.category == SettingsCategory.POWER_TOOLS }
-            )
-
-            val queries = listOf("accessibility", "screenshot", "keep active", "split", "edge", "place", "grid")
-            for (q in queries) {
-                val results = SettingsSearchEngine.search(q, maxResults = 50)
-                assertTrue(
-                    "Play search for '$q' must exclude sideload-only items",
-                    results.all {
-                        it.capability == SettingCapability.NONE &&
-                            it.category != SettingsCategory.POWER_TOOLS
-                    }
-                )
-            }
-        } finally {
-            OrbitCapabilities.resetForTests()
         }
     }
 
@@ -137,49 +92,19 @@ class ArchitectureGuardrailTest {
     }
 
     @Test
-    fun playEditionExcludesAccessibilitySlashCommandsAndAccessibilityDefaultGestures() {
-        val accessibilitySlashIds = setOf(
-            SlashCommandRegistry.CMD_LOCK,
-            SlashCommandRegistry.CMD_EXPAND_SHADE,
-            SlashCommandRegistry.CMD_QUICK_SETTINGS,
-            SlashCommandRegistry.CMD_RECENTS,
-            SlashCommandRegistry.CMD_SCREENSHOT
-        )
-        try {
-            OrbitCapabilities.overrideForTests(sideloadEnabled = false)
-
-            val featured = SlashCommandRegistry.match("/", pageCount = 2, limit = 20)
-            assertTrue(
-                "Play Edition featured slash commands must exclude Accessibility actions",
-                featured.none { it.commandId in accessibilitySlashIds }
-            )
-            for (query in listOf("/lock", "/qs", "/recents", "/screenshot", "/shade")) {
-                val results = SlashCommandRegistry.match(query, pageCount = 2, limit = 20)
-                assertTrue(
-                    "Play Edition query '$query' must not return Accessibility actions",
-                    results.none { it.commandId in accessibilitySlashIds }
-                )
+    fun legacyBackupWithRemovedEntitlementFieldDecodesSafely() {
+        val legacyJson = """
+            {
+              "version": 1,
+              "exportedAtMs": 1760000000000,
+              "orbit_pro_entitlement_v1": { "tier": "PRO_LIFETIME" },
+              "prefs": { "gridColumns": 4, "gridRows": 4 },
+              "layout": { "dock": [], "homeItems": [] },
+              "notes": []
             }
-
-            val defaultPrefs = OrbitPrefs()
-            val resetPrefs = HomeGestureResolver.resetToDefaults(defaultPrefs)
-            for (slot in HomeGestureSlot.values()) {
-                assertFalse(
-                    "Play defaultAction($slot) must not use Accessibility",
-                    HomeGestureResolver.defaultAction(slot) in HomeGestureResolver.accessibilityActions
-                )
-                assertFalse(
-                    "Play resolve(OrbitPrefs(), $slot) must not use Accessibility",
-                    HomeGestureResolver.resolve(defaultPrefs, slot) in HomeGestureResolver.accessibilityActions
-                )
-                assertFalse(
-                    "Play resolve(resetToDefaults, $slot) must not use Accessibility",
-                    HomeGestureResolver.resolve(resetPrefs, slot) in HomeGestureResolver.accessibilityActions
-                )
-            }
-        } finally {
-            OrbitCapabilities.resetForTests()
-        }
+        """.trimIndent()
+        val decoded = OrbitBackupManager.decodeBackup(legacyJson)
+        assertNotNull("Legacy unknown fields should decode safely without crashing", decoded)
     }
 
     @Test
@@ -202,120 +127,41 @@ class ArchitectureGuardrailTest {
             }
         }
 
-        val stringsXml = listOf(
-            java.io.File("src/main/res/values/strings.xml"),
-            java.io.File("app/src/main/res/values/strings.xml")
-        ).firstOrNull { it.exists() }
-        assertNotNull("Expected strings.xml to exist for guardrail verification", stringsXml)
-        val stringsContent = stringsXml!!.readText()
-        assertFalse(
-            "Found Pixel-exclusive user copy in strings.xml",
-            pixelWord.containsMatchIn(stringsContent)
-        )
+        val valuesDir = listOf(
+            java.io.File("src/main/res/values"),
+            java.io.File("app/src/main/res/values")
+        ).firstOrNull { it.isDirectory }
+        assertNotNull("Expected res/values directory to exist", valuesDir)
+        val stringFiles = valuesDir!!.listFiles { f -> f.name.startsWith("strings") && f.name.endsWith(".xml") }
+            .orEmpty()
+        assertTrue("Expected at least one strings*.xml file", stringFiles.isNotEmpty())
+        for (stringsXml in stringFiles) {
+            assertFalse(
+                "Found Pixel-exclusive user copy in ${stringsXml.name}",
+                pixelWord.containsMatchIn(stringsXml.readText())
+            )
+        }
     }
 
     @Test
-    fun manifestsNeverDeclareRequestIgnoreBatteryOptimizations() {
+    fun manifestsNeverDeclareBatteryExemptionOrBackgroundLocationOrBilling() {
         val mainManifest = listOf(
             java.io.File("src/main/AndroidManifest.xml"),
             java.io.File("app/src/main/AndroidManifest.xml")
         ).firstOrNull { it.exists() }
         assertNotNull("Expected main AndroidManifest.xml to exist", mainManifest)
+        val content = mainManifest!!.readText()
         assertFalse(
             "Main manifest must NEVER declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
-            mainManifest!!.readText().contains("REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
-        )
-    }
-
-    @Test
-    fun backupNeverSerializesOrOverwritesProEntitlementKey() {
-        assertTrue(
-            "Entitlement storage key must live in OrbitStore.ALL_KEY_NAMES outside OrbitPrefs",
-            OrbitStore.KEY_PRO_ENTITLEMENT in OrbitStore.ALL_KEY_NAMES
-        )
-        val encoded = OrbitBackupManager.encodeBackup(
-            prefs = OrbitPrefs(smartCheckInEnabled = true, catchUpCapsuleEnabled = true),
-            layout = OrbitLayout(),
-            notes = emptyList(),
-            nowMs = 1760000000000L
+            content.contains("REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
         )
         assertFalse(
-            ".orbit.json backup must never serialize KEY_PRO_ENTITLEMENT",
-            encoded.contains(OrbitStore.KEY_PRO_ENTITLEMENT)
+            "Main manifest must NEVER declare ACCESS_BACKGROUND_LOCATION",
+            content.contains("ACCESS_BACKGROUND_LOCATION")
         )
         assertFalse(
-            ".orbit.json backup must never serialize ProTier or purchase tokens",
-            encoded.contains("PRO_LIFETIME") || encoded.contains("PRO_ANNUAL")
+            "Main manifest must NEVER declare com.android.vending.BILLING",
+            content.contains("com.android.vending.BILLING")
         )
-
-        // Even if someone tampers with a backup JSON by injecting fake entitlement fields,
-        // decodeBackup ignores unknown keys and never grants entitlement.
-        val tamperedJson = """
-            {
-              "version": 1,
-              "exportedAtMs": 1760000000000,
-              "orbit_pro_entitlement_v1": { "tier": "PRO_LIFETIME" },
-              "prefs": { "gridColumns": 4, "gridRows": 4 },
-              "layout": { "dock": [], "homeItems": [] },
-              "notes": []
-            }
-        """.trimIndent()
-        val decoded = OrbitBackupManager.decodeBackup(tamperedJson)
-        assertNotNull("Tampered unknown fields should decode safely without crashing", decoded)
-    }
-
-    @Test
-    fun fullEditionUnlocksProAndSkipsBillingIpcWhilePlayRequiresBilling() {
-        val fullMgr = ProEntitlementManager(
-            isDebugBuildProvider = { false },
-            isPlayEditionProvider = { false }
-        )
-        assertTrue("Full (sideload) edition must unlock Pro automatically", fullMgr.isPro())
-        assertEquals(ProTier.PRO_LIFETIME, fullMgr.entitlement.value.tier)
-        for (feature in OrbitProFeature.entries) {
-            assertTrue("Full edition must unlock $feature", fullMgr.hasAccess(feature))
-        }
-        assertFalse(
-            "Full edition must skip Play Billing IPC completely",
-            OrbitBillingManager.shouldInitializeBillingIpc(isPlayEdition = false)
-        )
-
-        val playMgr = ProEntitlementManager(
-            isDebugBuildProvider = { false },
-            isPlayEditionProvider = { true }
-        )
-        assertFalse("Play edition starts Free before Play Billing confirms a purchase", playMgr.isPro())
-        assertEquals(ProTier.FREE, playMgr.entitlement.value.tier)
-        assertTrue(
-            "Play edition must initialize Play Billing IPC",
-            OrbitBillingManager.shouldInitializeBillingIpc(isPlayEdition = true)
-        )
-    }
-
-    @Test
-    fun playReleaseBuildRejectsDebugEntitlementOverrides() {
-        val playReleaseMgr = ProEntitlementManager(
-            isDebugBuildProvider = { false },
-            isPlayEditionProvider = { true }
-        )
-        assertFalse(playReleaseMgr.isPro())
-
-        // Attempt every debug override in simulated Play release build — all must be rejected!
-        for (override in listOf(
-            DebugEntitlementOverride.FORCE_ANNUAL,
-            DebugEntitlementOverride.FORCE_LIFETIME,
-            DebugEntitlementOverride.FORCE_FREE
-        )) {
-            playReleaseMgr.setDebugOverride(override)
-            assertEquals(
-                "Play release build must ignore debug override $override",
-                DebugEntitlementOverride.PLAY_LIVE,
-                playReleaseMgr.debugOverride.value
-            )
-            assertFalse(
-                "Play release build must never become Pro via debug override $override",
-                playReleaseMgr.isPro()
-            )
-        }
     }
 }

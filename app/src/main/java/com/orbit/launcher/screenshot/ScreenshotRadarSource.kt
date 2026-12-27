@@ -34,8 +34,7 @@ class ScreenshotRadarSource(context: Context) {
     val latestScreenshot: StateFlow<FreshScreenshotItem?> = _latestScreenshot.asStateFlow()
 
     fun refreshIfFresh(enabled: Boolean) {
-        if (!com.orbit.launcher.core.OrbitCapabilities.canUseScreenshotStorage ||
-            !enabled ||
+        if (!enabled ||
             !ScreenshotHelper.hasMediaReadPermission(appContext)
         ) {
             if (_latestScreenshot.value != null) _latestScreenshot.value = null

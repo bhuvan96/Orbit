@@ -1,0 +1,134 @@
+name: Android Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v1.0.1 or v1.0.1-preview)
+        required: true
+        type: string
+      prerelease:
+        description: Mark release as pre-release
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute release version metadata
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          VERSION_NAME="${TAG#v}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "ORBIT_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "ORBIT_VERSION_CODE=$RUN_NUMBER" >> "$GITHUB_ENV"
+          if [ "$INPUT_PRERELEASE" = "true" ] || echo "$TAG" | grep -q '-'; then
+            echo "IS_PRERELEASE=true" >> "$GITHUB_ENV"
+          else
+            echo "IS_PRERELEASE=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode optional release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ORBIT_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ORBIT_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ORBIT_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ORBIT_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/orbit-release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "ORBIT_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "Release signing configured."
+          else
+            echo "Release signing secrets not fully configured; falling back to debug-signed sideload APK."
+          fi
+
+      - name: Run unit tests, lint, and APK builds
+        env:
+          ORBIT_KEYSTORE_PASSWORD: ${{ secrets.ORBIT_KEYSTORE_PASSWORD }}
+          ORBIT_KEY_ALIAS: ${{ secrets.ORBIT_KEY_ALIAS }}
+          ORBIT_KEY_PASSWORD: ${{ secrets.ORBIT_KEY_PASSWORD }}
+        run: ./gradlew testDebugUnitTest lintDebug processReleaseManifest assembleDebug assembleRelease --console=plain
+
+      - name: Verify release manifest privacy & sideload guardrails
+        run: |
+          MANIFEST="app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml"
+          test -f "$MANIFEST"
+          ! grep -q "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" "$MANIFEST"
+          ! grep -q "ACCESS_BACKGROUND_LOCATION" "$MANIFEST"
+          ! grep -q "com.android.vending.BILLING" "$MANIFEST"
+
+      - name: Prepare release APK asset
+        run: |
+          SIGNED_APK="app/build/outputs/apk/release/app-release.apk"
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          OUT_DIR="${RUNNER_TEMP}/release-assets"
+          mkdir -p "$OUT_DIR"
+          if [ -f "$SIGNED_APK" ]; then
+            ASSET="$OUT_DIR/Orbit-${RELEASE_TAG}-release.apk"
+            cp "$SIGNED_APK" "$ASSET"
+            echo "RELEASE_ASSET=$ASSET" >> "$GITHUB_ENV"
+            echo "RELEASE_ASSET_KIND=signed" >> "$GITHUB_ENV"
+          else
+            ASSET="$OUT_DIR/Orbit-${RELEASE_TAG}-debug.apk"
+            cp "$DEBUG_APK" "$ASSET"
+            echo "RELEASE_ASSET=$ASSET" >> "$GITHUB_ENV"
+            echo "RELEASE_ASSET_KIND=debug" >> "$GITHUB_ENV"
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if [ "$RELEASE_ASSET_KIND" = "signed" ]; then
+              echo "Release $RELEASE_TAG already exists; uploading signed release APK with --clobber."
+              gh release upload "$RELEASE_TAG" "$RELEASE_ASSET" --clobber
+            else
+              echo "Release $RELEASE_TAG already exists and no signed release APK was produced; skipping."
+            fi
+            exit 0
+          fi
+
+          EXTRA_ARGS=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+
+          gh release create "$RELEASE_TAG" "$RELEASE_ASSET" \
+            --title "Orbit $RELEASE_TAG" \
+            --generate-notes \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/orbit-release.jks"

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="palette_insert_suggestion_into_search_bar">Insert suggestion into search bar</string>
+    <string name="palette_start">Start</string>
+    <string name="palette_save">Save</string>
+    <string name="palette_instant_deep_link_zero_network_search">Instant deep link • Zero network search</string>
+    <string name="palette_dial">Dial</string>
+    <string name="palette_open_in_google_search">Open in Google Search</string>
+    <string name="palette_recent_apps">Recent Apps</string>
+    <string name="palette_clipboard_vault">Clipboard Vault</string>
+    <string name="palette_clear_clipboard_vault">Clear clipboard vault</string>
+    <string name="palette_clear_search_query">Clear search query</string>
+    <string name="palette_apps">Apps</string>
+    <string name="palette_saved_clip_to_quick_notes">Saved clip to Quick Notes</string>
+    <string name="palette_text_snippets">Text Snippets</string>
+    <string name="palette_type_trigger_in_command_palette_to_copy_in_1">Type ;trigger in Command Palette to copy in 1 tap</string>
+    <string name="palette_trigger_e_g_zoom">;trigger (e.g. zoom)</string>
+    <string name="palette_label_optional">Label (optional)</string>
+    <string name="palette_expanded_text_to_copy">Expanded text to copy…</string>
+    <string name="palette_save_snippet">Save Snippet</string>
+    <string name="palette_no_snippets_saved_yet_add_one_above_e_g_emai">No snippets saved yet. Add one above (e.g. ;email, ;addr, ;zoom).</string>
+    <string name="palette_enter_a_trigger_and_text_body">Enter a trigger and text body</string>
+</resources>

@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -125,5 +126,4 @@ internal class DropLandingView(context: Context) : View(context) {
         canvas.drawRoundRect(outerRect, radius, radius, ringPaint)
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

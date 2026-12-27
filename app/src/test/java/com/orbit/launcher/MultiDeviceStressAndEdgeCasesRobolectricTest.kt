@@ -21,7 +21,6 @@ import com.orbit.launcher.core.DockSearchProvider
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitBackupManager
-import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
@@ -77,7 +76,6 @@ class MultiDeviceStressAndEdgeCasesRobolectricTest {
     fun setUp() {
         origManufacturer = Build.MANUFACTURER
         origBrand = Build.BRAND
-        OrbitCapabilities.resetForTests()
         OrbitTheme.configure(AccentPaletteMode.SYSTEM_DYNAMIC, WallpaperLabelContrast.AUTO)
     }
 
@@ -85,7 +83,6 @@ class MultiDeviceStressAndEdgeCasesRobolectricTest {
     fun tearDown() {
         ReflectionHelpers.setStaticField(Build::class.java, "MANUFACTURER", origManufacturer)
         ReflectionHelpers.setStaticField(Build::class.java, "BRAND", origBrand)
-        OrbitCapabilities.resetForTests()
         OrbitTheme.configure(AccentPaletteMode.SYSTEM_DYNAMIC, WallpaperLabelContrast.AUTO)
     }
 

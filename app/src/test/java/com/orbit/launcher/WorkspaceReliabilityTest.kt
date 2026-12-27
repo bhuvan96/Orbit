@@ -11,7 +11,7 @@ import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStorageBackend
 import com.orbit.launcher.core.OrbitStore
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.search.AsyncSearchProvider
 import com.orbit.launcher.search.CommandPaletteEngine

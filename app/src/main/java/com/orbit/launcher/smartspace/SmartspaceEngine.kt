@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
-import com.orbit.launcher.billing.OrbitProFeature
 import com.orbit.launcher.core.ActiveContextModes
 import com.orbit.launcher.core.ContextModeEngine
 import com.orbit.launcher.core.FocusMode
@@ -198,10 +197,7 @@ object SmartspaceBoundaryScheduler {
             }
         }
 
-        if (com.orbit.launcher.core.OrbitCapabilities.canUseScreenshotStorage &&
-            prefs.screenshotRadarEnabled &&
-            freshScreenshot != null
-        ) {
+        if (prefs.screenshotRadarEnabled && freshScreenshot != null) {
             val shotExp = freshScreenshot.capturedAtMs + (ScreenshotRadarSource.MAX_AGE_SEC * 1000L) + 1L
             if (shotExp > nowMs && shotExp < earliest) earliest = shotExp
         }
@@ -259,24 +255,10 @@ class SmartspaceEngine(
     val mindfulTimer: MindfulTimerManager? = null,
     private val context: Context? = null,
     private val clipboardVault: ClipboardVault? = null,
-    private val screenshotRadarSource: ScreenshotRadarSource? = null,
-    private val proAccessProvider: (OrbitProFeature) -> Boolean = { true }
+    private val screenshotRadarSource: ScreenshotRadarSource? = null
 ) {
-    private fun effectivePrefs(raw: OrbitPrefs): OrbitPrefs = raw.copy(
-        parkedCarEnabled = raw.parkedCarEnabled && proAccessProvider(OrbitProFeature.SMART_PARKED_CAR),
-        pickupRadarEnabled = raw.pickupRadarEnabled && proAccessProvider(OrbitProFeature.PICKUP_RADAR),
-        ghostActionsEnabled = raw.ghostActionsEnabled && proAccessProvider(OrbitProFeature.GHOST_ACTIONS),
-        departureCardEnabled = raw.departureCardEnabled && proAccessProvider(OrbitProFeature.DEPARTURE_CARD),
-        smartCheckInEnabled = raw.smartCheckInEnabled && proAccessProvider(OrbitProFeature.SMART_CHECK_IN),
-        catchUpCapsuleEnabled = raw.catchUpCapsuleEnabled && proAccessProvider(OrbitProFeature.CATCH_UP_CAPSULE)
-    )
+    private fun effectivePrefs(raw: OrbitPrefs): OrbitPrefs = raw
 
-    fun refreshEntitlement() {
-        if (active) {
-            activateSignalSourcesForEffectivePrefs(effectivePrefs(store.prefs.value))
-        }
-        clockTick.value = System.currentTimeMillis()
-    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val clockTick = MutableStateFlow(System.currentTimeMillis())
@@ -436,7 +418,6 @@ class SmartspaceEngine(
 
         if (fix != null &&
             prefs.onlineFeaturesEnabled &&
-            proAccessProvider(OrbitProFeature.UNLIMITED_PLACE_CARDS) &&
             placeList.any { it.enabled && it.matchAnyBranchOnline }
         ) {
             val nowMs = System.currentTimeMillis()
@@ -586,11 +567,7 @@ class SmartspaceEngine(
             freshScreenshot = ctxSignals.freshScreenshot,
             dismissedGhostIds = ctxSignals.dismissedGhostIds,
             navMemory = ctxSignals.navMemory,
-            nearbyBrandHit = if (proAccessProvider(OrbitProFeature.UNLIMITED_PLACE_CARDS)) {
-                ctxSignals.nearbyBrandHit
-            } else {
-                null
-            }
+            nearbyBrandHit = ctxSignals.nearbyBrandHit
         )
     }.stateIn(
         scope = scope,
@@ -658,9 +635,7 @@ class SmartspaceEngine(
         checkInResumed = true
         val prefs = effectivePrefs(store.prefs.value)
         activateSignalSourcesForEffectivePrefs(prefs)
-        if (com.orbit.launcher.core.OrbitCapabilities.canUseScreenshotStorage) {
-            screenshotRadarSource?.refreshIfFresh(prefs.screenshotRadarEnabled)
-        }
+        screenshotRadarSource?.refreshIfFresh(prefs.screenshotRadarEnabled)
         registerTimeReceiver()
         clockTick.value = System.currentTimeMillis()
     }

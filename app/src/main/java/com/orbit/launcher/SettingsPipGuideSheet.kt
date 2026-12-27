@@ -13,7 +13,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 import kotlin.math.roundToInt
 

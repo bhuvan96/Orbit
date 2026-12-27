@@ -2,7 +2,7 @@ package com.orbit.launcher
 
 import com.orbit.launcher.core.BlurCurveMath
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.workspace.OverlayBlurPolicy
 import com.orbit.launcher.workspace.OverlayPresence
 import com.orbit.launcher.workspace.OverlaySlot

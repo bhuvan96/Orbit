@@ -15,7 +15,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.smartspace.AudioOutputController
 import com.orbit.launcher.smartspace.AudioOutputDevice
 import com.orbit.launcher.smartspace.AudioOutputSnapshot
@@ -73,7 +73,7 @@ object AudioOutputSheet {
         val sheet = OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Play Media To",
+            title = context.getString(R.string.ws_play_media_to),
             subtitle = null
         ) { dialog, root ->
             root.addView(

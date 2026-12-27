@@ -205,9 +205,7 @@ class MindfulTimerManager(
                 }
             }
         }
-        if (com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility) {
-            OrbitAccessibilityService.addForegroundObserver(foregroundObserver)
-        }
+        OrbitAccessibilityService.addForegroundObserver(foregroundObserver)
     }
 
     fun setHomeVisible(visible: Boolean) {
@@ -508,8 +506,7 @@ class MindfulTimerManager(
             expiredAtMs = expiredAtMs
         )
         mainHandler.post {
-            val wentHome = com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility &&
-                OrbitAccessibilityService.goHome()
+            val wentHome = OrbitAccessibilityService.goHome()
             if (!wentHome) {
                 launchHomeIntent()
             }
@@ -519,8 +516,7 @@ class MindfulTimerManager(
     fun navigateHome() {
         cancelNotification()
         mainHandler.post {
-            val wentHome = com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility &&
-                OrbitAccessibilityService.goHome()
+            val wentHome = OrbitAccessibilityService.goHome()
             if (!wentHome) {
                 launchHomeIntent()
             }

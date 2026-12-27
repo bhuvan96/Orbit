@@ -4,14 +4,29 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-val orbitEdition = (findProperty("orbitEdition") as String?)
-    ?.trim()
-    ?.lowercase()
-    ?: "full"
-require(orbitEdition == "full" || orbitEdition == "play") {
-    "Invalid orbitEdition='$orbitEdition'. Expected 'full' or 'play'."
-}
-val isPlayEdition = orbitEdition == "play"
+val orbitVersionCode = (
+    (findProperty("orbitVersionCode") as String?) ?: System.getenv("ORBIT_VERSION_CODE")
+    )?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+val orbitVersionName = (
+    (findProperty("orbitVersionName") as String?) ?: System.getenv("ORBIT_VERSION_NAME")
+    )?.trim()?.takeIf { it.isNotEmpty() } ?: "1.0.0"
+
+val releaseKeystorePath = (
+    (findProperty("orbitKeystorePath") as String?) ?: System.getenv("ORBIT_KEYSTORE_PATH")
+    )?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeystorePassword = (
+    (findProperty("orbitKeystorePassword") as String?) ?: System.getenv("ORBIT_KEYSTORE_PASSWORD")
+    )?.takeIf { it.isNotEmpty() }
+val releaseKeyAlias = (
+    (findProperty("orbitKeyAlias") as String?) ?: System.getenv("ORBIT_KEY_ALIAS")
+    )?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeyPassword = (
+    (findProperty("orbitKeyPassword") as String?) ?: System.getenv("ORBIT_KEY_PASSWORD")
+    )?.takeIf { it.isNotEmpty() }
+val hasReleaseSigning = releaseKeystorePath != null &&
+    releaseKeystorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
 
 android {
     namespace = "com.orbit.launcher"
@@ -21,20 +36,23 @@ android {
         applicationId = "com.orbit.launcher"
         minSdk = 33
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
-
-        buildConfigField("String", "ORBIT_EDITION", "\"$orbitEdition\"")
-        buildConfigField("boolean", "ENABLE_SIDELOAD_FEATURES", "${!isPlayEdition}")
+        versionCode = orbitVersionCode
+        versionName = orbitVersionName
     }
 
     buildFeatures {
         buildConfig = true
     }
 
-    if (isPlayEdition) {
-        sourceSets.getByName("debug").manifest.srcFile("src/play/AndroidManifest.xml")
-        sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -44,6 +62,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -70,7 +91,6 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
-    // implementation(libs.androidx.constraintlayout) // Unused: UI is 100% programmatic Views
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.viewpager2)
     implementation(libs.androidx.dynamicanimation)
@@ -78,7 +98,6 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.play.billing.ktx)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

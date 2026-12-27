@@ -11,6 +11,7 @@ import com.orbit.launcher.apps.AppLauncher
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.OrbitPalette
+import com.orbit.launcher.settings.SettingsSearchItem
 import com.orbit.launcher.smartspace.TimerSlashCommand
 
 /**
@@ -30,7 +31,9 @@ data class SearchCommandActions(
     val onManageSnippets: () -> Unit,
     val onPinShortcut: (ShortcutInfo) -> Unit,
     val onLaunchApp: (AppEntry, View) -> Unit,
-    val onExecuteTimerCommand: ((TimerSlashCommand) -> String)? = null
+    val onExecuteTimerCommand: ((TimerSlashCommand) -> String)? = null,
+    val onManageBangs: () -> Unit = {},
+    val onToggleSetting: ((SettingsSearchItem, Boolean) -> Unit)? = null
 )
 
 /**
@@ -78,6 +81,7 @@ class SharedSearchSession(
         onOpenDrawerProvider = { drawerOverrideAction ?: actions?.onOpenDrawer },
         onOpenPrivateVaultProvider = { actions?.onOpenPrivateVault },
         onManageSnippetsProvider = { actions?.onManageSnippets },
+        onManageBangsProvider = { actions?.onManageBangs },
         onLaunchAppProvider = { actions?.onLaunchApp },
         onExecuteTimerCommandProvider = { actions?.onExecuteTimerCommand },
         closeOnOpenDrawer = drawerOverrideAction == null
@@ -99,6 +103,9 @@ class SharedSearchSession(
         },
         onFillSuggestion = { suggestion ->
             fillSuggestion(suggestion)
+        },
+        onToggleSetting = { result, checked ->
+            actions?.onToggleSetting?.invoke(result.item, checked)
         },
         queryProvider = { inputProvider().text?.toString().orEmpty() }
     )

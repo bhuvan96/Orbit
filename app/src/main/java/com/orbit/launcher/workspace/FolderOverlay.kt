@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -27,7 +28,7 @@ import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SmartFolderMode
 import com.orbit.launcher.core.SpringPhysics
@@ -117,7 +118,7 @@ class FolderOverlay @JvmOverloads constructor(
             }
         }
         coverBtn.apply {
-            text = "Cover"
+            text = context.getString(R.string.ws_cover)
             textSize = 12f
             gravity = Gravity.CENTER
             isDuplicateParentStateEnabled = true
@@ -129,7 +130,7 @@ class FolderOverlay @JvmOverloads constructor(
             isFocusable = true
             minimumWidth = dp(48)
             minimumHeight = dp(48)
-            contentDescription = "Toggle folder cover mode"
+            contentDescription = context.getString(R.string.ws_toggle_folder_cover_mode)
             setOnClickListener {
                 val folder = currentFolder ?: return@setOnClickListener
                 val toggled = folder.copy(isCoverFolder = !folder.isCoverFolder)
@@ -143,7 +144,7 @@ class FolderOverlay @JvmOverloads constructor(
             )
         }
         ungroupBtn.apply {
-            text = "Ungroup"
+            text = context.getString(R.string.ws_ungroup)
             textSize = 12f
             gravity = Gravity.CENTER
             isDuplicateParentStateEnabled = true
@@ -155,7 +156,7 @@ class FolderOverlay @JvmOverloads constructor(
             isFocusable = true
             minimumWidth = dp(48)
             minimumHeight = dp(48)
-            contentDescription = "Ungroup folder"
+            contentDescription = context.getString(R.string.ws_ungroup_folder)
             setOnClickListener {
                 val folder = currentFolder ?: return@setOnClickListener
                 close()
@@ -168,7 +169,7 @@ class FolderOverlay @JvmOverloads constructor(
         }
         addBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_add))
-            contentDescription = "Add apps to folder"
+            contentDescription = context.getString(R.string.ws_add_apps_to_folder)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener {
@@ -179,7 +180,7 @@ class FolderOverlay @JvmOverloads constructor(
         }
         closeBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
-            contentDescription = "Close folder"
+            contentDescription = context.getString(R.string.ws_close_folder)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { close() }
@@ -582,7 +583,7 @@ class FolderOverlay @JvmOverloads constructor(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_apps,
-                    title = "Move to Home Screen",
+                    title = context.getString(R.string.ws_move_to_home_screen),
                     pos = OrbitUi.SegmentPos.TOP,
                     tintPrimary = true
                 ) {
@@ -596,7 +597,7 @@ class FolderOverlay @JvmOverloads constructor(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_delete,
-                    title = "Remove from Folder",
+                    title = context.getString(R.string.ws_remove_from_folder),
                     pos = OrbitUi.SegmentPos.MIDDLE
                 ) {
                     sheet.dismiss()
@@ -609,7 +610,7 @@ class FolderOverlay @JvmOverloads constructor(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_info,
-                    title = "App Info",
+                    title = context.getString(R.string.ws_app_info),
                     pos = OrbitUi.SegmentPos.BOTTOM
                 ) {
                     sheet.dismiss()
@@ -620,5 +621,4 @@ class FolderOverlay @JvmOverloads constructor(
         }.show()
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

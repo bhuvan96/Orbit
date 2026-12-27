@@ -1,36 +1,23 @@
 package com.orbit.launcher.workspace
 
 import android.content.Context
-import android.content.pm.ShortcutInfo
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.text.Editable
-import android.text.InputType
-import android.text.TextWatcher
 import android.util.AttributeSet
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
-import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
-import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.AppLauncher
@@ -38,31 +25,28 @@ import com.orbit.launcher.apps.CatalogSnapshot
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.apps.ProfileKind
 import com.orbit.launcher.core.AppRoutineHistogram
-import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SmartAppPredictor
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.search.CommandPaletteEngine
-import com.orbit.launcher.search.InlineGhostEditText
 import com.orbit.launcher.search.QuickCaptureStore
 import com.orbit.launcher.search.SearchCommandActions
 import com.orbit.launcher.search.SearchResult
 import com.orbit.launcher.search.SharedSearchSession
+import com.orbit.launcher.ui.OrbitUi
+import com.orbit.launcher.ui.dp
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
  * Thumb-first App Drawer overlay:
  * - Clean A–Z grid + right-edge alphabet scrubber in the main viewport
  * - Pinned compact Smart/Frequent app strip directly above profile tabs
  * - Personal / Work / Private Space profile chips
- * - Bottom inline interactive search bar ("Search apps, math, commands…") powered by
- *   CommandPaletteEngine with bottom-stacked instant results and smooth IME lifting.
+ * - Bottom inline interactive search bar powered by CommandPaletteEngine
  */
 class AppDrawerSheet @JvmOverloads constructor(
     context: Context,
@@ -73,38 +57,36 @@ class AppDrawerSheet @JvmOverloads constructor(
     private val dragHandle = View(context)
     private val contentCol = LinearLayout(context)
 
-    // Upper viewport: A-Z browse grid + scrubber OR inline instant search results
-    private val privateLockCard = LinearLayout(context)
-    private val privateLockTitle = TextView(context)
-    private val privateLockBtn = TextView(context)
     private val bodyFrame = FrameLayout(context)
     private val recycler = RecyclerView(context)
     private val scrubber = EdgeAlphabetScrubber(context)
     private val letterBubble = TextView(context)
-
-    // Inline search layer inside bodyFrame
     private val searchResultsContainer = LinearLayout(context)
     private val searchResultsRecycler = RecyclerView(context)
-    private val searchAppsCard = LinearLayout(context)
-    private val searchAppsHeader = TextView(context)
-    private val searchAppsRow = LinearLayout(context)
 
-    // Bottom thumb-zone chrome: Frequent/Smart -> Personal/Work/Private -> Inline Search Bar
-    private val bottomThumbChrome = LinearLayout(context)
-    private val frequentCard = LinearLayout(context)
-    private val frequentHeader = TextView(context)
-    private val frequentRow = LinearLayout(context)
-    private val profileRow = LinearLayout(context)
-    private val searchRow = LinearLayout(context)
-    private val searchIcon = ImageView(context)
-    private val searchInput = InlineGhostEditText(context)
-    private val slashBtn = TextView(context)
-    private val clearSearchBtn = ImageView(context)
-    private val settingsBtn = ImageView(context)
+    private val headerView: AppDrawerHeaderView = AppDrawerHeaderView(
+        context = context,
+        onQueryChanged = { handleQueryChanged(it) },
+        onSubmitSearch = { anchor -> searchSession.executePrimaryGo(anchor) },
+        onOpenSettings = { onOpenSettings?.invoke() },
+        onUnlockPrivateSpace = { onTogglePrivateSpace?.invoke(true) }
+    )
 
-    private val adapter = DrawerAdapter()
-    private val frequentTilePool = ArrayList<IconTileView>(5)
-    private val searchAppTilePool = ArrayList<IconTileView>(4)
+    private val adapter = AppDrawerListAdapter(
+        iconPipelineProvider = { iconPipeline },
+        paletteProvider = { palette },
+        prefsProvider = { prefs },
+        canBeginDrag = { onBeginDrawerDrag != null },
+        isDrawerOpen = { isOpen },
+        onArmTile = { entry, tile ->
+            armedEntry = entry
+            armedTile = tile
+            recycler.requestDisallowInterceptTouchEvent(true)
+        },
+        onAppClick = { entry, tile -> onAppClick?.invoke(entry, tile) },
+        onAppLongPress = { entry, tile -> onAppLongPress?.invoke(entry, tile) },
+        onAppSwipeUp = { entry, tile -> onAppSwipeUp?.invoke(entry, tile) }
+    )
 
     private var selectedProfile = ProfileKind.PERSONAL
     private var snapshot = CatalogSnapshot()
@@ -122,15 +104,12 @@ class AppDrawerSheet @JvmOverloads constructor(
     private var visibleEntries: List<AppEntry> = emptyList()
     private var frequentEntries: List<AppEntry> = emptyList()
     private var lastAppliedThemeKey: Int = 0
-    private var lastProfileChipKey: Int = 0
 
     private var systemTopInset: Int = 0
     private var systemBottomInset: Int = 0
     private var imeBottomInset: Int = 0
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var dragDownX = 0f
-    private var dragDownY = 0f
     private var dragDownRawX = 0f
     private var dragDownRawY = 0f
     private var dragDownInHeader = false
@@ -153,10 +132,10 @@ class AppDrawerSheet @JvmOverloads constructor(
     private var closing = false
     val isOpen: Boolean get() = visibility == VISIBLE && !closing
 
-    private val searchSession = SharedSearchSession(
+    private val searchSession: SharedSearchSession = SharedSearchSession(
         context = context,
         paletteProvider = { palette },
-        inputProvider = { searchInput },
+        inputProvider = { headerView.searchInput },
         resultsListProvider = { searchResultsRecycler },
         onCloseSurface = { close() },
         drawerOverrideAction = { clearInlineSearch(hideKeyboard = true) }
@@ -174,7 +153,6 @@ class AppDrawerSheet @JvmOverloads constructor(
         contentCol.clipToPadding = false
         contentCol.setPadding(dp(14), dp(12), dp(8), dp(12))
 
-        // 1. Slim top pull handle
         contentCol.addView(
             dragHandle,
             LinearLayout.LayoutParams(dp(36), dp(4)).apply {
@@ -182,35 +160,16 @@ class AppDrawerSheet @JvmOverloads constructor(
                 bottomMargin = dp(8)
             }
         )
+        contentCol.addView(
+            headerView.privateLockCard,
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+                marginEnd = dp(6)
+            }
+        )
 
-        // 2. Private Space unlock card (shown only when Private tab is locked)
-        privateLockCard.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            visibility = GONE
-        }
-        privateLockTitle.apply {
-            text = "Private Space is locked"
-            textSize = 14f
-        }
-        privateLockBtn.apply {
-            text = "Unlock"
-            textSize = 13f
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener { onTogglePrivateSpace?.invoke(true) }
-        }
-        privateLockCard.addView(privateLockTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        privateLockCard.addView(privateLockBtn)
-        contentCol.addView(privateLockCard, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-            marginEnd = dp(6)
-        })
-
-        // 3. Main scrollable body (A-Z grid + scrubber OR bottom-stacked inline search results)
-        val lm = GridLayoutManager(context, prefs.gridColumns.coerceIn(4, 5))
         recycler.apply {
-            layoutManager = lm
+            layoutManager = GridLayoutManager(context, prefs.gridColumns.coerceIn(4, 5))
             adapter = this@AppDrawerSheet.adapter
             setHasFixedSize(true)
             itemAnimator = null
@@ -219,9 +178,9 @@ class AppDrawerSheet @JvmOverloads constructor(
             clipToPadding = false
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
-                    if (newState == RecyclerView.SCROLL_STATE_DRAGGING && searchInput.hasFocus()) {
-                        hideSoftKeyboard()
-                        searchInput.clearFocus()
+                    if (newState == RecyclerView.SCROLL_STATE_DRAGGING && headerView.searchInput.hasFocus()) {
+                        headerView.hideSoftKeyboard()
+                        headerView.searchInput.clearFocus()
                     }
                 }
             })
@@ -234,15 +193,11 @@ class AppDrawerSheet @JvmOverloads constructor(
                 showLetterBubble(ch, yPos)
                 scrollToSection(ch)
             }
-            onScrubEnded = {
-                letterBubble.visibility = GONE
-            }
+            onScrubEnded = { letterBubble.visibility = GONE }
         }
         bodyFrame.addView(
             scrubber,
-            LayoutParams(dp(26), LayoutParams.MATCH_PARENT).apply {
-                gravity = Gravity.END
-            }
+            LayoutParams(dp(26), LayoutParams.MATCH_PARENT).apply { gravity = Gravity.END }
         )
 
         letterBubble.apply {
@@ -259,7 +214,6 @@ class AppDrawerSheet @JvmOverloads constructor(
             }
         )
 
-        // Inline search results container (bottom-anchored so #1 match sits above thumb search bar)
         searchResultsContainer.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.BOTTOM
@@ -279,7 +233,7 @@ class AppDrawerSheet @JvmOverloads constructor(
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
                     if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
-                        hideSoftKeyboard()
+                        headerView.hideSoftKeyboard()
                     }
                 }
             })
@@ -290,190 +244,15 @@ class AppDrawerSheet @JvmOverloads constructor(
                 bottomMargin = dp(8)
             }
         )
-
-        searchAppsCard.apply {
-            orientation = LinearLayout.VERTICAL
-            isClickable = true
-            setPadding(dp(12), dp(10), dp(12), dp(8))
-            visibility = GONE
-        }
-        searchAppsHeader.apply {
-            text = "Apps"
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        }
-        searchAppsRow.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            clipChildren = false
-            clipToPadding = false
-        }
-        searchAppsCard.addView(
-            searchAppsHeader,
-            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(4)
-                marginStart = dp(4)
-            }
-        )
-        searchAppsCard.addView(
-            searchAppsRow,
-            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-        )
         searchResultsContainer.addView(
-            searchAppsCard,
+            headerView.searchAppsCard,
             LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         )
         bodyFrame.addView(searchResultsContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         contentCol.addView(bodyFrame, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-
-        // 4. Bottom thumb-zone chrome: Frequent/Smart -> Profile chips -> Inline Search Bar
-        bottomThumbChrome.apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
-            setPadding(0, dp(6), dp(6), 0)
-        }
-
-        // 4a. Pinned compact Frequent / Smart Predictions strip
-        frequentCard.apply {
-            orientation = LinearLayout.VERTICAL
-            isClickable = true
-            clipChildren = false
-            clipToPadding = false
-            setPadding(dp(12), dp(8), dp(12), dp(6))
-            visibility = GONE
-        }
-        frequentHeader.apply {
-            text = "★ Frequent"
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        }
-        frequentRow.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            clipChildren = false
-            clipToPadding = false
-        }
-        frequentCard.addView(
-            frequentHeader,
-            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(4)
-                marginStart = dp(4)
-            }
-        )
-        frequentCard.addView(
-            frequentRow,
-            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-        )
-        bottomThumbChrome.addView(
-            frequentCard,
-            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
-        )
-
-        // 4b. Personal / Work / Private profile chips directly above search bar
-        profileRow.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            visibility = GONE
-        }
-        bottomThumbChrome.addView(
-            profileRow,
-            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
-        )
-
-        // 4c. Bottom inline interactive search capsule
-        searchRow.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(52)
-            setPadding(dp(14), dp(2), dp(4), dp(2))
-            setOnClickListener {
-                searchInput.requestFocus()
-                showSoftKeyboard()
-            }
-        }
-        searchIcon.apply {
-            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_search))
-            contentDescription = "Search"
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) }
-        }
-        searchInput.apply {
-            hint = context.getString(R.string.search_hint)
-            background = null
-            textSize = 15f
-            maxLines = 1
-            isSingleLine = true
-            minHeight = dp(48)
-            gravity = Gravity.CENTER_VERTICAL
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setOnEditorActionListener { _, actionId, event ->
-                val isSubmit = actionId == EditorInfo.IME_ACTION_SEARCH ||
-                    actionId == EditorInfo.IME_ACTION_GO ||
-                    (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
-                if (isSubmit) {
-                    searchSession.executePrimaryGo(searchRow)
-                    true
-                } else {
-                    false
-                }
-            }
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    handleQueryChanged(s?.toString().orEmpty())
-                }
-                override fun afterTextChanged(s: Editable?) = Unit
-            })
-        }
-        slashBtn.apply {
-            text = "/"
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            gravity = Gravity.CENTER
-            contentDescription = "Run slash command"
-            setOnClickListener {
-                searchInput.setText("/")
-                searchInput.setSelection(1)
-                searchInput.requestFocus()
-                showSoftKeyboard()
-            }
-        }
-        clearSearchBtn.apply {
-            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
-            contentDescription = "Clear search"
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            visibility = GONE
-            setOnClickListener {
-                searchInput.setText("")
-                searchInput.requestFocus()
-            }
-        }
-        settingsBtn.apply {
-            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_settings))
-            contentDescription = "Launcher settings"
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            setOnClickListener { onOpenSettings?.invoke() }
-        }
-        searchRow.addView(searchIcon)
-        searchRow.addView(searchInput, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        searchRow.addView(slashBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(2) })
-        searchRow.addView(clearSearchBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
-        searchRow.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
-        bottomThumbChrome.addView(
-            searchRow,
-            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-        )
-
         contentCol.addView(
-            bottomThumbChrome,
+            headerView.bottomThumbChrome,
             LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         )
         addView(contentCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -529,15 +308,10 @@ class AppDrawerSheet @JvmOverloads constructor(
 
     fun hasActiveSearch(): Boolean =
         DrawerChromeRules.resolveBackAction(
-            query = searchInput.text?.toString().orEmpty(),
-            searchInputFocused = searchInput.hasFocus()
+            query = headerView.searchInput.text?.toString().orEmpty(),
+            searchInputFocused = headerView.searchInput.hasFocus()
         ) == DrawerBackAction.CLEAR_SEARCH
 
-    /**
-     * Two-step Back handling for the thumb-first drawer:
-     * 1. If inline search is active or focused, clear query + hide keyboard and stay in browse mode.
-     * 2. Otherwise return false so the caller dismisses the drawer.
-     */
     fun handleBackPress(): Boolean {
         if (!isOpen) return false
         if (hasActiveSearch()) {
@@ -550,14 +324,13 @@ class AppDrawerSheet @JvmOverloads constructor(
     private fun clearInlineSearch(hideKeyboard: Boolean) {
         searchSession.cancelAndReset()
         searchSession.adapter.submit(emptyList())
-        searchAppsRow.removeAllViews()
-        searchAppsCard.visibility = GONE
-        if (!searchInput.text.isNullOrEmpty()) {
-            searchInput.setText("")
+        headerView.clearSearchAppsStrip()
+        if (!headerView.searchInput.text.isNullOrEmpty()) {
+            headerView.searchInput.setText("")
         }
         if (hideKeyboard) {
-            hideSoftKeyboard()
-            searchInput.clearFocus()
+            headerView.hideSoftKeyboard()
+            headerView.searchInput.clearFocus()
         }
         syncChromeVisibility()
     }
@@ -577,63 +350,20 @@ class AppDrawerSheet @JvmOverloads constructor(
             cornerRadius = dp(2).toFloat()
             setColor((0x66 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
         }
-        frequentCard.background = OrbitUi.frostedPanelDrawable(
-            palette = palette,
-            radiusPx = dp(22).toFloat(),
-            strokePx = dp(1),
-            elevated = false,
-            blurActive = prefs.blurEnabled
-        )
-        frequentHeader.setTextColor(palette.primary)
-        searchAppsCard.background = OrbitUi.frostedPanelDrawable(
-            palette = palette,
-            radiusPx = dp(22).toFloat(),
-            strokePx = dp(1),
-            elevated = false,
-            blurActive = prefs.blurEnabled
-        )
-        searchAppsHeader.setTextColor(palette.onSurfaceVariant)
-        searchRow.background = OrbitUi.frostedCard(
-            palette = palette,
-            radiusPx = dp(26).toFloat(),
-            strokePx = dp(1),
-            elevated = true,
-            blurActive = prefs.blurEnabled
-        )
-        searchIcon.setColorFilter(palette.primary)
-        searchInput.setTextColor(palette.onSurface)
-        searchInput.setHintTextColor(palette.onSurfaceVariant)
-        searchInput.setGhostColor((0x84 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
-        slashBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(12).toFloat(), palette)
-        slashBtn.setTextColor(palette.primary)
-        clearSearchBtn.setColorFilter(palette.onSurfaceVariant)
-        clearSearchBtn.background = OrbitUi.rippleCard(0x00000000, dp(19).toFloat(), palette)
-        settingsBtn.setColorFilter(palette.onSurfaceVariant)
-        settingsBtn.background = OrbitUi.rippleCard(0x00000000, dp(20).toFloat(), palette)
+        headerView.applyTheme(palette, prefs)
         scrubber.applyPalette(palette)
         letterBubble.background = GradientDrawable().apply {
             cornerRadius = dp(20).toFloat()
             setColor(palette.primaryContainer)
         }
         letterBubble.setTextColor(palette.onPrimaryContainer)
-        privateLockCard.background = OrbitUi.frostedPanelDrawable(
-            palette = palette,
-            radiusPx = dp(20).toFloat(),
-            strokePx = dp(1),
-            elevated = false,
-            blurActive = prefs.blurEnabled
-        )
-        privateLockTitle.setTextColor(palette.onSurface)
-        privateLockBtn.background = OrbitUi.rippleCard(palette.primaryContainer, dp(14).toFloat(), palette)
-        privateLockBtn.setTextColor(palette.onPrimaryContainer)
-        lastProfileChipKey = 0
         rebuildProfileChips()
         if (isOpen) {
             bindFrequentStrip()
             if (adapter.itemCount > 0) {
                 adapter.notifyItemRangeChanged(0, adapter.itemCount)
             }
-            if (!searchInput.text.isNullOrBlank() && searchSession.results.isNotEmpty()) {
+            if (!headerView.searchInput.text.isNullOrBlank() && searchSession.results.isNotEmpty()) {
                 renderInlineSearchResults(searchSession.results)
             }
             searchSession.notifyThemeChanged()
@@ -674,18 +404,12 @@ class AppDrawerSheet @JvmOverloads constructor(
 
         val desiredCols = prefs.gridColumns.coerceIn(4, 5)
         (recycler.layoutManager as? GridLayoutManager)?.let { lm ->
-            if (lm.spanCount != desiredCols) {
-                lm.spanCount = desiredCols
-            }
+            if (lm.spanCount != desiredCols) lm.spanCount = desiredCols
         }
         rebuildProfileChips()
         rebuildVisibleList()
     }
 
-    /**
-     * Returns separate prewarm lists matching actual tile icon sizes:
-     * (frequentStripEntries at 44dp, firstViewportGridEntries at 54dp).
-     */
     fun topPrewarmCandidatesBySize(gridLimit: Int = 16): Pair<List<AppEntry>, List<AppEntry>> =
         frequentEntries.take(5) to visibleEntries.take(gridLimit)
 
@@ -728,8 +452,8 @@ class AppDrawerSheet @JvmOverloads constructor(
         if (focusSearch) {
             post {
                 if (!isOpen) return@post
-                searchInput.requestFocus()
-                showSoftKeyboard()
+                headerView.searchInput.requestFocus()
+                headerView.showSoftKeyboard()
             }
         }
     }
@@ -757,27 +481,12 @@ class AppDrawerSheet @JvmOverloads constructor(
             onEnd = { canceled ->
                 PlatformCapabilities.clearRefreshRateHint(this)
                 if (!canceled && closing) {
-                    closing = false
-                    visibility = GONE
-                    translationY = 0f
-                    alpha = 1f
-                    bgView.alpha = 0f
-                    contentCol.translationX = 0f
-                    contentCol.translationY = 0f
-                    contentCol.scaleX = 1f
-                    contentCol.scaleY = 1f
-                    contentCol.alpha = 1f
-                    onBlurProgress?.invoke(0f)
-                    onClosed?.invoke()
+                    resetAfterClose()
                 }
             }
         )
     }
 
-    /**
-     * Rapidly dismisses the App Drawer when handing an armed tile off into a live
-     * Drawer-to-Home/Dock drag without interrupting the parent DragRootFrameLayout touch stream.
-     */
     fun closeForDrag() {
         armedEntry = null
         armedTile = null
@@ -793,6 +502,11 @@ class AppDrawerSheet @JvmOverloads constructor(
         SpringPhysics.cancel(contentCol, DynamicAnimation.TRANSLATION_Y)
         SpringPhysics.cancel(contentCol, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(contentCol, DynamicAnimation.SCALE_Y)
+        resetAfterClose()
+    }
+
+    private fun resetAfterClose() {
+        closing = false
         visibility = GONE
         translationY = 0f
         alpha = 1f
@@ -897,10 +611,8 @@ class AppDrawerSheet @JvmOverloads constructor(
                             val tileWin = IntArray(2)
                             getLocationInWindow(selfWin)
                             tile.getLocationInWindow(tileWin)
-                            val downWinX = selfWin[0] + armedDownX
-                            val downWinY = selfWin[1] + armedDownY
-                            val offsetX = (downWinX - tileWin[0]).coerceIn(0f, tile.width.toFloat())
-                            val offsetY = (downWinY - tileWin[1]).coerceIn(0f, tile.height.toFloat())
+                            val offsetX = (selfWin[0] + armedDownX - tileWin[0]).coerceIn(0f, tile.width.toFloat())
+                            val offsetY = (selfWin[1] + armedDownY - tileWin[1]).coerceIn(0f, tile.height.toFloat())
                             if (onBeginDrawerDrag?.invoke(entry, tile, ev.rawX, ev.rawY, offsetX, offsetY) == true) {
                                 val cancelEv = MotionEvent.obtain(ev)
                                 cancelEv.action = MotionEvent.ACTION_CANCEL
@@ -927,8 +639,6 @@ class AppDrawerSheet @JvmOverloads constructor(
         if (!isOpen) return false
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                dragDownX = ev.x
-                dragDownY = ev.y
                 dragDownRawX = ev.rawX
                 dragDownRawY = ev.rawY
                 dragDownInHeader = ev.y < contentCol.top + bodyFrame.top + dp(12)
@@ -938,10 +648,10 @@ class AppDrawerSheet @JvmOverloads constructor(
                 if (armedTile != null) return false
                 val dx = ev.rawX - dragDownRawX
                 val dy = ev.rawY - dragDownRawY
-                val searching = !searchInput.text.isNullOrBlank()
+                val searching = !headerView.searchInput.text.isNullOrBlank()
                 val canPull = dragDownInHeader || (!searching && !recycler.canScrollVertically(-1))
                 if (canPull && dy > touchSlop && dy > abs(dx) * 1.3f) {
-                    hideSoftKeyboard()
+                    headerView.hideSoftKeyboard()
                     pullingToClose = true
                     return true
                 }
@@ -962,8 +672,9 @@ class AppDrawerSheet @JvmOverloads constructor(
                 val dy = (event.rawY - dragDownRawY).coerceAtLeast(0f)
                 contentCol.translationY = dy
                 contentCol.alpha = (1f - dy / (totalH * 0.85f)).coerceIn(0.2f, 1f)
-                bgView.alpha = (1f - dy / (totalH * 0.65f)).coerceIn(0f, 1f)
-                onBlurProgress?.invoke((1f - dy / (totalH * 0.65f)).coerceIn(0f, 1f))
+                val scrimAlpha = (1f - dy / (totalH * 0.65f)).coerceIn(0f, 1f)
+                bgView.alpha = scrimAlpha
+                onBlurProgress?.invoke(scrimAlpha)
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -999,13 +710,10 @@ class AppDrawerSheet @JvmOverloads constructor(
         if (query.isBlank()) {
             searchSession.cancelAndReset()
             searchSession.adapter.submit(emptyList())
-            searchAppsRow.removeAllViews()
-            searchAppsCard.visibility = GONE
+            headerView.clearSearchAppsStrip()
             return
         }
-        searchSession.search(query) { results ->
-            renderInlineSearchResults(results)
-        }
+        searchSession.search(query) { results -> renderInlineSearchResults(results) }
     }
 
     private fun renderInlineSearchResults(results: List<SearchResult>) {
@@ -1015,7 +723,26 @@ class AppDrawerSheet @JvmOverloads constructor(
         val overflowApps = if (appHits.size > 4) appHits.drop(4) else emptyList()
         val otherHits = results.filterNot { it is SearchResult.AppResult } + overflowApps
 
-        bindSearchAppsStrip(topAppStrip)
+        val hitByKey = topAppStrip.associateBy { it.entry.key.storageKey }
+        headerView.bindSearchAppsStrip(
+            entries = topAppStrip.map { it.entry },
+            iconPipeline = iconPipeline,
+            palette = palette,
+            prefs = prefs,
+            layout = layout,
+            badgeCounts = badgeCounts,
+            canBeginDrag = onBeginDrawerDrag != null,
+            isDrawerOpen = { isOpen },
+            onArmTile = { entry, tile ->
+                armedEntry = entry
+                armedTile = tile
+            },
+            onClick = { entry, tile ->
+                hitByKey[entry.key.storageKey]?.let { searchSession.executeResult(it, tile) }
+            },
+            onLongPress = { entry, tile -> onAppLongPress?.invoke(entry, tile) },
+            onSwipeUp = { entry, tile -> onAppSwipeUp?.invoke(entry, tile) }
+        )
         if (otherHits.isEmpty()) {
             searchSession.adapter.submit(emptyList())
             searchResultsRecycler.visibility = INVISIBLE
@@ -1026,50 +753,8 @@ class AppDrawerSheet @JvmOverloads constructor(
         }
     }
 
-    private fun bindSearchAppsStrip(apps: List<SearchResult.AppResult>) {
-        val pipeline = iconPipeline
-        if (apps.isEmpty() || pipeline == null) {
-            searchAppsCard.visibility = GONE
-            searchAppsRow.removeAllViews()
-            return
-        }
-        searchAppsCard.visibility = VISIBLE
-        while (searchAppTilePool.size < apps.size) {
-            searchAppTilePool += IconTileView(context)
-        }
-        searchAppsRow.removeAllViews()
-        apps.forEachIndexed { idx, item ->
-            val tile = searchAppTilePool[idx]
-            tile.cancelPendingLongPress()
-            SpringPhysics.resetTransforms(tile)
-            tile.alpha = 1f
-            tile.bindApp(
-                entry = item.entry,
-                iconPipeline = pipeline,
-                palette = palette,
-                prefs = prefs,
-                badgeCount = badgeCounts[item.entry.key.packageName] ?: 0,
-                hasPopupWidget = layout.popupWidgets.containsKey(item.entry.key.storageKey),
-                showLabel = true,
-                iconSizeDp = 46,
-                onSurfaceLabel = true
-            )
-            tile.enableLongPressDrag = onBeginDrawerDrag != null
-            tile.onLongPressArmed = {
-                if (isOpen && onBeginDrawerDrag != null) {
-                    armedEntry = item.entry
-                    armedTile = tile
-                }
-            }
-            tile.onClick = { searchSession.executeResult(item, tile) }
-            tile.onLongPress = { onAppLongPress?.invoke(item.entry, tile) }
-            tile.onSwipeUp = { onAppSwipeUp?.invoke(item.entry, tile) }
-            searchAppsRow.addView(tile, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        }
-    }
-
     private fun syncChromeVisibility() {
-        val query = searchInput.text?.toString().orEmpty()
+        val query = headerView.searchInput.text?.toString().orEmpty()
         val hasTabs = snapshot.hasWorkProfile || snapshot.hasPrivateSpace
         val chrome = DrawerChromeRules.compute(
             query = query,
@@ -1082,76 +767,26 @@ class AppDrawerSheet @JvmOverloads constructor(
         scrubber.visibility = if (chrome.showScrubber) VISIBLE else GONE
         if (!chrome.showScrubber) letterBubble.visibility = GONE
         searchResultsContainer.visibility = if (chrome.showSearchResults) VISIBLE else GONE
-        frequentCard.visibility = if (chrome.showFrequentStrip) VISIBLE else GONE
-        profileRow.visibility = if (chrome.showProfileChips) VISIBLE else GONE
-        privateLockCard.visibility = if (chrome.showPrivateLockCard) VISIBLE else GONE
-        clearSearchBtn.visibility = if (chrome.showClearButton) VISIBLE else GONE
-        slashBtn.visibility = if (chrome.showSlashButton) VISIBLE else GONE
+        headerView.frequentCard.visibility = if (chrome.showFrequentStrip) VISIBLE else GONE
+        headerView.profileRow.visibility = if (chrome.showProfileChips) VISIBLE else GONE
+        headerView.privateLockCard.visibility = if (chrome.showPrivateLockCard) VISIBLE else GONE
+        headerView.clearSearchBtn.visibility = if (chrome.showClearButton) VISIBLE else GONE
+        headerView.slashBtn.visibility = if (chrome.showSlashButton) VISIBLE else GONE
     }
 
     private fun rebuildProfileChips() {
-        val showTabs = snapshot.hasWorkProfile || snapshot.hasPrivateSpace
-        if (!showTabs) {
-            selectedProfile = ProfileKind.PERSONAL
-            syncChromeVisibility()
-            return
-        }
-        if (selectedProfile == ProfileKind.WORK && !snapshot.hasWorkProfile) {
-            selectedProfile = ProfileKind.PERSONAL
-        } else if (selectedProfile == ProfileKind.PRIVATE && !snapshot.hasPrivateSpace) {
-            selectedProfile = ProfileKind.PERSONAL
-        }
-        val key = (selectedProfile.ordinal * 31) +
-            (if (snapshot.hasWorkProfile) 2 else 0) +
-            (if (snapshot.hasPrivateSpace) 4 else 0) +
-            (if (snapshot.isPrivateSpaceLocked) 8 else 0) +
-            (palette.paletteHash * 17)
-        if (key == lastProfileChipKey && profileRow.childCount > 0) {
-            syncChromeVisibility()
-            return
-        }
-        lastProfileChipKey = key
-
-        profileRow.removeAllViews()
-        addChip("Personal", ProfileKind.PERSONAL)
-        if (snapshot.hasWorkProfile) addChip("Work", ProfileKind.WORK)
-        if (snapshot.hasPrivateSpace) {
-            addChip(if (snapshot.isPrivateSpaceLocked) "Private 🔒" else "Private", ProfileKind.PRIVATE)
-        }
-        syncChromeVisibility()
-    }
-
-    private fun addChip(label: String, kind: ProfileKind) {
-        val selected = selectedProfile == kind
-        val chip = TextView(context).apply {
-            text = label
-            textSize = 13f
-            minHeight = dp(38)
-            gravity = Gravity.CENTER
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            background = OrbitUi.rippleCard(
-                fillColor = if (selected) palette.primaryContainer else palette.surfaceContainerHigh,
-                radiusPx = dp(19).toFloat(),
-                palette = palette
-            )
-            setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
-            setOnClickListener {
-                if (selectedProfile != kind) {
-                    selectedProfile = kind
-                    lastProfileChipKey = 0
-                    rebuildProfileChips()
-                    rebuildVisibleList()
-                    recycler.scrollToPosition(0)
-                }
-            }
-        }
-        profileRow.addView(
-            chip,
-            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(8)
+        selectedProfile = headerView.rebuildProfileChips(
+            snapshot = snapshot,
+            selectedProfile = selectedProfile,
+            palette = palette,
+            onSelect = { kind ->
+                selectedProfile = kind
+                rebuildProfileChips()
+                rebuildVisibleList()
+                recycler.scrollToPosition(0)
             }
         )
+        syncChromeVisibility()
     }
 
     private fun rebuildVisibleList() {
@@ -1179,11 +814,10 @@ class AppDrawerSheet @JvmOverloads constructor(
             audioAppPackages = audioAppPackages
         )
         frequentEntries = prediction.apps
-        frequentHeader.text = DrawerChromeRules.formatSmartStripTitle(prediction.contextLabel)
+        headerView.frequentHeader.text = DrawerChromeRules.formatSmartStripTitle(prediction.contextLabel)
         bindFrequentStrip()
 
-        val sections = filtered.map { it.sortSection }.distinct()
-        scrubber.setAvailableSections(sections)
+        scrubber.setAvailableSections(filtered.map { it.sortSection }.distinct())
 
         val rows = ArrayList<DrawerRow>(filtered.size)
         filtered.forEach { app ->
@@ -1199,53 +833,23 @@ class AppDrawerSheet @JvmOverloads constructor(
     }
 
     private fun bindFrequentStrip() {
-        val pipeline = iconPipeline
-        if (frequentEntries.isEmpty() || pipeline == null) {
-            frequentRow.removeAllViews()
-            return
-        }
-        while (frequentTilePool.size < frequentEntries.size) {
-            frequentTilePool += IconTileView(context)
-        }
-        frequentRow.removeAllViews()
-        frequentEntries.forEachIndexed { idx, entry ->
-            val tile = frequentTilePool[idx]
-            tile.cancelPendingLongPress()
-            SpringPhysics.resetTransforms(tile)
-            tile.alpha = 1f
-            tile.bindApp(
-                entry = entry,
-                iconPipeline = pipeline,
-                palette = palette,
-                prefs = prefs,
-                badgeCount = badgeCounts[entry.key.packageName] ?: 0,
-                hasPopupWidget = layout.popupWidgets.containsKey(entry.key.storageKey),
-                showLabel = true,
-                iconSizeDp = 44,
-                onSurfaceLabel = true
-            )
-            tile.enableLongPressDrag = onBeginDrawerDrag != null
-            tile.onLongPressArmed = {
-                if (isOpen && onBeginDrawerDrag != null) {
-                    armedEntry = entry
-                    armedTile = tile
-                }
-            }
-            tile.onClick = { onAppClick?.invoke(entry, tile) }
-            tile.onLongPress = { onAppLongPress?.invoke(entry, tile) }
-            tile.onSwipeUp = { onAppSwipeUp?.invoke(entry, tile) }
-            frequentRow.addView(tile, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        }
-    }
-
-    private fun showSoftKeyboard() {
-        context.getSystemService(InputMethodManager::class.java)
-            ?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
-    }
-
-    private fun hideSoftKeyboard() {
-        context.getSystemService(InputMethodManager::class.java)
-            ?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+        headerView.bindFrequentStrip(
+            entries = frequentEntries,
+            iconPipeline = iconPipeline,
+            palette = palette,
+            prefs = prefs,
+            layout = layout,
+            badgeCounts = badgeCounts,
+            canBeginDrag = onBeginDrawerDrag != null,
+            isDrawerOpen = { isOpen },
+            onArmTile = { entry, tile ->
+                armedEntry = entry
+                armedTile = tile
+            },
+            onClick = { entry, tile -> onAppClick?.invoke(entry, tile) },
+            onLongPress = { entry, tile -> onAppLongPress?.invoke(entry, tile) },
+            onSwipeUp = { entry, tile -> onAppSwipeUp?.invoke(entry, tile) }
+        )
     }
 
     private fun showLetterBubble(ch: Char, yPos: Float) {
@@ -1263,71 +867,4 @@ class AppDrawerSheet @JvmOverloads constructor(
             (recycler.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(listIdx, 0)
         }
     }
-
-    private sealed interface DrawerRow {
-        val id: String
-        data class App(
-            override val id: String,
-            val entry: AppEntry,
-            val badgeCount: Int,
-            val hasPopupWidget: Boolean
-        ) : DrawerRow
-    }
-
-    private inner class DrawerAdapter : ListAdapter<DrawerRow, DrawerVH>(
-        object : DiffUtil.ItemCallback<DrawerRow>() {
-            override fun areItemsTheSame(oldItem: DrawerRow, newItem: DrawerRow): Boolean =
-                oldItem.id == newItem.id
-
-            override fun areContentsTheSame(oldItem: DrawerRow, newItem: DrawerRow): Boolean =
-                oldItem == newItem
-        }
-    ) {
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DrawerVH {
-            val tile = IconTileView(parent.context).apply {
-                layoutParams = RecyclerView.LayoutParams(
-                    RecyclerView.LayoutParams.MATCH_PARENT,
-                    RecyclerView.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(8)
-                }
-            }
-            return DrawerVH(tile)
-        }
-
-        override fun onBindViewHolder(holder: DrawerVH, position: Int) {
-            val row = getItem(position) as DrawerRow.App
-            holder.bind(row.entry, row.badgeCount, row.hasPopupWidget)
-        }
-    }
-
-    private inner class DrawerVH(private val tile: IconTileView) : RecyclerView.ViewHolder(tile) {
-        fun bind(entry: AppEntry, badgeCount: Int, hasPopupWidget: Boolean) {
-            val pipeline = iconPipeline ?: return
-            tile.bindApp(
-                entry = entry,
-                iconPipeline = pipeline,
-                palette = palette,
-                prefs = prefs,
-                badgeCount = badgeCount,
-                hasPopupWidget = hasPopupWidget,
-                showLabel = true,
-                iconSizeDp = 54,
-                onSurfaceLabel = true
-            )
-            tile.enableLongPressDrag = onBeginDrawerDrag != null
-            tile.onLongPressArmed = {
-                if (isOpen && onBeginDrawerDrag != null) {
-                    armedEntry = entry
-                    armedTile = tile
-                    recycler.requestDisallowInterceptTouchEvent(true)
-                }
-            }
-            tile.onClick = { onAppClick?.invoke(entry, tile) }
-            tile.onLongPress = { onAppLongPress?.invoke(entry, tile) }
-            tile.onSwipeUp = { onAppSwipeUp?.invoke(entry, tile) }
-        }
-    }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

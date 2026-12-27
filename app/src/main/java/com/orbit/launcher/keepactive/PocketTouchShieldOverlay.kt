@@ -1,5 +1,7 @@
 package com.orbit.launcher.keepactive
 
+import com.orbit.launcher.R
+import com.orbit.launcher.ui.dp
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -24,7 +26,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.orbit.launcher.core.HapticPreset
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import kotlin.math.roundToInt
 
 /**
@@ -73,8 +75,8 @@ class PocketTouchShieldOverlay(
             burnInShiftIndex = (burnInShiftIndex + 1) % 3
             val dy = when (burnInShiftIndex) {
                 0 -> 0f
-                1 -> -dp(26).toFloat()
-                else -> dp(26).toFloat()
+                1 -> -appContext.dp(26).toFloat()
+                else -> appContext.dp(26).toFloat()
             }
             centerGroup?.animate()?.translationY(dy)?.setDuration(600L)?.start()
             mainHandler.postDelayed(this, 120_000L)
@@ -125,7 +127,7 @@ class PocketTouchShieldOverlay(
         val group = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24), 0, dp(24), 0)
+            setPadding(appContext.dp(24), 0, appContext.dp(24), 0)
         }
 
         val title = TextView(appContext).apply {
@@ -138,14 +140,14 @@ class PocketTouchShieldOverlay(
             textSize = 12f
             setTextColor(0x3DFFFFFF)
             gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, appContext.dp(6), 0, 0)
         }
         val hint = TextView(appContext).apply {
             textSize = 12f
             setTextColor(0x66FFFFFF)
             gravity = Gravity.CENTER
             alpha = 0f
-            setPadding(0, dp(16), 0, 0)
+            setPadding(0, appContext.dp(16), 0, 0)
         }
         group.addView(title)
         group.addView(meta)
@@ -163,25 +165,25 @@ class PocketTouchShieldOverlay(
         val bottomCol = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(28), 0, dp(28), dp(42))
+            setPadding(appContext.dp(28), 0, appContext.dp(28), appContext.dp(42))
         }
 
         val pill = FrameLayout(appContext).apply {
             clipToOutline = true
             background = GradientDrawable().apply {
-                cornerRadius = dp(24).toFloat()
+                cornerRadius = appContext.dp(24).toFloat()
                 setColor(0x18FFFFFF)
-                setStroke(dp(1), 0x33FFFFFF)
+                setStroke(appContext.dp(1), 0x33FFFFFF)
             }
         }
         val fill = View(appContext).apply {
             background = GradientDrawable().apply {
-                cornerRadius = dp(24).toFloat()
+                cornerRadius = appContext.dp(24).toFloat()
                 setColor(0x44FFFFFF)
             }
         }
         val unlockLabel = TextView(appContext).apply {
-            text = "Hold 1.5s to unlock"
+            text = appContext.getString(R.string.ws_hold_1_5s_to_unlock)
             textSize = 13f
             setTextColor(0x77FFFFFF)
             gravity = Gravity.CENTER
@@ -220,11 +222,11 @@ class PocketTouchShieldOverlay(
         }
 
         val stopText = TextView(appContext).apply {
-            text = "Long-press here to end session"
+            text = appContext.getString(R.string.ws_long_press_here_to_end_session)
             textSize = 11.5f
             setTextColor(0x40FFFFFF)
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(14), dp(16), dp(10))
+            setPadding(appContext.dp(16), appContext.dp(14), appContext.dp(16), appContext.dp(10))
             setOnLongClickListener {
                 if (isCoveredInPocket) {
                     showTempHint("Top sensor covered — uncover to stop")
@@ -236,7 +238,7 @@ class PocketTouchShieldOverlay(
             }
         }
 
-        bottomCol.addView(pill, LinearLayout.LayoutParams(dp(220), dp(48)))
+        bottomCol.addView(pill, LinearLayout.LayoutParams(appContext.dp(220), appContext.dp(48)))
         bottomCol.addView(stopText, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -377,7 +379,7 @@ class PocketTouchShieldOverlay(
         cancelHoldUnlock()
         val pill = unlockPill ?: return
         val fill = unlockFill ?: return
-        val maxW = pill.width.coerceAtLeast(dp(220))
+        val maxW = pill.width.coerceAtLeast(appContext.dp(220))
         OrbitUi.haptic(pill, HapticPreset.TICK)
         holdAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = UNLOCK_HOLD_MS
@@ -414,7 +416,6 @@ class PocketTouchShieldOverlay(
         mainHandler.postDelayed(hideHintRunnable, 1300L)
     }
 
-    private fun dp(v: Int): Int = (v * appContext.resources.displayMetrics.density).roundToInt()
 
     private class ShieldRootView(
         context: Context,

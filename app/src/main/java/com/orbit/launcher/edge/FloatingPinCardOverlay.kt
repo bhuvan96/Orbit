@@ -32,7 +32,7 @@ import com.orbit.launcher.R
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -275,7 +275,7 @@ class FloatingPinCardOverlay(
             headerRow.addView(ImageView(ctx).apply {
                 setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_copy))
                 setColorFilter(palette.onSurfaceVariant)
-                contentDescription = "Copy pinned text"
+                contentDescription = context.getString(R.string.ws_copy_pinned_text)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(5), dp(5), dp(5), dp(5))
                 background = OrbitUi.rippleCard(0x00000000, dp(10).toFloat(), palette)
@@ -283,7 +283,7 @@ class FloatingPinCardOverlay(
                     OrbitUi.haptic(this, HapticPreset.CONFIRM)
                     appContext.getSystemService(ClipboardManager::class.java)
                         ?.setPrimaryClip(ClipData.newPlainText("Pinned Reference", content.text))
-                    Toast.makeText(appContext, "Copied pinned text", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appContext, R.string.ws_copied_pinned_text, Toast.LENGTH_SHORT).show()
                 }
             }, LinearLayout.LayoutParams(dp(26), dp(26)))
         }
@@ -294,7 +294,7 @@ class FloatingPinCardOverlay(
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(palette.onSurfaceVariant)
-            contentDescription = "Collapse pin card"
+            contentDescription = context.getString(R.string.ws_collapse_pin_card)
             background = OrbitUi.rippleCard(0x00000000, dp(10).toFloat(), palette)
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TICK)
@@ -307,7 +307,7 @@ class FloatingPinCardOverlay(
         headerRow.addView(ImageView(ctx).apply {
             setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_close))
             setColorFilter(palette.onSurfaceVariant)
-            contentDescription = "Dismiss pin card"
+            contentDescription = context.getString(R.string.ws_dismiss_pin_card)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(5), dp(5), dp(5), dp(5))
             background = OrbitUi.rippleCard(0x00000000, dp(10).toFloat(), palette)
@@ -392,7 +392,7 @@ class FloatingPinCardOverlay(
             ImageView(ctx).apply {
                 setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_pin))
                 setColorFilter(palette.primary)
-                contentDescription = "Expand pinned card"
+                contentDescription = context.getString(R.string.ws_expand_pinned_card)
             },
             FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
         )

@@ -2,8 +2,12 @@ package com.orbit.launcher.search
 
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.core.CachedFxRates
+import com.orbit.launcher.core.CustomAppBang
+import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.core.TextSnippet
+import com.orbit.launcher.settings.SettingsSearchEngine
+import com.orbit.launcher.smartspace.CalendarEventItem
 import com.orbit.launcher.smartspace.NotificationSnapshot
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -115,7 +119,10 @@ class CommandPaletteEngine(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val notificationSnapshotProvider: (() -> NotificationSnapshot)? = null,
     private val asyncDebounceMs: Long = 70L,
-    private val homePageCountProvider: () -> Int = { 1 }
+    private val homePageCountProvider: () -> Int = { 1 },
+    private val prefsProvider: (() -> OrbitPrefs)? = null,
+    private val calendarEventsProvider: () -> List<CalendarEventItem> = { emptyList() },
+    private val customBangsProvider: () -> List<CustomAppBang> = { emptyList() }
 ) {
     private var asyncJob: Job? = null
     private var generation = 0
@@ -330,8 +337,8 @@ class CommandPaletteEngine(
             }
         }
 
-        // Zero-network App Bangs (`yt `, `maps `, `gpt `, `amz `, `wa `, `wiki `, `sp `, `r `)
-        val bang = AppBangRegistry.match(query)
+        // Zero-network App Bangs (`yt `, `maps `, `gpt `, `amz `, `wa `, `wiki `, `sp `, `r `, plus custom bangs)
+        val bang = AppBangRegistry.match(query, customBangsProvider())
         if (bang != null) {
             out += SearchResult.AppBangAction(
                 id = "bang_${bang.bangId}_${bang.query}",
@@ -405,8 +412,37 @@ class CommandPaletteEngine(
             }
         }
 
-        // Saved public quick notes (private vault notes are excluded from normal search)
         val qLower = query.lowercase()
+
+        // Inline searchable Settings & quick toggles (3+ chars keeps short app/notif queries clean)
+        val prefs = prefsProvider?.invoke()
+        if (prefs != null && qLower.length >= 3) {
+            SettingsSearchEngine.search(query, maxResults = 2)
+                .mapTo(out) { item ->
+                    SearchResult.SettingResult(
+                        id = "setting_${item.id}",
+                        item = item,
+                        toggleChecked = item.quickToggle?.read?.invoke(prefs)
+                    )
+                }
+        }
+
+        // In-memory upcoming calendar events (zero extra queries or permissions)
+        if (qLower.length >= 2) {
+            calendarEventsProvider()
+                .asSequence()
+                .filter { ev ->
+                    ev.title.lowercase().contains(qLower) ||
+                        ev.location?.lowercase()?.contains(qLower) == true
+                }
+                .sortedBy { it.startMs }
+                .take(2)
+                .mapTo(out) { ev ->
+                    SearchResult.CalendarEventResult("cal_${ev.eventId}_${ev.startMs}", ev)
+                }
+        }
+
+        // Saved public quick notes (private vault notes are excluded from normal search)
         if (qLower.length >= 2) {
             notesProvider()
                 .asSequence()
@@ -466,18 +502,20 @@ class CommandPaletteEngine(
         is SearchResult.NotificationResult -> when {
             item.isMatchedApp -> 0
             !item.isLowPriority -> 2
-            else -> 6
+            else -> 7
         }
         is SearchResult.NotificationGroup -> when {
             item.isMatchedApp -> 0
             !item.isLowPriority -> 2
-            else -> 6
+            else -> 7
         }
         is SearchResult.SystemCommand -> 1
-        is SearchResult.ShortcutResult -> 3
-        is SearchResult.ContactResult -> 4
-        is SearchResult.NoteResult -> 5
-        else -> 7
+        is SearchResult.CalendarEventResult -> 3
+        is SearchResult.SettingResult -> 4
+        is SearchResult.ShortcutResult -> 4
+        is SearchResult.ContactResult -> 5
+        is SearchResult.NoteResult -> 6
+        else -> 8
     }
 
     private fun contentIsLowPriority(item: SearchResult): Boolean = when (item) {

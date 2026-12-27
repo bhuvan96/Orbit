@@ -1,5 +1,7 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.R
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Typeface
@@ -17,7 +19,7 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.widgets.WidgetStackView
 import kotlin.math.roundToInt
@@ -238,7 +240,7 @@ internal class WidgetPlacementOverlay(
             setPadding(dp(14), dp(8), dp(14), dp(8))
         }
         cancelBtn.apply {
-            text = "Cancel"
+            text = context.getString(R.string.action_cancel)
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             minimumHeight = dp(40)
@@ -247,7 +249,7 @@ internal class WidgetPlacementOverlay(
             setOnClickListener { cancel() }
         }
         confirmBtn.apply {
-            text = "Done"
+            text = context.getString(R.string.ws_done)
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             minimumHeight = dp(40)
@@ -300,7 +302,7 @@ internal class WidgetPlacementOverlay(
             elevation = dp(18).toFloat()
             isClickable = true
             isFocusable = true
-            contentDescription = "Resize width and height"
+            contentDescription = context.getString(R.string.ws_resize_width_and_height)
             removeAllViews()
             addView(View(context), LayoutParams(dp(16), dp(16), Gravity.CENTER))
             setOnTouchListener { _, event -> handleCornerResizeTouch(event) }
@@ -709,5 +711,4 @@ internal class WidgetPlacementOverlay(
         return true
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

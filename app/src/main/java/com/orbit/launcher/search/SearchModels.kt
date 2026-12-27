@@ -5,6 +5,8 @@ import android.content.pm.ShortcutInfo
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.core.TextSnippet
+import com.orbit.launcher.settings.SettingsSearchItem
+import com.orbit.launcher.smartspace.CalendarEventItem
 
 data class NotificationEntry(
     val key: String,
@@ -78,6 +80,14 @@ sealed interface SearchResult {
         override val sectionRank: Int = if (isSlashCommand) 0 else 1
     }
 
+    data class SettingResult(
+        override val id: String,
+        val item: SettingsSearchItem,
+        val toggleChecked: Boolean? = null
+    ) : SearchResult {
+        override val sectionRank: Int = 1
+    }
+
     data class AppResult(
         override val id: String,
         val entry: AppEntry,
@@ -131,6 +141,13 @@ sealed interface SearchResult {
         override val id: String,
         val displayName: String,
         val phoneNumber: String
+    ) : SearchResult {
+        override val sectionRank: Int = 5
+    }
+
+    data class CalendarEventResult(
+        override val id: String,
+        val event: CalendarEventItem
     ) : SearchResult {
         override val sectionRank: Int = 5
     }

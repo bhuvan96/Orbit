@@ -129,6 +129,38 @@ object UniversalRoutePlanner {
             others
         }
     }
+
+    /**
+     * Resolves the launcher catalog entry corresponding to [assistant], preferring the
+     * personal profile. For Gemini, checks standalone `com.google.android.apps.bard` first
+     * and then a Gemini-specific launcher activity inside Google App — never generic Search.
+     */
+    fun resolveCatalogEntryForAssistant(
+        apps: List<com.orbit.launcher.apps.AppEntry>,
+        assistant: InstalledAssistantApp
+    ): com.orbit.launcher.apps.AppEntry? {
+        if (apps.isEmpty()) return null
+        if (assistant.isGemini) {
+            val standalone = apps.filter { it.key.packageName == GoogleSearchHelper.GEMINI_APP_PACKAGE }
+            if (standalone.isNotEmpty()) {
+                return standalone.firstOrNull { it.profile == com.orbit.launcher.apps.ProfileKind.PERSONAL }
+                    ?: standalone.first()
+            }
+            val hostedGemini = apps.filter {
+                it.key.packageName == GoogleSearchHelper.GOOGLE_APP_PACKAGE &&
+                    GoogleSearchHelper.isGeminiCandidate(it.key.className, it.label, it.key.className)
+            }
+            if (hostedGemini.isNotEmpty()) {
+                return hostedGemini.firstOrNull { it.profile == com.orbit.launcher.apps.ProfileKind.PERSONAL }
+                    ?: hostedGemini.first()
+            }
+            return null
+        }
+        val matches = apps.filter { it.key.packageName == assistant.packageName }
+        if (matches.isEmpty()) return null
+        return matches.firstOrNull { it.profile == com.orbit.launcher.apps.ProfileKind.PERSONAL }
+            ?: matches.first()
+    }
 }
 
 data class InstalledWeatherApp(
@@ -392,7 +424,8 @@ object UniversalAppRouter {
     fun openDefaultAssistant(
         context: Context,
         preferredAssistantId: String = "",
-        onShowPicker: ((List<InstalledAssistantApp>) -> Unit)? = null
+        onShowPicker: ((List<InstalledAssistantApp>) -> Unit)? = null,
+        onLaunched: ((InstalledAssistantApp) -> Unit)? = null
     ): Boolean {
         val assistants = discoverAssistantApps(context)
 
@@ -400,12 +433,18 @@ object UniversalAppRouter {
         if (preferred.isNotEmpty()) {
             val match = assistants.firstOrNull { it.id == preferred || it.packageName == preferred }
             if (match != null && launchAssistantApp(context, match)) {
+                onLaunched?.invoke(match)
                 return true
             }
         }
 
         if (assistants.size == 1) {
-            return launchAssistantApp(context, assistants.first())
+            val sole = assistants.first()
+            if (launchAssistantApp(context, sole)) {
+                onLaunched?.invoke(sole)
+                return true
+            }
+            return false
         }
 
         if (assistants.size > 1 && onShowPicker != null) {
@@ -429,17 +468,40 @@ object UniversalAppRouter {
                 ri?.activityInfo?.packageName
             }.getOrNull()
             if (resolvedPkg == GoogleSearchHelper.GOOGLE_APP_PACKAGE || resolvedPkg == GoogleSearchHelper.GEMINI_APP_PACKAGE) {
-                return GoogleSearchHelper.openGemini(context)
+                if (GoogleSearchHelper.openGemini(context)) {
+                    val geminiApp = assistants.firstOrNull { it.isGemini } ?: geminiFallbackDescriptor()
+                    onLaunched?.invoke(geminiApp)
+                    return true
+                }
+                return false
             }
             val matchedDefault = resolvedPkg?.let { pkg -> assistants.firstOrNull { it.packageName == pkg } }
             if (matchedDefault != null && launchAssistantApp(context, matchedDefault)) {
+                onLaunched?.invoke(matchedDefault)
                 return true
             }
-            return launchAssistantApp(context, assistants.first())
+            val first = assistants.first()
+            if (launchAssistantApp(context, first)) {
+                onLaunched?.invoke(first)
+                return true
+            }
+            return false
         }
 
-        return GoogleSearchHelper.openGemini(context)
+        if (GoogleSearchHelper.openGemini(context)) {
+            onLaunched?.invoke(geminiFallbackDescriptor())
+            return true
+        }
+        return false
     }
+
+    private fun geminiFallbackDescriptor(): InstalledAssistantApp = InstalledAssistantApp(
+        id = GoogleSearchHelper.GEMINI_APP_PACKAGE,
+        label = "Gemini",
+        packageName = GoogleSearchHelper.GEMINI_APP_PACKAGE,
+        activityName = null,
+        isGemini = true
+    )
 
     /**
      * Executes a Dock quick-action button universally across Pixel and non-Pixel phones.

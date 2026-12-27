@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -36,7 +37,7 @@ import com.orbit.launcher.core.IconShape
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import kotlin.math.abs
@@ -747,7 +748,6 @@ class IconTileView @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
     private class MergeProgressRingView(context: Context) : View(context) {
         private var progress: Float = 0f

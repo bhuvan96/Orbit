@@ -24,7 +24,7 @@ import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import kotlin.math.roundToInt
 
 /**
@@ -80,7 +80,7 @@ object AppPickerSheet {
             var folderTitleInput: EditText? = null
             if (showTitleInput) {
                 val edit = EditText(context).apply {
-                    hint = "Folder name (e.g., Finance, Social)"
+                    hint = context.getString(R.string.ws_folder_name_e_g_finance_social)
                     setText(initialTitle)
                     setSelection(initialTitle.length)
                     textSize = 15f
@@ -128,7 +128,7 @@ object AppPickerSheet {
             }
 
             val searchBox = EditText(context).apply {
-                hint = "Search apps…"
+                hint = context.getString(R.string.ws_search_apps)
                 textSize = 15f
                 isSingleLine = true
                 setTextColor(palette.onSurface)

@@ -18,11 +18,10 @@ import com.orbit.launcher.AppGraph
 import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
-import com.orbit.launcher.billing.OrbitProFeature
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SmartFolderMode
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.keepactive.KeepActiveLaunchSheet
@@ -48,8 +47,7 @@ internal class WorkspaceActionsCoordinator(
     private val onOpenPalette: (initialQuery: String) -> Unit,
     private val onLaunchAppWithMindfulCheck: (AppEntry, View?) -> Unit,
     private val onRequestBluetoothPermissions: (Array<String>) -> Unit,
-    private val rootAnchorProvider: () -> View,
-    private val onProUpgradeRequired: ((OrbitProFeature) -> Unit)? = null
+    private val rootAnchorProvider: () -> View
 ) {
     private var pendingAudioSwitchDevice: AudioOutputDevice? = null
 
@@ -159,11 +157,7 @@ internal class WorkspaceActionsCoordinator(
                 }
             },
             onHideApp = { targetApp ->
-                if (!graph.proEntitlement.hasAccess(OrbitProFeature.PRIVATE_VAULT)) {
-                    onProUpgradeRequired?.invoke(OrbitProFeature.PRIVATE_VAULT)
-                } else {
-                    graph.store.updatePrefs { p -> p.copy(hiddenApps = p.hiddenApps + targetApp.key.storageKey) }
-                }
+                graph.store.updatePrefs { p -> p.copy(hiddenApps = p.hiddenApps + targetApp.key.storageKey) }
             },
             isMindful = entry.key.packageName in graph.store.prefs.value.mindfulPackages,
             onToggleMindful = { targetApp ->
@@ -176,11 +170,7 @@ internal class WorkspaceActionsCoordinator(
             onPinShortcut = { shortcutInfo ->
                 pinShortcutToHome(shortcutInfo)
             },
-            onKeepActive = if (com.orbit.launcher.core.OrbitCapabilities.canUseKeepActive) {
-                { targetApp -> KeepActiveLaunchSheet.show(context, targetApp, graph.store) }
-            } else {
-                null
-            }
+            onKeepActive = { targetApp -> KeepActiveLaunchSheet.show(context, targetApp, graph.store) }
         )
     }
 
@@ -240,7 +230,7 @@ internal class WorkspaceActionsCoordinator(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_apps,
-                    title = "Open Shortcut",
+                    title = context.getString(R.string.ws_open_shortcut),
                     pos = OrbitUi.SegmentPos.TOP,
                     tintPrimary = true
                 ) {
@@ -253,7 +243,7 @@ internal class WorkspaceActionsCoordinator(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_tune,
-                    title = "Rename Shortcut",
+                    title = context.getString(R.string.ws_rename_shortcut),
                     pos = OrbitUi.SegmentPos.MIDDLE
                 ) {
                     sheet.dismiss()
@@ -313,7 +303,7 @@ internal class WorkspaceActionsCoordinator(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_reorder,
-                    title = "Rearrange Home",
+                    title = context.getString(R.string.ws_rearrange_home),
                     pos = OrbitUi.SegmentPos.MIDDLE
                 ) {
                     sheet.dismiss()
@@ -326,7 +316,7 @@ internal class WorkspaceActionsCoordinator(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_delete,
-                    title = "Remove Shortcut",
+                    title = context.getString(R.string.ws_remove_shortcut),
                     pos = OrbitUi.SegmentPos.BOTTOM,
                     bottomMarginDp = 0
                 ) {
@@ -350,14 +340,14 @@ internal class WorkspaceActionsCoordinator(
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Rename Shortcut",
-            subtitle = "Customize how this shortcut appears on Home or Dock",
+            title = context.getString(R.string.ws_rename_shortcut),
+            subtitle = context.getString(R.string.ws_customize_how_this_shortcut_appears_on_home),
             scrollable = false
         ) { dialog, col ->
             val edit = EditText(context).apply {
                 setText(shortcut.label)
                 setSelection(shortcut.label.length)
-                hint = "Shortcut name"
+                hint = context.getString(R.string.ws_shortcut_name)
                 textSize = 15f
                 isSingleLine = true
                 setTextColor(palette.onSurface)
@@ -375,7 +365,7 @@ internal class WorkspaceActionsCoordinator(
                 }
             )
             val saveBtn = TextView(context).apply {
-                text = "Save Name"
+                text = context.getString(R.string.ws_save_name)
                 gravity = Gravity.CENTER
                 textSize = 15f
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
@@ -440,7 +430,7 @@ internal class WorkspaceActionsCoordinator(
                         context = context,
                         palette = palette,
                         iconRes = R.drawable.ic_sparkle,
-                        title = "Switch Live Mode",
+                        title = context.getString(R.string.ws_switch_live_mode),
                         pos = OrbitUi.SegmentPos.MIDDLE
                     ) {
                         sheet.dismiss()
@@ -453,7 +443,7 @@ internal class WorkspaceActionsCoordinator(
                         context = context,
                         palette = palette,
                         iconRes = R.drawable.ic_add,
-                        title = "Add Apps to Folder",
+                        title = context.getString(R.string.ws_add_apps_to_folder_2),
                         pos = OrbitUi.SegmentPos.MIDDLE
                     ) {
                         sheet.dismiss()
@@ -465,7 +455,7 @@ internal class WorkspaceActionsCoordinator(
                         context = context,
                         palette = palette,
                         iconRes = R.drawable.ic_apps,
-                        title = "Ungroup Folder",
+                        title = context.getString(R.string.ws_ungroup_folder_2),
                         pos = OrbitUi.SegmentPos.MIDDLE
                     ) {
                         sheet.dismiss()
@@ -478,7 +468,7 @@ internal class WorkspaceActionsCoordinator(
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_reorder,
-                    title = "Rearrange Home",
+                    title = context.getString(R.string.ws_rearrange_home),
                     pos = OrbitUi.SegmentPos.MIDDLE
                 ) {
                     sheet.dismiss()
@@ -507,22 +497,18 @@ internal class WorkspaceActionsCoordinator(
     }
 
     fun showAddSmartFolderSheet(pageIndex: Int) {
-        if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_AND_LARGE_FOLDERS)) {
-            onProUpgradeRequired?.invoke(OrbitProFeature.SMART_AND_LARGE_FOLDERS)
-            return
-        }
         val prefs = graph.store.prefs.value
         val palette = OrbitTheme.resolve(context)
         var useLarge = true
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Add Living Smart Folder",
-            subtitle = "Self-updating folder that reacts to notifications, audio, or habits"
+            title = context.getString(R.string.ws_add_living_smart_folder),
+            subtitle = context.getString(R.string.ws_self_updating_folder_that_reacts_to_notifica)
         ) { sheet, col ->
             val sizeSwitch = com.google.android.material.materialswitch.MaterialSwitch(context).apply {
                 isChecked = true
-                text = "Start as 2×2 Large Card"
+                text = context.getString(R.string.ws_start_as_2_2_large_card)
                 textSize = 14f
                 setTextColor(palette.onSurface)
                 setOnCheckedChangeListener { _, on -> useLarge = on }
@@ -583,16 +569,12 @@ internal class WorkspaceActionsCoordinator(
     }
 
     fun showSmartFolderModeSheet(folder: WorkspaceItem.Folder) {
-        if (!graph.proEntitlement.hasAccess(OrbitProFeature.SMART_AND_LARGE_FOLDERS)) {
-            onProUpgradeRequired?.invoke(OrbitProFeature.SMART_AND_LARGE_FOLDERS)
-            return
-        }
         val palette = OrbitTheme.resolve(context)
         val curMode = folder.smartMode
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Switch Live Mode",
+            title = context.getString(R.string.ws_switch_live_mode),
             subtitle = folder.title
         ) { sheet, col ->
             val modes = SmartFolderMode.values()
@@ -720,7 +702,7 @@ internal class WorkspaceActionsCoordinator(
         if (apps.isEmpty()) return
         AppPickerSheet.show(
             context = context,
-            title = "Create Folder",
+            title = context.getString(R.string.ws_create_folder),
             actionLabel = "Create Folder",
             apps = apps,
             iconPipeline = graph.iconPipeline,

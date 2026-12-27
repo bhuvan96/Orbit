@@ -1,5 +1,6 @@
 package com.orbit.launcher
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -14,7 +15,7 @@ import android.widget.TextView
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import kotlin.math.roundToInt
 
 /**
@@ -99,7 +100,7 @@ internal class EditModeBottomBar(
     val view: LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(8), dp(8), dp(8), dp(8))
+        setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(8))
         visibility = View.GONE
     }
 
@@ -155,8 +156,8 @@ internal class EditModeBottomBar(
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
-            minimumHeight = dp(52)
-            setPadding(dp(4), dp(8), dp(4), dp(8))
+            minimumHeight = context.dp(52)
+            setPadding(context.dp(4), context.dp(8), context.dp(4), context.dp(8))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticFeedbackConstants.CLOCK_TICK)
                 onClick()
@@ -173,14 +174,14 @@ internal class EditModeBottomBar(
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
-        btn.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)))
+        btn.addView(icon, LinearLayout.LayoutParams(context.dp(20), context.dp(20)))
         btn.addView(
             label,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(4)
+                topMargin = context.dp(4)
             }
         )
         return Triple(btn, icon, label)
@@ -188,8 +189,8 @@ internal class EditModeBottomBar(
 
     private fun itemLp(): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = dp(3)
-            marginEnd = dp(3)
+            marginStart = context.dp(3)
+            marginEnd = context.dp(3)
         }
 
     fun setBatchSelectionCount(count: Int) {
@@ -210,14 +211,14 @@ internal class EditModeBottomBar(
         this.palette = palette
         val dockAlpha = if (palette.isNightMode) 0xCC else 0xE2
         view.background = GradientDrawable().apply {
-            cornerRadius = dp(26).toFloat()
+            cornerRadius = context.dp(26).toFloat()
             setColor((dockAlpha shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF))
-            setStroke(dp(1), (0x28 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+            setStroke(context.dp(1), (0x28 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
         }
         actionViews.forEachIndexed { idx, (btn, icon, label) ->
             val tint = if (idx == 0) palette.primary else palette.onSurface
             val cardColor = (0x1A shl 24) or (tint and 0x00FFFFFF)
-            btn.background = OrbitUi.rippleCard(cardColor, dp(18).toFloat(), palette)
+            btn.background = OrbitUi.rippleCard(cardColor, context.dp(18).toFloat(), palette)
             icon.setColorFilter(tint)
             label.setTextColor(palette.onSurface)
         }
@@ -231,7 +232,7 @@ internal class EditModeBottomBar(
                 2 -> palette.errorContainer
                 else -> (0x1A shl 24) or (tint and 0x00FFFFFF)
             }
-            btn.background = OrbitUi.rippleCard(cardColor, dp(18).toFloat(), palette)
+            btn.background = OrbitUi.rippleCard(cardColor, context.dp(18).toFloat(), palette)
             icon.setColorFilter(tint)
             label.setTextColor(if (idx == 2) palette.onErrorContainer else palette.onSurface)
         }
@@ -271,5 +272,4 @@ internal class EditModeBottomBar(
         }
     }
 
-    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
 }

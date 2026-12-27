@@ -1,5 +1,6 @@
 package com.orbit.launcher.smartspace
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -20,7 +21,7 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 
 /**
@@ -106,7 +107,7 @@ class SmartCheckInStripView @JvmOverloads constructor(
         )
 
         yesChip.apply {
-            text = "Yes"
+            text = context.getString(R.string.ws_yes)
             textSize = 12.5f
             maxLines = 1
             gravity = Gravity.CENTER
@@ -130,7 +131,7 @@ class SmartCheckInStripView @JvmOverloads constructor(
         pillRow.addView(yesWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
 
         noChip.apply {
-            text = "No"
+            text = context.getString(R.string.ws_no)
             textSize = 12.5f
             maxLines = 1
             gravity = Gravity.CENTER
@@ -154,7 +155,7 @@ class SmartCheckInStripView @JvmOverloads constructor(
         pillRow.addView(noWrap, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
 
         undoChip.apply {
-            text = "Undo"
+            text = context.getString(R.string.ws_undo)
             textSize = 12.5f
             maxLines = 1
             gravity = Gravity.CENTER
@@ -169,7 +170,7 @@ class SmartCheckInStripView @JvmOverloads constructor(
             isClickable = true
             isFocusable = true
             visibility = GONE
-            contentDescription = "Undo last Smart Check-In action"
+            contentDescription = context.getString(R.string.ws_undo_last_smart_check_in_action)
             addView(undoChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             setOnClickListener {
                 val undo = activeUndoAction ?: return@setOnClickListener
@@ -353,5 +354,4 @@ class SmartCheckInStripView @JvmOverloads constructor(
         mainHandler.removeCallbacks(undoTimeoutRunnable)
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 }

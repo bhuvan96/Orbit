@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -28,7 +29,7 @@ import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.WorkspaceItem
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -140,7 +141,7 @@ class LargeFolderTileView @JvmOverloads constructor(
             elevation = dp(8).toFloat()
             isClickable = true
             isFocusable = true
-            contentDescription = "Remove folder"
+            contentDescription = context.getString(R.string.ws_remove_folder)
             setOnClickListener {
                 OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                 onRemoveClick?.invoke()
@@ -355,7 +356,7 @@ class LargeFolderTileView @JvmOverloads constructor(
         mindfulPackages: Set<String>
     ): FrameLayout {
         val wrapper = FrameLayout(context).apply {
-            contentDescription = "Open folder"
+            contentDescription = context.getString(R.string.ws_open_folder)
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = OrbitUi.rippleCard(
                 fillColor = (0x55 shl 24) or (palette.surfaceContainerHighest and 0x00FFFFFF),
@@ -498,5 +499,4 @@ class LargeFolderTileView @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

@@ -602,7 +602,7 @@ class AudioOutputSource(private val context: Context) {
                         AudioOutputClassifier.RouteCandidate(
                             id = route.id,
                             name = route.name.toString().trim(),
-                            isBuiltinSpeaker = route.isSystemRoute && route.type == MediaRoute2Info.TYPE_BUILTIN_SPEAKER,
+                            isBuiltinSpeaker = isBuiltinSpeakerRoute(route),
                             isSystemRoute = true
                         )
                     }
@@ -744,7 +744,9 @@ class AudioOutputSource(private val context: Context) {
         val byId = LinkedHashMap<String, MediaRoute2Info>()
         runCatching {
             sysController?.selectedRoutes?.forEach { byId.putIfAbsent(it.id, it) }
-            sysController?.transferableRoutes?.forEach { byId.putIfAbsent(it.id, it) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                sysController?.transferableRoutes?.forEach { byId.putIfAbsent(it.id, it) }
+            }
             router.routes.forEach { byId.putIfAbsent(it.id, it) }
         }
         return byId
@@ -762,12 +764,16 @@ class AudioOutputSource(private val context: Context) {
             }
 
             val selectedIds = selectedList.mapTo(HashSet()) { it.id }
-            val transferableIds = sysController.transferableRoutes.mapTo(HashSet()) { it.id }
+            val transferableIds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                sysController.transferableRoutes.mapTo(HashSet()) { it.id }
+            } else {
+                emptySet()
+            }
             val allRoutes = collectLiveMediaRoutes(router, sysController).values
 
             val out = ArrayList<AudioOutputDevice>(allRoutes.size)
             for (route in allRoutes) {
-                val isBuiltin = route.isSystemRoute && route.type == MediaRoute2Info.TYPE_BUILTIN_SPEAKER
+                val isBuiltin = isBuiltinSpeakerRoute(route)
                 if (isBuiltin) {
                     out += AudioOutputDevice(
                         id = "phone",
@@ -791,9 +797,11 @@ class AudioOutputSource(private val context: Context) {
                 val kind = AudioOutputClassifier.classifyKind(name, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, isCast = isCast)
                 val isConnected = route.id in selectedIds ||
                     route.id in transferableIds ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                        route.connectionState == MediaRoute2Info.CONNECTION_STATE_CONNECTED) ||
-                    Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        route.connectionState == MediaRoute2Info.CONNECTION_STATE_CONNECTED
+                    } else {
+                        true
+                    }
                 out += AudioOutputDevice(
                     id = "mr2_${route.id}",
                     name = name,
@@ -808,11 +816,28 @@ class AudioOutputSource(private val context: Context) {
         }.getOrDefault(null to emptyList())
     }
 
-    private fun isCastRoute(route: MediaRoute2Info): Boolean =
-        !route.isSystemRoute ||
+    private fun isBuiltinSpeakerRoute(route: MediaRoute2Info): Boolean {
+        if (!route.isSystemRoute) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            route.type == MediaRoute2Info.TYPE_BUILTIN_SPEAKER
+        } else {
+            val clean = AudioDeviceNameFormatter.clean(route.name.toString())
+            clean.equals("Phone", ignoreCase = true) ||
+                clean.equals("This phone", ignoreCase = true) ||
+                clean.equals("Speaker", ignoreCase = true)
+        }
+    }
+
+    private fun isCastRoute(route: MediaRoute2Info): Boolean {
+        if (!route.isSystemRoute) return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             route.type == MediaRoute2Info.TYPE_REMOTE_SPEAKER ||
-            route.type == MediaRoute2Info.TYPE_REMOTE_AUDIO_VIDEO_RECEIVER ||
-            route.type == MediaRoute2Info.TYPE_GROUP
+                route.type == MediaRoute2Info.TYPE_REMOTE_AUDIO_VIDEO_RECEIVER ||
+                route.type == MediaRoute2Info.TYPE_GROUP
+        } else {
+            false
+        }
+    }
 
     private fun readConnectedAudioOutputs(): List<AudioOutputDevice> {
         val am = audioManager ?: return emptyList()
@@ -853,14 +878,24 @@ class AudioOutputSource(private val context: Context) {
         val adapter = bluetoothAdapter ?: return emptyList()
         if (!hasBluetoothPermission() || !adapter.isEnabled) return emptyList()
         val out = ArrayList<AudioOutputDevice>()
-        runCatching {
+        try {
             for (device in adapter.bondedDevices.orEmpty()) {
-                val rawLabel = runCatching { device.name }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val rawLabel = try {
+                    device.name
+                } catch (_: SecurityException) {
+                    null
+                }?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                 val label = AudioDeviceNameFormatter.clean(rawLabel)
-                val major = runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull()
-                val uuids = runCatching {
+                val major = try {
+                    device.bluetoothClass?.majorDeviceClass
+                } catch (_: SecurityException) {
+                    null
+                }
+                val uuids = try {
                     device.uuids?.map { it.uuid.toString().lowercase() }.orEmpty()
-                }.getOrDefault(emptyList())
+                } catch (_: SecurityException) {
+                    emptyList()
+                }
                 if (!AudioOutputClassifier.isAudioOrWearable(major, uuids, label)) continue
 
                 val kind = AudioOutputClassifier.classifyKind(label, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
@@ -876,6 +911,10 @@ class AudioOutputSource(private val context: Context) {
                     supportsMediaAudio = supportsMedia
                 )
             }
+        } catch (_: SecurityException) {
+            // Permission revoked mid-read
+        } catch (_: Throwable) {
+            // Defensive guard for OEM Bluetooth stack quirks
         }
         return out
     }

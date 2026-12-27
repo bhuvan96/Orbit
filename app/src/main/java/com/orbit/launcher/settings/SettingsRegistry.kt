@@ -1,6 +1,6 @@
 package com.orbit.launcher.settings
 
-import com.orbit.launcher.core.OrbitCapabilities
+import com.orbit.launcher.core.OrbitPrefs
 
 /**
  * Logical Settings sections mapped to stable routes and search categories.
@@ -17,35 +17,23 @@ enum class SettingsCategory(val title: String, val routeKey: String) {
 }
 
 /**
- * Capability gate for declarative settings entries so Play Edition search and UI
- * automatically omit features unavailable in the active distribution.
- */
-enum class SettingCapability {
-    NONE,
-    ACCESSIBILITY,
-    SCREENSHOT_STORAGE,
-    KEEP_ACTIVE,
-    SIDELOAD_ANY;
-
-    fun isAvailable(): Boolean = when (this) {
-        NONE -> true
-        ACCESSIBILITY -> OrbitCapabilities.canUseAccessibility
-        SCREENSHOT_STORAGE -> OrbitCapabilities.canUseScreenshotStorage
-        KEEP_ACTIVE -> OrbitCapabilities.canUseKeepActive
-        SIDELOAD_ANY -> OrbitCapabilities.isSideloadEdition
-    }
-}
-
-/**
  * Single searchable setting descriptor with category route, UI tag ID, and synonyms.
  */
+enum class SettingTier { BASIC, ADVANCED }
+
+data class SettingQuickToggle(
+    val read: (OrbitPrefs) -> Boolean,
+    val write: (OrbitPrefs, Boolean) -> OrbitPrefs
+)
+
 data class SettingsSearchItem(
     val id: String,
     val category: SettingsCategory,
     val title: String,
     val subtitle: String,
     val keywords: List<String>,
-    val capability: SettingCapability = SettingCapability.NONE
+    val tier: SettingTier = SettingTier.BASIC,
+    val quickToggle: SettingQuickToggle? = null
 )
 
 /**
@@ -67,21 +55,25 @@ object SettingsRegistry {
             category = SettingsCategory.APPEARANCE,
             title = "Material You Themed Icons",
             subtitle = "Tint icons with your live wallpaper palette",
-            keywords = listOf("themed", "monet", "material you", "palette", "color", "tint")
+            keywords = listOf("themed", "monet", "material you", "palette", "color", "tint"),
+            quickToggle = SettingQuickToggle({ it.themedIcons }, { p, v -> p.copy(themedIcons = v) })
         ),
         SettingsSearchItem(
             id = "appearance_auto_monochrome",
             category = SettingsCategory.APPEARANCE,
             title = "Universal Auto-Monochrome",
             subtitle = "Extract crisp monochrome glyphs for every app icon",
-            keywords = listOf("monochrome", "mono", "minimal", "grayscale", "icons")
+            keywords = listOf("monochrome", "mono", "minimal", "grayscale", "icons"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.autoMonochrome }, { p, v -> p.copy(autoMonochrome = v) })
         ),
         SettingsSearchItem(
             id = "appearance_home_labels",
             category = SettingsCategory.APPEARANCE,
             title = "Show Home App Labels",
             subtitle = "Hide or show app titles beneath Home icons",
-            keywords = listOf("labels", "text", "hide labels", "clean", "minimal")
+            keywords = listOf("labels", "text", "hide labels", "clean", "minimal"),
+            quickToggle = SettingQuickToggle({ it.showHomeLabels }, { p, v -> p.copy(showHomeLabels = v) })
         ),
         SettingsSearchItem(
             id = "appearance_accent_palette",
@@ -95,7 +87,8 @@ object SettingsRegistry {
             category = SettingsCategory.APPEARANCE,
             title = "Home Label Contrast",
             subtitle = "Auto-detect or force light/dark label ink over bright or dark wallpapers",
-            keywords = listOf("contrast", "labels", "wallpaper", "legibility", "dark text", "light text")
+            keywords = listOf("contrast", "labels", "wallpaper", "legibility", "dark text", "light text"),
+            tier = SettingTier.ADVANCED
         ),
         SettingsSearchItem(
             id = "appearance_dock_chip",
@@ -109,21 +102,26 @@ object SettingsRegistry {
             category = SettingsCategory.APPEARANCE,
             title = "Wallpaper Parallax & Depth",
             subtitle = "Wallpaper glide across screens & zoom depth behind sheets",
-            keywords = listOf("wallpaper", "parallax", "depth", "zoom")
+            keywords = listOf("wallpaper", "parallax", "depth", "zoom"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.wallpaperParallaxEnabled }, { p, v -> p.copy(wallpaperParallaxEnabled = v) })
         ),
         SettingsSearchItem(
             id = "appearance_blur",
             category = SettingsCategory.APPEARANCE,
             title = "Frosted Glass & Blur Effects",
             subtitle = "Hardware blur & translucent surfaces across Orbit overlays",
-            keywords = listOf("blur", "glass", "frosted", "transparency")
+            keywords = listOf("blur", "glass", "frosted", "transparency"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.blurEnabled }, { p, v -> p.copy(blurEnabled = v) })
         ),
         SettingsSearchItem(
             id = "appearance_blur_style",
             category = SettingsCategory.APPEARANCE,
             title = "Surface Blur Style",
             subtitle = "Choose Auto, Hardware Blur, Frosted Scrim, or Solid Surfaces",
-            keywords = listOf("blur style", "scrim", "solid", "performance", "battery", "gpu")
+            keywords = listOf("blur style", "scrim", "solid", "performance", "battery", "gpu"),
+            tier = SettingTier.ADVANCED
         ),
 
         // Home & Layout
@@ -146,7 +144,8 @@ object SettingsRegistry {
             category = SettingsCategory.HOME_LAYOUT,
             title = "Bottom Search Pill",
             subtitle = "Show or hide the universal Search bar in the Dock",
-            keywords = listOf("search pill", "dock", "search bar")
+            keywords = listOf("search pill", "dock", "search bar"),
+            quickToggle = SettingQuickToggle({ it.showDockSearchPill }, { p, v -> p.copy(showDockSearchPill = v) })
         ),
         SettingsSearchItem(
             id = "layout_dock_search_provider",
@@ -160,28 +159,33 @@ object SettingsRegistry {
             category = SettingsCategory.HOME_LAYOUT,
             title = "Recent App in Dock",
             subtitle = "Suggest your most recently used app in the bottom-right slot",
-            keywords = listOf("recent", "mru", "dock", "suggestion")
+            keywords = listOf("recent", "mru", "dock", "suggestion"),
+            quickToggle = SettingQuickToggle({ it.showRecentDockApp }, { p, v -> p.copy(showRecentDockApp = v) })
         ),
         SettingsSearchItem(
             id = "layout_audio_dock",
             category = SettingsCategory.HOME_LAYOUT,
             title = "Context-Aware Audio Dock",
             subtitle = "Surface your music app in Dock when Bluetooth audio connects",
-            keywords = listOf("audio", "music", "bluetooth", "headphones", "dock")
+            keywords = listOf("audio", "music", "bluetooth", "headphones", "dock"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.smartAudioDockEnabled }, { p, v -> p.copy(smartAudioDockEnabled = v) })
         ),
         SettingsSearchItem(
             id = "layout_haptics",
             category = SettingsCategory.HOME_LAYOUT,
             title = "Haptic Feedback",
             subtitle = "Crisp tactile vibration feedback on gestures and actions",
-            keywords = listOf("haptics", "vibration", "tactile")
+            keywords = listOf("haptics", "vibration", "tactile"),
+            quickToggle = SettingQuickToggle({ it.hapticsEnabled }, { p, v -> p.copy(hapticsEnabled = v) })
         ),
         SettingsSearchItem(
             id = "layout_haptic_intensity",
             category = SettingsCategory.HOME_LAYOUT,
             title = "Haptic Intensity",
             subtitle = "Tune Standard, Light, or Off tactile feedback for your phone's motor",
-            keywords = listOf("haptic intensity", "light", "standard", "vibration strength", "motor")
+            keywords = listOf("haptic intensity", "light", "standard", "vibration strength", "motor"),
+            tier = SettingTier.ADVANCED
         ),
 
         // Gestures & Edge Flick
@@ -204,35 +208,42 @@ object SettingsRegistry {
             category = SettingsCategory.GESTURES,
             title = "Edge Flick Overlay",
             subtitle = "Flick from screen edge in any app for Search, OTPs & Clipboard",
-            keywords = listOf("edge", "edge flick", "overlay", "panel", "drawer", "floating")
+            keywords = listOf("edge", "edge flick", "overlay", "panel", "drawer", "floating"),
+            quickToggle = SettingQuickToggle({ it.edgeFlickEnabled }, { p, v -> p.copy(edgeFlickEnabled = v) })
         ),
         SettingsSearchItem(
             id = "gestures_edge_side",
             category = SettingsCategory.GESTURES,
             title = "Edge Side & Position",
             subtitle = "Choose left or right edge, vertical height and opacity",
-            keywords = listOf("edge side", "left", "right", "handle", "pill", "opacity")
+            keywords = listOf("edge side", "left", "right", "handle", "pill", "opacity"),
+            tier = SettingTier.ADVANCED
         ),
         SettingsSearchItem(
             id = "gestures_edge_pinned_apps",
             category = SettingsCategory.GESTURES,
             title = "Pinned Quick Apps",
             subtitle = "Pin up to 5 favorite apps into Edge Flick",
-            keywords = listOf("pinned", "edge apps", "quick apps")
+            keywords = listOf("pinned", "edge apps", "quick apps"),
+            tier = SettingTier.ADVANCED
         ),
         SettingsSearchItem(
             id = "gestures_edge_cmd_tab",
             category = SettingsCategory.GESTURES,
             title = "Flick-Up Cmd+Tab",
             subtitle = "Flick up diagonally on the Edge pill to switch to previous app",
-            keywords = listOf("cmd tab", "alt tab", "switch", "previous app", "edge")
+            keywords = listOf("cmd tab", "alt tab", "switch", "previous app", "edge"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.edgeFlickCmdTabEnabled }, { p, v -> p.copy(edgeFlickCmdTabEnabled = v) })
         ),
         SettingsSearchItem(
             id = "gestures_clipboard_actions",
             category = SettingsCategory.GESTURES,
             title = "Intent-Aware Clipboard Actions",
             subtitle = "Clean URLs, calc/temp conversions, Maps, Pin Cards & QR chips",
-            keywords = listOf("clipboard", "pin", "floating", "qr", "clean link", "utm", "copy")
+            keywords = listOf("clipboard", "pin", "floating", "qr", "clean link", "utm", "copy"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.clipboardIntentChipEnabled }, { p, v -> p.copy(clipboardIntentChipEnabled = v) })
         ),
 
         // Smartspace & Feed
@@ -248,21 +259,24 @@ object SettingsRegistry {
             category = SettingsCategory.SMARTSPACE,
             title = "Dashboard Feed Page",
             subtitle = "Swipe left from Home for Media, Agenda, Notes & Battery",
-            keywords = listOf("feed", "dashboard", "notes", "minus one")
+            keywords = listOf("feed", "dashboard", "notes", "minus one"),
+            quickToggle = SettingQuickToggle({ it.showFeedPage }, { p, v -> p.copy(showFeedPage = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_calendar",
             category = SettingsCategory.SMARTSPACE,
             title = "Calendar Smartspace",
             subtitle = "Meeting countdowns with 1-tap Meet, Teams & Zoom Join",
-            keywords = listOf("calendar", "meeting", "zoom", "teams", "meet", "agenda")
+            keywords = listOf("calendar", "meeting", "zoom", "teams", "meet", "agenda"),
+            quickToggle = SettingQuickToggle({ it.smartspaceShowCalendar }, { p, v -> p.copy(smartspaceShowCalendar = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_media",
             category = SettingsCategory.SMARTSPACE,
             title = "Media & Now Playing",
             subtitle = "Active playback controls and ambient song detection when supported",
-            keywords = listOf("media", "music", "spotify", "now playing")
+            keywords = listOf("media", "music", "spotify", "now playing"),
+            quickToggle = SettingQuickToggle({ it.smartspaceShowMedia }, { p, v -> p.copy(smartspaceShowMedia = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_weather_app",
@@ -276,63 +290,79 @@ object SettingsRegistry {
             category = SettingsCategory.SMARTSPACE,
             title = "Live Activities & Priority Alerts",
             subtitle = "OTP codes, rides, deliveries, sports & top alerts",
-            keywords = listOf("otp", "code", "notifications", "live", "uber", "delivery", "flight")
+            keywords = listOf("otp", "code", "notifications", "live", "uber", "delivery", "flight"),
+            quickToggle = SettingQuickToggle({ it.smartspaceShowNotifications }, { p, v -> p.copy(smartspaceShowNotifications = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_alarm",
             category = SettingsCategory.SMARTSPACE,
             title = "Next Alarm",
             subtitle = "Upcoming alarm within the next 12 hours",
-            keywords = listOf("alarm", "wake", "clock")
+            keywords = listOf("alarm", "wake", "clock"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.smartspaceShowAlarm }, { p, v -> p.copy(smartspaceShowAlarm = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_battery",
             category = SettingsCategory.SMARTSPACE,
             title = "Charging ETA & Bluetooth Battery",
             subtitle = "Charging completion ETA, low battery & earbuds/watch level",
-            keywords = listOf("battery", "charging", "watch", "earbuds", "bluetooth")
+            keywords = listOf("battery", "charging", "watch", "earbuds", "bluetooth"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.smartspaceShowBattery }, { p, v -> p.copy(smartspaceShowBattery = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_place_cards",
             category = SettingsCategory.SMARTSPACE,
             title = "Instant Place Cards",
             subtitle = "Surface Costco/gym memberships or passes automatically nearby",
-            keywords = listOf("place", "costco", "gym", "membership", "qr", "pass", "location")
+            keywords = listOf("place", "costco", "gym", "membership", "qr", "pass", "location"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.instantPlaceCardsEnabled }, { p, v -> p.copy(instantPlaceCardsEnabled = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_manage_places",
             category = SettingsCategory.SMARTSPACE,
             title = "Manage Place Cards",
             subtitle = "Add or edit saved places, pins & pass images",
-            keywords = listOf("manage place", "branch", "card", "pass image")
+            keywords = listOf("manage place", "branch", "card", "pass image"),
+            tier = SettingTier.ADVANCED
         ),
         SettingsSearchItem(
             id = "smartspace_pickup_radar",
             category = SettingsCategory.SMARTSPACE,
             title = "Pickup & Locker Code Radar",
             subtitle = "Extract Amazon locker PINs, order codes & flight gates",
-            keywords = listOf("pickup", "locker", "amazon", "gate", "boarding")
+            keywords = listOf("pickup", "locker", "amazon", "gate", "boarding"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.pickupRadarEnabled }, { p, v -> p.copy(pickupRadarEnabled = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_ghost_actions",
             category = SettingsCategory.SMARTSPACE,
             title = "Contextual Ghost Actions",
             subtitle = "Temporary cards for flights, headphones & Work Focus",
-            keywords = listOf("ghost", "contextual", "flight", "travel")
+            keywords = listOf("ghost", "contextual", "flight", "travel"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.ghostActionsEnabled }, { p, v -> p.copy(ghostActionsEnabled = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_smart_check_in",
             category = SettingsCategory.SMARTSPACE,
             title = "Smart Check-In",
             subtitle = "High-confidence Yes/No check-ins below Smartspace",
-            keywords = listOf("check in", "check-in", "smart check", "stale", "parked car", "unread", "housekeeper")
+            keywords = listOf("check in", "check-in", "smart check", "stale", "parked car", "unread", "housekeeper"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.smartCheckInEnabled }, { p, v -> p.copy(smartCheckInEnabled = v) })
         ),
         SettingsSearchItem(
             id = "smartspace_parked_car",
             category = SettingsCategory.SMARTSPACE,
             title = "Smart Parked Car",
             subtitle = "Drop a Parked Card when Car Bluetooth disconnects",
-            keywords = listOf("car", "parked", "parking", "bluetooth", "hyundai", "meter")
+            keywords = listOf("car", "parked", "parking", "bluetooth", "hyundai", "meter"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.parkedCarEnabled }, { p, v -> p.copy(parkedCarEnabled = v) })
         ),
 
         // Focus & Mindful Pause
@@ -355,42 +385,52 @@ object SettingsRegistry {
             category = SettingsCategory.FOCUS_MINDFUL,
             title = "Blurred In-App Mindful Check-In",
             subtitle = "Blur timed apps when time expires using Overlay access",
-            keywords = listOf("blurred", "check in", "mindful", "overlay")
+            keywords = listOf("blurred", "check in", "mindful", "overlay"),
+            tier = SettingTier.ADVANCED
         ),
         SettingsSearchItem(
             id = "focus_context_audio",
             category = SettingsCategory.FOCUS_MINDFUL,
             title = "Audio & Meeting Context Modes",
             subtitle = "Event-driven Audio Dock and calendar meeting focus",
-            keywords = listOf("context", "commute", "meeting", "auto focus")
+            keywords = listOf("context", "commute", "meeting", "auto focus"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.contextAudioModeEnabled }, { p, v -> p.copy(contextAudioModeEnabled = v) })
         ),
         SettingsSearchItem(
             id = "focus_wind_down",
             category = SettingsCategory.FOCUS_MINDFUL,
             title = "Night Wind-Down Mode",
             subtitle = "Schedule calm evening monochrome icons & Mindful defaults",
-            keywords = listOf("wind down", "night", "bedtime", "schedule")
+            keywords = listOf("wind down", "night", "bedtime", "schedule"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.contextWindDownEnabled }, { p, v -> p.copy(contextWindDownEnabled = v) })
         ),
         SettingsSearchItem(
             id = "focus_auto_mindful",
             category = SettingsCategory.FOCUS_MINDFUL,
             title = "Smart Auto-Mindful",
             subtitle = "Auto-pause any app once you spend too much time in it today",
-            keywords = listOf("auto mindful", "smart mindful", "screen time", "daily limit", "doomscroll", "mindful", "compulsive")
+            keywords = listOf("auto mindful", "smart mindful", "screen time", "daily limit", "doomscroll", "mindful", "compulsive"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.compulsiveCheckGuardEnabled }, { p, v -> p.copy(compulsiveCheckGuardEnabled = v) })
         ),
         SettingsSearchItem(
             id = "focus_auto_mindful_limit",
             category = SettingsCategory.FOCUS_MINDFUL,
             title = "Daily Single-App Limit",
             subtitle = "Choose how many minutes in one app today triggers Auto-Mindful",
-            keywords = listOf("daily limit", "app limit", "screen time", "auto mindful", "minutes")
+            keywords = listOf("daily limit", "app limit", "screen time", "auto mindful", "minutes"),
+            tier = SettingTier.ADVANCED
         ),
         SettingsSearchItem(
             id = "focus_departure_card",
             category = SettingsCategory.FOCUS_MINDFUL,
             title = "Before You Leave Card",
             subtitle = "Morning unplug & 15m pre-event departure brief",
-            keywords = listOf("departure", "before you leave", "commute", "navigate")
+            keywords = listOf("departure", "before you leave", "commute", "navigate"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.departureCardEnabled }, { p, v -> p.copy(departureCardEnabled = v) })
         ),
 
         // Permissions, Online & Privacy
@@ -399,21 +439,26 @@ object SettingsRegistry {
             category = SettingsCategory.PERMISSIONS,
             title = "Enable Online Features",
             subtitle = "Opt-in HTTPS only for Weather, currency & ? answers (default OFF)",
-            keywords = listOf("online", "internet", "weather", "fx", "currency", "offline")
+            keywords = listOf("online", "internet", "weather", "fx", "currency", "offline"),
+            quickToggle = SettingQuickToggle({ it.onlineFeaturesEnabled }, { p, v -> p.copy(onlineFeaturesEnabled = v) })
         ),
         SettingsSearchItem(
             id = "perm_online_weather",
             category = SettingsCategory.PERMISSIONS,
             title = "Weather Above Day & Date",
             subtitle = "Open-Meteo weather header with Fahrenheit/Celsius & manual city",
-            keywords = listOf("weather", "forecast", "temperature", "city", "fahrenheit", "celsius")
+            keywords = listOf("weather", "forecast", "temperature", "city", "fahrenheit", "celsius"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.onlineWeatherEnabled }, { p, v -> p.copy(onlineWeatherEnabled = v) })
         ),
         SettingsSearchItem(
             id = "perm_usage_access",
             category = SettingsCategory.PERMISSIONS,
             title = "Usage Access Permission",
             subtitle = "On-device daily screen time & Edge Cmd+Tab history",
-            keywords = listOf("usage access", "screen time", "stats", "mru")
+            keywords = listOf("usage access", "screen time", "stats", "mru"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.usageAccessEnabled }, { p, v -> p.copy(usageAccessEnabled = v) })
         ),
         SettingsSearchItem(
             id = "perm_default_home",
@@ -471,7 +516,9 @@ object SettingsRegistry {
             category = SettingsCategory.BACKUP,
             title = "Catch-Up Capsule (Focus Digest)",
             subtitle = "Group non-urgent alerts in Feed while VIPs & OTPs punch through",
-            keywords = listOf("digest", "catch up", "capsule", "quiet", "mute")
+            keywords = listOf("digest", "catch up", "capsule", "quiet", "mute"),
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.catchUpCapsuleEnabled }, { p, v -> p.copy(catchUpCapsuleEnabled = v) })
         ),
         SettingsSearchItem(
             id = "backup_export",
@@ -485,24 +532,30 @@ object SettingsRegistry {
             category = SettingsCategory.BACKUP,
             title = "Restore Orbit Backup",
             subtitle = "Import layout & preferences from an .orbit.json file",
-            keywords = listOf("restore", "import", "load", "backup")
+            keywords = listOf("restore", "import", "load", "backup", "encrypted", "aes")
         ),
         SettingsSearchItem(
-            id = "pro_membership",
+            id = "backup_custom_bangs",
             category = SettingsCategory.BACKUP,
-            title = "Orbit Pro Membership",
-            subtitle = "Annual plan with 30-day trial, Lifetime unlock & Restore Purchases",
-            keywords = listOf("pro", "upgrade", "subscription", "lifetime", "annual", "trial", "billing", "restore", "purchase")
+            title = "Custom Search Bangs",
+            subtitle = "Define custom !prefix search shortcuts for Command Palette",
+            keywords = listOf("bang", "bangs", "prefix", "shortcut", "search", "url")
+        ),
+        SettingsSearchItem(
+            id = "backup_safety_snapshots",
+            category = SettingsCategory.BACKUP,
+            title = "Local Safety Snapshots",
+            subtitle = "Restore from the latest 3 automatic on-device safety snapshots",
+            keywords = listOf("snapshot", "safety", "rollback", "backup", "restore")
         ),
 
-        // Sideload-only Power Tools
+        // Power Tools
         SettingsSearchItem(
             id = "power_keep_active_launch",
             category = SettingsCategory.POWER_TOOLS,
             title = "Keep-Active Presence Mode",
             subtitle = "Pocket-safe session with OLED shield & timed auto-lock",
-            keywords = listOf("keep active", "teams", "webex", "slack", "awake", "pocket", "scroll"),
-            capability = SettingCapability.KEEP_ACTIVE
+            keywords = listOf("keep active", "teams", "webex", "slack", "awake", "pocket", "scroll")
         ),
         SettingsSearchItem(
             id = "power_screenshot_actions",
@@ -510,7 +563,7 @@ object SettingsRegistry {
             title = "Screenshot Quick Actions & Radar",
             subtitle = "Instant Copy / Copy & Delete notification + 90s Home radar pill",
             keywords = listOf("screenshot", "copy", "delete", "radar", "capture"),
-            capability = SettingCapability.SCREENSHOT_STORAGE
+            quickToggle = SettingQuickToggle({ it.screenshotActionsEnabled }, { p, v -> p.copy(screenshotActionsEnabled = v) })
         ),
         SettingsSearchItem(
             id = "power_split_nudge",
@@ -518,7 +571,8 @@ object SettingsRegistry {
             title = "Smart Split-Screen Nudge",
             subtitle = "Offer 1-tap Split-Screen when bouncing rapidly between two apps",
             keywords = listOf("split", "split screen", "multitask", "nudge"),
-            capability = SettingCapability.ACCESSIBILITY
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.edgeFlickSplitNudgeEnabled }, { p, v -> p.copy(edgeFlickSplitNudgeEnabled = v) })
         ),
         SettingsSearchItem(
             id = "power_mindful_auto_home",
@@ -526,36 +580,34 @@ object SettingsRegistry {
             title = "Auto-Return Home on Timer End",
             subtitle = "Return Home via Orbit Accessibility when timer finishes",
             keywords = listOf("auto return", "lock screen", "accessibility", "timer"),
-            capability = SettingCapability.ACCESSIBILITY
+            tier = SettingTier.ADVANCED,
+            quickToggle = SettingQuickToggle({ it.mindfulAutoReturnHome }, { p, v -> p.copy(mindfulAutoReturnHome = v) })
         ),
         SettingsSearchItem(
             id = "power_accessibility_perm",
             category = SettingsCategory.POWER_TOOLS,
             title = "Orbit Accessibility Service",
             subtitle = "Global lock, split-screen, app-switch & Place Card screen capture",
-            keywords = listOf("accessibility", "lock", "capture", "screen lock", "service"),
-            capability = SettingCapability.ACCESSIBILITY
+            keywords = listOf("accessibility", "lock", "capture", "screen lock", "service")
         ),
         SettingsSearchItem(
             id = "power_screenshot_perm",
             category = SettingsCategory.POWER_TOOLS,
             title = "Screenshot Storage & Silent Delete",
             subtitle = "Media access & 1-tap delete for screenshot automation",
-            keywords = listOf("media", "manage media", "silent delete", "screenshot permission"),
-            capability = SettingCapability.SCREENSHOT_STORAGE
+            keywords = listOf("media", "manage media", "silent delete", "screenshot permission")
         )
     )
 }
 
 /**
- * Capability-aware instant search over [SettingsRegistry].
+ * Instant search over [SettingsRegistry].
  */
 object SettingsSearchEngine {
 
     val SUGGESTED_QUERIES = listOf("grid", "blur", "edge", "place", "smartspace", "backup")
 
-    fun visibleItems(): List<SettingsSearchItem> =
-        SettingsRegistry.allItems.filter { it.capability.isAvailable() }
+    fun visibleItems(): List<SettingsSearchItem> = SettingsRegistry.allItems
 
     fun search(query: String, maxResults: Int = 18): List<SettingsSearchItem> {
         val trimmed = query.trim().lowercase()

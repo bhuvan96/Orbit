@@ -1,5 +1,6 @@
 package com.orbit.launcher.search
 
+import com.orbit.launcher.ui.dp
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -18,12 +19,16 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.apps.ProfileKind
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -62,6 +67,7 @@ internal class CommandPaletteAdapter(
     private val onExpandedNotificationClick: (NotificationEntry, List<String>) -> Unit,
     private val onPinShortcutResult: (SearchResult.ShortcutResult) -> Unit = {},
     private val onFillSuggestion: (String) -> Unit = {},
+    private val onToggleSetting: ((SearchResult.SettingResult, Boolean) -> Unit)? = null,
     private val queryProvider: () -> String = { "" }
 ) : ListAdapter<PaletteAdapterRow, CommandPaletteAdapter.PaletteVH>(SearchResultDiffCallback) {
 
@@ -113,20 +119,20 @@ internal class CommandPaletteAdapter(
         private val density = card.resources.displayMetrics.density
         private var lastFillPaletteHash: Int = Int.MIN_VALUE
         private val cardBg = GradientDrawable().apply {
-            cornerRadius = dp(20).toFloat()
+            cornerRadius = itemView.dp(20).toFloat()
         }
         private val pillBg = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
+            cornerRadius = itemView.dp(14).toFloat()
         }
         private val headerRow = LinearLayout(card.context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(itemView.dp(12), itemView.dp(8), itemView.dp(12), itemView.dp(8))
         }
         private val expandedContainer = LinearLayout(card.context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(dp(10), 0, dp(10), dp(8))
+            setPadding(itemView.dp(10), 0, itemView.dp(10), itemView.dp(8))
         }
         private val mediumTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         private val icon = ImageView(card.context)
@@ -146,13 +152,17 @@ internal class CommandPaletteAdapter(
             textSize = 11.5f
             maxLines = 1
             isSingleLine = true
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(itemView.dp(10), itemView.dp(4), itemView.dp(10), itemView.dp(4))
+        }
+        private val toggleSwitch = MaterialSwitch(card.context).apply {
+            visibility = View.GONE
+            isFocusable = false
         }
         private val fillButton = ImageView(card.context).apply {
             setImageDrawable(ContextCompat.getDrawable(card.context, R.drawable.ic_north_west))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            contentDescription = "Insert suggestion into search bar"
+            setPadding(itemView.dp(14), itemView.dp(14), itemView.dp(14), itemView.dp(14))
+            contentDescription = itemView.context.getString(R.string.palette_insert_suggestion_into_search_bar)
             isClickable = true
             isFocusable = true
             visibility = View.GONE
@@ -161,7 +171,7 @@ internal class CommandPaletteAdapter(
         init {
             card.background = cardBg
             pill.background = pillBg
-            headerRow.addView(icon, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) })
+            headerRow.addView(icon, LinearLayout.LayoutParams(itemView.dp(34), itemView.dp(34)).apply { marginEnd = itemView.dp(10) })
             col.addView(title)
             col.addView(subtitle)
             headerRow.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -171,13 +181,22 @@ internal class CommandPaletteAdapter(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    marginStart = dp(8)
+                    marginStart = itemView.dp(8)
+                }
+            )
+            headerRow.addView(
+                toggleSwitch,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = itemView.dp(8)
                 }
             )
             headerRow.addView(
                 fillButton,
-                LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                    marginStart = dp(2)
+                LinearLayout.LayoutParams(itemView.dp(48), itemView.dp(48)).apply {
+                    marginStart = itemView.dp(2)
                 }
             )
             card.addView(
@@ -193,7 +212,7 @@ internal class CommandPaletteAdapter(
         fun bind(item: SearchResult, highlightQuery: String = "") {
             val palette = paletteProvider()
             cardBg.setColor(palette.surfaceContainerHigh)
-            headerRow.setPadding(dp(12), dp(8), dp(12), dp(8))
+            headerRow.setPadding(itemView.dp(12), itemView.dp(8), itemView.dp(12), itemView.dp(8))
             title.setTextColor(palette.onSurface)
             title.textSize = 15f
             title.maxLines = 1
@@ -207,6 +226,8 @@ internal class CommandPaletteAdapter(
             pill.setOnClickListener(null)
             pill.isClickable = false
             pill.isFocusable = false
+            toggleSwitch.setOnCheckedChangeListener(null)
+            toggleSwitch.visibility = View.GONE
             fillButton.visibility = View.GONE
             fillButton.setOnClickListener(null)
             if (expandedContainer.childCount > 0) {
@@ -221,21 +242,21 @@ internal class CommandPaletteAdapter(
                     setGlyph(R.drawable.ic_sparkle, palette)
                     title.text = item.formattedResult
                     subtitle.text = item.subtitle
-                    pill.text = "Copy"
+                    pill.text = itemView.context.getString(R.string.ws_copy)
                     pill.visibility = View.VISIBLE
                 }
                 is SearchResult.TimerAction -> {
                     setGlyph(R.drawable.ic_tune, palette)
                     title.text = item.title
                     subtitle.text = item.subtitle
-                    pill.text = "Start"
+                    pill.text = itemView.context.getString(R.string.palette_start)
                     pill.visibility = View.VISIBLE
                 }
                 is SearchResult.QuickCaptureAction -> {
                     setGlyph(R.drawable.ic_note, palette)
                     title.text = item.text
                     subtitle.text = if (item.isTask) "Save as local task" else "Save as quick note"
-                    pill.text = "Save"
+                    pill.text = itemView.context.getString(R.string.palette_save)
                     pill.visibility = View.VISIBLE
                 }
                 is SearchResult.AppBangAction -> {
@@ -245,8 +266,8 @@ internal class CommandPaletteAdapter(
                         setGlyph(R.drawable.ic_open_in_new, palette)
                     }
                     title.text = "${item.appTitle}: ${item.query}"
-                    subtitle.text = "Instant deep link • Zero network search"
-                    pill.text = "Open"
+                    subtitle.text = itemView.context.getString(R.string.palette_instant_deep_link_zero_network_search)
+                    pill.text = itemView.context.getString(R.string.action_open)
                     pill.visibility = View.VISIBLE
                 }
                 is SearchResult.SnippetResult -> {
@@ -254,7 +275,7 @@ internal class CommandPaletteAdapter(
                     title.text = ";${item.snippet.trigger} — ${item.snippet.label}"
                     subtitle.maxLines = 2
                     subtitle.text = item.snippet.body
-                    pill.text = "Copy"
+                    pill.text = itemView.context.getString(R.string.ws_copy)
                     pill.visibility = View.VISIBLE
                 }
                 is SearchResult.SystemCommand -> {
@@ -268,7 +289,7 @@ internal class CommandPaletteAdapter(
                 }
                 is SearchResult.AppResult -> {
                     icon.setPadding(0, 0, 0, 0)
-                    iconPipelineProvider()?.bind(icon, item.entry, dp(44))
+                    iconPipelineProvider()?.bind(icon, item.entry, itemView.dp(44))
                     title.text = item.entry.label
                     subtitle.text = when (item.entry.profile) {
                         ProfileKind.WORK -> "Work"
@@ -290,7 +311,7 @@ internal class CommandPaletteAdapter(
                             shortcutId = item.shortcut.id,
                             userSerial = item.userSerial,
                             parentEntry = findAppByPackage(item.shortcut.`package`, item.userSerial),
-                            sizePx = dp(34),
+                            sizePx = itemView.dp(34),
                             shortcutInfo = item.shortcut,
                             showParentBadge = true
                         )
@@ -299,7 +320,7 @@ internal class CommandPaletteAdapter(
                     }
                     title.text = item.label
                     subtitle.text = "${item.appLabel} • Shortcut"
-                    pill.text = "Pin"
+                    pill.text = itemView.context.getString(R.string.ws_pin)
                     pill.visibility = View.VISIBLE
                     pill.isClickable = true
                     pill.setOnClickListener { onPinShortcutResult(item) }
@@ -315,7 +336,7 @@ internal class CommandPaletteAdapter(
                     } else {
                         subtitle.text = item.subtitle
                     }
-                    pill.text = "Open"
+                    pill.text = itemView.context.getString(R.string.action_open)
                     pill.visibility = View.VISIBLE
                 }
                 is SearchResult.NotificationGroup -> {
@@ -345,8 +366,8 @@ internal class CommandPaletteAdapter(
                         }
                         expandedContainer.addView(
                             divider,
-                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                                bottomMargin = dp(5)
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, itemView.dp(1)).apply {
+                                bottomMargin = itemView.dp(5)
                             }
                         )
                         val groupDismissKeys = item.entries
@@ -359,7 +380,7 @@ internal class CommandPaletteAdapter(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.WRAP_CONTENT
                                 ).apply {
-                                    if (idx < item.entries.lastIndex) bottomMargin = dp(4)
+                                    if (idx < item.entries.lastIndex) bottomMargin = itemView.dp(4)
                                 }
                             )
                         }
@@ -369,24 +390,51 @@ internal class CommandPaletteAdapter(
                     setGlyph(R.drawable.ic_info, palette)
                     title.text = item.displayName
                     subtitle.text = item.phoneNumber
-                    pill.text = "Dial"
+                    pill.text = itemView.context.getString(R.string.palette_dial)
+                    pill.visibility = View.VISIBLE
+                }
+                is SearchResult.SettingResult -> {
+                    setGlyph(R.drawable.ic_settings, palette)
+                    title.text = item.item.title
+                    subtitle.text = item.item.subtitle
+                    val checked = item.toggleChecked
+                    if (checked != null && onToggleSetting != null) {
+                        pill.visibility = View.GONE
+                        toggleSwitch.visibility = View.VISIBLE
+                        toggleSwitch.isChecked = checked
+                        toggleSwitch.setOnCheckedChangeListener { _, isChecked ->
+                            onToggleSetting.invoke(item, isChecked)
+                        }
+                    } else {
+                        pill.text = itemView.context.getString(R.string.action_open)
+                        pill.visibility = View.VISIBLE
+                    }
+                }
+                is SearchResult.CalendarEventResult -> {
+                    setGlyph(R.drawable.ic_calendar, palette)
+                    val ev = item.event
+                    val timeFmt = SimpleDateFormat("EEE h:mm a", Locale.getDefault())
+                    val timeText = timeFmt.format(Date(ev.startMs))
+                    title.text = ev.title
+                    subtitle.text = if (!ev.location.isNullOrBlank()) "$timeText · ${ev.location}" else timeText
+                    pill.text = itemView.context.getString(R.string.action_open)
                     pill.visibility = View.VISIBLE
                 }
                 is SearchResult.NoteResult -> {
                     setGlyph(R.drawable.ic_note, palette)
                     title.text = item.note.text
                     subtitle.text = if (item.note.isTask) "Saved Task" else "Saved Note"
-                    pill.text = "Copy"
+                    pill.text = itemView.context.getString(R.string.ws_copy)
                     pill.visibility = View.VISIBLE
                 }
                 is SearchResult.WebSearch -> {
                     icon.setImageDrawable(ContextCompat.getDrawable(card.context, R.drawable.ic_google_g))
-                    icon.setPadding(dp(5), dp(5), dp(5), dp(5))
+                    icon.setPadding(itemView.dp(5), itemView.dp(5), itemView.dp(5), itemView.dp(5))
                     title.textSize = 14.5f
                     title.maxLines = 2
                     title.setLineSpacing(0f, 1.12f)
                     title.text = "Search Google for \"${item.query}\""
-                    subtitle.text = "Open in Google Search"
+                    subtitle.text = itemView.context.getString(R.string.palette_open_in_google_search)
                     pill.visibility = View.GONE
                 }
                 is SearchResult.WebSuggestion -> {
@@ -441,13 +489,13 @@ internal class CommandPaletteAdapter(
                             subtitle.visibility = View.GONE
                         }
                         pill.visibility = View.GONE
-                        headerRow.setPadding(dp(12), dp(6), dp(4), dp(6))
+                        headerRow.setPadding(itemView.dp(12), itemView.dp(6), itemView.dp(4), itemView.dp(6))
                         if (lastFillPaletteHash != palette.paletteHash) {
                             lastFillPaletteHash = palette.paletteHash
                             fillButton.setColorFilter(palette.onSurfaceVariant)
                             fillButton.background = OrbitUi.rippleCard(
                                 fillColor = Color.TRANSPARENT,
-                                radiusPx = dp(24).toFloat(),
+                                radiusPx = itemView.dp(24).toFloat(),
                                 palette = palette
                             )
                         }
@@ -499,6 +547,7 @@ internal class CommandPaletteAdapter(
             commandId == "lock" -> R.drawable.ic_lock
             commandId == SlashCommandRegistry.CMD_OPEN_VAULT -> R.drawable.ic_lock
             commandId == SlashCommandRegistry.CMD_MANAGE_SNIPPETS -> R.drawable.ic_copy
+            commandId == SlashCommandRegistry.CMD_MANAGE_BANGS -> R.drawable.ic_open_in_new
             commandId == "orbit_settings" -> R.drawable.ic_settings
             commandId == "open_backup" -> R.drawable.ic_share
             commandId == "open_drawer" -> R.drawable.ic_apps
@@ -518,9 +567,9 @@ internal class CommandPaletteAdapter(
             val subRow = LinearLayout(card.context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setPadding(itemView.dp(10), itemView.dp(6), itemView.dp(10), itemView.dp(6))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(14).toFloat()
+                    cornerRadius = itemView.dp(14).toFloat()
                     setColor(palette.surfaceContainerHighest)
                 }
             }
@@ -548,13 +597,13 @@ internal class CommandPaletteAdapter(
                 textCol.addView(entryBody)
             }
             val openPill = TextView(card.context).apply {
-                text = "Open"
+                text = itemView.context.getString(R.string.action_open)
                 textSize = 11f
                 maxLines = 1
                 isSingleLine = true
-                setPadding(dp(9), dp(3), dp(9), dp(3))
+                setPadding(itemView.dp(9), itemView.dp(3), itemView.dp(9), itemView.dp(3))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(12).toFloat()
+                    cornerRadius = itemView.dp(12).toFloat()
                     setColor(palette.primaryContainer)
                 }
                 setTextColor(palette.onPrimaryContainer)
@@ -566,7 +615,7 @@ internal class CommandPaletteAdapter(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    marginStart = dp(8)
+                    marginStart = itemView.dp(8)
                 }
             )
             subRow.setOnClickListener {
@@ -580,7 +629,7 @@ internal class CommandPaletteAdapter(
             val pipeline = iconPipelineProvider()
             if (app != null && pipeline != null) {
                 icon.setPadding(0, 0, 0, 0)
-                pipeline.bind(icon, app, dp(34))
+                pipeline.bind(icon, app, itemView.dp(34))
             } else {
                 setGlyph(fallbackResId, palette)
             }
@@ -589,9 +638,8 @@ internal class CommandPaletteAdapter(
         private fun setGlyph(resId: Int, palette: OrbitPalette) {
             icon.setImageDrawable(ContextCompat.getDrawable(card.context, resId))
             icon.setColorFilter(palette.primary)
-            icon.setPadding(dp(7), dp(7), dp(7), dp(7))
+            icon.setPadding(itemView.dp(7), itemView.dp(7), itemView.dp(7), itemView.dp(7))
         }
 
-        private fun dp(v: Int): Int = (v * density).roundToInt()
     }
 }

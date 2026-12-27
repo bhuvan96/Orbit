@@ -99,18 +99,30 @@ class BluetoothBatterySource(private val context: Context) {
                 _devices.value = emptyList()
                 return@launch
             }
+            if (!hasPermission()) {
+                _devices.value = emptyList()
+                return@launch
+            }
             val list = ArrayList<BluetoothDeviceBattery>()
-            runCatching {
+            try {
                 val bonded = adapter.bondedDevices.orEmpty()
                 for (device in bonded) {
                     if (!isConnected(device)) continue
                     val level = getBatteryLevel(device)
                     if (level in 0..100) {
-                        val rawName = runCatching { device.name }.getOrNull().orEmpty()
+                        val rawName = try {
+                            device.name.orEmpty()
+                        } catch (_: SecurityException) {
+                            ""
+                        }
                         val label = AudioDeviceNameFormatter.clean(rawName).ifBlank { "Bluetooth" }
                         list += BluetoothDeviceBattery(label, device.address, level)
                     }
                 }
+            } catch (_: SecurityException) {
+                // Permission revoked mid-read
+            } catch (_: Throwable) {
+                // Defensive guard for OEM Bluetooth stack quirks
             }
             if (active) {
                 _devices.value = list

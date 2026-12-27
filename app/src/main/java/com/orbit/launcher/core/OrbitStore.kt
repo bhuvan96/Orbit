@@ -1,5 +1,6 @@
 package com.orbit.launcher.core
 
+import com.orbit.launcher.ui.OrbitUi
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -71,7 +72,9 @@ class OrbitStore internal constructor(
     private val backend: OrbitStorageBackend,
     private val defaultLayoutProvider: () -> OrbitLayout,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    private val onDeleteAttachments: ((List<String>) -> Unit)? = null
+    private val onDeleteAttachments: ((List<String>) -> Unit)? = null,
+    private val vaultCipher: VaultCipher = VaultCrypto.defaultCipher(),
+    private val legacySmartStackOverridesMigration: (() -> String?)? = null
 ) {
 
     constructor(context: Context) : this(
@@ -80,6 +83,18 @@ class OrbitStore internal constructor(
         onDeleteAttachments = { paths ->
             val appCtx = context.applicationContext
             NoteAttachmentStore.deleteFiles(appCtx, paths)
+        },
+        vaultCipher = VaultCrypto.defaultCipher(),
+        legacySmartStackOverridesMigration = {
+            val prefs = context.applicationContext.getSharedPreferences(
+                LEGACY_SMART_STACK_PREFS,
+                Context.MODE_PRIVATE
+            )
+            val existing = prefs.getString(LEGACY_SMART_STACK_KEY, null)
+            if (existing != null) {
+                prefs.edit().remove(LEGACY_SMART_STACK_KEY).apply()
+            }
+            existing
         }
     )
 
@@ -95,6 +110,7 @@ class OrbitStore internal constructor(
         const val KEY_COUNTS = "orbit_launch_counts_v1"
         const val KEY_RECENTS = "orbit_recent_launches_v1"
         const val KEY_NOTES = "orbit_quick_notes_v1"
+        const val KEY_PRIVATE_NOTES_ENC = "orbit_private_notes_enc_v1"
         const val KEY_ROUTINE_STATS = "orbit_routine_stats_v1"
         const val KEY_SNIPPETS = "orbit_text_snippets_v1"
         const val KEY_WEATHER_CACHE = "orbit_weather_cache_v1"
@@ -103,14 +119,17 @@ class OrbitStore internal constructor(
         const val KEY_PARKED_CAR = "orbit_parked_car_v1"
         const val KEY_PLACE_CARDS = "orbit_place_cards_v1"
         const val KEY_SMART_CHECK_IN = "orbit_smart_check_in_v1"
-        const val KEY_PRO_ENTITLEMENT = "orbit_pro_entitlement_v1"
+        const val KEY_SMART_STACK_OVERRIDES = "orbit_smart_stack_overrides_v1"
+        const val LEGACY_SMART_STACK_PREFS = "orbit_smart_stack_overrides"
+        const val LEGACY_SMART_STACK_KEY = "overrides_json_v1"
         const val MAX_NOTE_TEXT_CHARS = 4_000
         const val MAX_PLACE_CARDS = 30
+        private const val TAG = "OrbitStore"
 
         val ALL_KEY_NAMES = listOf(
-            KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_ROUTINE_STATS,
-            KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE, KEY_FOCUS_TIMER, KEY_PARKED_CAR,
-            KEY_PLACE_CARDS, KEY_SMART_CHECK_IN, KEY_PRO_ENTITLEMENT
+            KEY_PREFS, KEY_LAYOUT, KEY_COUNTS, KEY_RECENTS, KEY_NOTES, KEY_PRIVATE_NOTES_ENC,
+            KEY_ROUTINE_STATS, KEY_SNIPPETS, KEY_WEATHER_CACHE, KEY_FX_CACHE, KEY_FOCUS_TIMER,
+            KEY_PARKED_CAR, KEY_PLACE_CARDS, KEY_SMART_CHECK_IN, KEY_SMART_STACK_OVERRIDES
         )
     }
 
@@ -164,8 +183,8 @@ class OrbitStore internal constructor(
     private val _smartCheckInState = MutableStateFlow(com.orbit.launcher.smartspace.SmartCheckInSnoozeState())
     val smartCheckInState: StateFlow<com.orbit.launcher.smartspace.SmartCheckInSnoozeState> = _smartCheckInState.asStateFlow()
 
-    private val _proEntitlement = MutableStateFlow(com.orbit.launcher.billing.ProEntitlementState())
-    val proEntitlement: StateFlow<com.orbit.launcher.billing.ProEntitlementState> = _proEntitlement.asStateFlow()
+    private val _smartStackOverridesRaw = MutableStateFlow("")
+    val smartStackOverridesRaw: StateFlow<String> = _smartStackOverridesRaw.asStateFlow()
 
     @Volatile
     private var isHydrated: Boolean = false
@@ -178,9 +197,9 @@ class OrbitStore internal constructor(
                     is WriteCommand.EncodeAndPersist -> cmd.encode
                     is WriteCommand.DeferredMutation -> synchronized(stateLock) { cmd.action() }
                 }
-                val entries = runCatching { encoder?.invoke() }.getOrNull().orEmpty()
+                val entries = OrbitLog.runLogged(TAG, "encodeWrite") { encoder?.invoke() }.getOrNull().orEmpty()
                 if (entries.isNotEmpty()) {
-                    runCatching { backend.write(entries) }
+                    OrbitLog.runLogged(TAG, "persistWrite") { backend.write(entries) }
                 }
             }
         }
@@ -190,74 +209,127 @@ class OrbitStore internal constructor(
         if (!loadStarted.compareAndSet(false, true)) return
         scope.launch {
             try {
-                val snapshot = runCatching { backend.readAll() }.getOrDefault(emptyMap())
-                val decodedPrefs = snapshot[KEY_PREFS]?.let {
-                    runCatching { json.decodeFromString<OrbitPrefs>(it) }.getOrNull()
+                val snapshot = OrbitLog.runLogged(TAG, "readAll") { backend.readAll() }.getOrDefault(emptyMap())
+                val rawPrefsJson = snapshot[KEY_PREFS]
+                var decodedPrefs = rawPrefsJson?.let {
+                    OrbitLog.runLogged(TAG, "decodePrefs") { json.decodeFromString<OrbitPrefs>(it) }.getOrNull()
                 } ?: OrbitPrefs()
 
+                val pendingMigrations = LinkedHashMap<String, String>()
+                val isExistingInstall = snapshot.containsKey(KEY_PREFS) || snapshot.containsKey(KEY_LAYOUT)
+                if (isExistingInstall && (rawPrefsJson == null || !rawPrefsJson.contains("\"onboardingCompleted\""))) {
+                    decodedPrefs = decodedPrefs.copy(onboardingCompleted = true)
+                    pendingMigrations[KEY_PREFS] = json.encodeToString(decodedPrefs)
+                }
+
                 val existingLayout = snapshot[KEY_LAYOUT]?.let {
-                    runCatching { json.decodeFromString<OrbitLayout>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodeLayout") { json.decodeFromString<OrbitLayout>(it) }.getOrNull()
                 }
                 val rawLoadedLayout = existingLayout ?: defaultLayoutProvider()
                 val decodedLayout = rawLoadedLayout.pruneEmptyPages()
                 if (existingLayout == null || decodedLayout != existingLayout) {
-                    runCatching {
-                        backend.write(mapOf(KEY_LAYOUT to json.encodeToString(decodedLayout)))
-                    }
+                    pendingMigrations[KEY_LAYOUT] = json.encodeToString(decodedLayout)
                 }
 
                 val decodedCounts = snapshot[KEY_COUNTS]?.let {
-                    runCatching { json.decodeFromString<Map<String, Int>>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodeCounts") { json.decodeFromString<Map<String, Int>>(it) }.getOrNull()
                 } ?: emptyMap()
 
                 val decodedRecents = snapshot[KEY_RECENTS]?.let {
-                    runCatching { json.decodeFromString<List<String>>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodeRecents") { json.decodeFromString<List<String>>(it) }.getOrNull()
                 } ?: emptyList()
 
-                val decodedNotes = snapshot[KEY_NOTES]?.let {
-                    runCatching { json.decodeFromString<List<QuickNote>>(it) }.getOrNull()
+                val rawNotesFromPublicKey = snapshot[KEY_NOTES]?.let {
+                    OrbitLog.runLogged(TAG, "decodeNotes") { json.decodeFromString<List<QuickNote>>(it) }.getOrNull()
                 } ?: emptyList()
+                val legacyPrivateNotes = rawNotesFromPublicKey.filter { it.isPrivate }
+                val publicNotes = rawNotesFromPublicKey.filterNot { it.isPrivate }
+
+                val encryptedPrivatePayload = snapshot[KEY_PRIVATE_NOTES_ENC].orEmpty()
+                val decryptedPrivateNotes = if (encryptedPrivatePayload.isNotBlank()) {
+                    val decryptedJson = OrbitLog.runLogged(TAG, "decryptPrivateNotes") {
+                        vaultCipher.decrypt(encryptedPrivatePayload)
+                    }.getOrNull()
+                    if (!decryptedJson.isNullOrBlank()) {
+                        OrbitLog.runLogged(TAG, "decodePrivateNotes") {
+                            json.decodeFromString<List<QuickNote>>(decryptedJson)
+                        }.getOrNull().orEmpty().map { it.copy(isPrivate = true, pinned = false) }
+                    } else {
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val mergedPrivateById = LinkedHashMap<String, QuickNote>()
+                for (note in decryptedPrivateNotes) mergedPrivateById[note.id] = note
+                for (note in legacyPrivateNotes) mergedPrivateById.putIfAbsent(note.id, note.copy(isPrivate = true, pinned = false))
+                val decodedNotes = publicNotes + mergedPrivateById.values
+
+                if (legacyPrivateNotes.isNotEmpty()) {
+                    pendingMigrations.putAll(encodeNotesSplit(decodedNotes))
+                }
 
                 val decodedRoutineStats = snapshot[KEY_ROUTINE_STATS]?.let {
-                    runCatching { json.decodeFromString<Map<String, AppRoutineHistogram>>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodeRoutineStats") {
+                        json.decodeFromString<Map<String, AppRoutineHistogram>>(it)
+                    }.getOrNull()
                 } ?: emptyMap()
 
                 val decodedSnippets = snapshot[KEY_SNIPPETS]?.let {
-                    runCatching { json.decodeFromString<List<TextSnippet>>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodeSnippets") { json.decodeFromString<List<TextSnippet>>(it) }.getOrNull()
                 } ?: emptyList()
 
                 val decodedWeather = snapshot[KEY_WEATHER_CACHE]?.let {
-                    runCatching { json.decodeFromString<CachedWeatherSnapshot>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodeWeather") {
+                        json.decodeFromString<CachedWeatherSnapshot>(it)
+                    }.getOrNull()
                 }
 
                 val decodedFx = snapshot[KEY_FX_CACHE]?.let {
-                    runCatching { json.decodeFromString<CachedFxRates>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodeFx") { json.decodeFromString<CachedFxRates>(it) }.getOrNull()
                 }
 
                 val decodedFocusTimer = snapshot[KEY_FOCUS_TIMER]?.takeIf { it.isNotBlank() }?.let {
-                    runCatching { json.decodeFromString<FocusTimerSession>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodeFocusTimer") {
+                        json.decodeFromString<FocusTimerSession>(it)
+                    }.getOrNull()
                 }
 
                 val decodedParkedCar = snapshot[KEY_PARKED_CAR]?.takeIf { it.isNotBlank() }?.let {
-                    runCatching { json.decodeFromString<ParkedCarSession>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodeParkedCar") {
+                        json.decodeFromString<ParkedCarSession>(it)
+                    }.getOrNull()
                 }
 
                 val decodedPlaceCards = snapshot[KEY_PLACE_CARDS]?.takeIf { it.isNotBlank() }?.let {
-                    runCatching { json.decodeFromString<List<InstantPlaceCard>>(it) }.getOrNull()
+                    OrbitLog.runLogged(TAG, "decodePlaceCards") {
+                        json.decodeFromString<List<InstantPlaceCard>>(it)
+                    }.getOrNull()
                 }?.take(MAX_PLACE_CARDS) ?: emptyList()
 
                 val decodedSmartCheckIn = snapshot[KEY_SMART_CHECK_IN]?.takeIf { it.isNotBlank() }?.let {
-                    runCatching {
+                    OrbitLog.runLogged(TAG, "decodeSmartCheckIn") {
                         json.decodeFromString<com.orbit.launcher.smartspace.SmartCheckInSnoozeState>(it)
                     }.getOrNull()
                 }?.pruned(System.currentTimeMillis())
                     ?: com.orbit.launcher.smartspace.SmartCheckInSnoozeState()
 
-                val decodedProEntitlement = snapshot[KEY_PRO_ENTITLEMENT]?.takeIf { it.isNotBlank() }?.let {
-                    runCatching {
-                        json.decodeFromString<com.orbit.launcher.billing.ProEntitlementState>(it)
-                    }.getOrNull()
-                } ?: com.orbit.launcher.billing.ProEntitlementState()
+                val storedOverrides = snapshot[KEY_SMART_STACK_OVERRIDES]
+                val migratedOverrides = if (storedOverrides.isNullOrBlank()) {
+                    OrbitLog.runLogged(TAG, "migrateSmartStackOverrides") {
+                        legacySmartStackOverridesMigration?.invoke()
+                    }.getOrNull().orEmpty()
+                } else {
+                    storedOverrides
+                }
+                if (storedOverrides.isNullOrBlank() && migratedOverrides.isNotBlank()) {
+                    pendingMigrations[KEY_SMART_STACK_OVERRIDES] = migratedOverrides
+                }
+
+                if (pendingMigrations.isNotEmpty()) {
+                    OrbitLog.runLogged(TAG, "persistMigrations") { backend.write(pendingMigrations) }
+                }
 
                 synchronized(stateLock) {
                     _prefs.value = decodedPrefs
@@ -275,12 +347,35 @@ class OrbitStore internal constructor(
                     _parkedCar.value = decodedParkedCar
                     _placeCards.value = decodedPlaceCards
                     _smartCheckInState.value = decodedSmartCheckIn
-                    _proEntitlement.value = decodedProEntitlement
+                    _smartStackOverridesRaw.value = migratedOverrides
                     isHydrated = true
                 }
             } finally {
                 hydrated.complete(Unit)
             }
+        }
+    }
+
+    private fun encodeNotesSplit(allNotes: List<QuickNote>): Map<String, String> {
+        val publicNotes = allNotes.filterNot { it.isPrivate }
+        val privateNotes = allNotes.filter { it.isPrivate }
+        val encPrivate = if (privateNotes.isEmpty()) {
+            ""
+        } else {
+            val serialized = json.encodeToString(privateNotes)
+            OrbitLog.runLogged(TAG, "encryptPrivateNotes") { vaultCipher.encrypt(serialized) }.getOrNull().orEmpty()
+        }
+        return mapOf(
+            KEY_NOTES to json.encodeToString(publicNotes),
+            KEY_PRIVATE_NOTES_ENC to encPrivate
+        )
+    }
+
+    fun setSmartStackOverridesRaw(serialized: String) {
+        mutateAndPersist {
+            if (_smartStackOverridesRaw.value == serialized) return@mutateAndPersist null
+            _smartStackOverridesRaw.value = serialized
+            { mapOf(KEY_SMART_STACK_OVERRIDES to serialized) }
         }
     }
 
@@ -297,17 +392,6 @@ class OrbitStore internal constructor(
             OrbitUi.hapticsEnabled = updated.hapticsEnabled
             OrbitUi.blurEnabled = updated.blurEnabled
             { mapOf(KEY_PREFS to json.encodeToString(updated)) }
-        }
-    }
-
-    fun updateProEntitlement(next: com.orbit.launcher.billing.ProEntitlementState) {
-        mutateAndPersist {
-            if (_proEntitlement.value == next) {
-                null
-            } else {
-                _proEntitlement.value = next
-                { mapOf(KEY_PRO_ENTITLEMENT to json.encodeToString(next)) }
-            }
         }
     }
 
@@ -442,7 +526,7 @@ class OrbitStore internal constructor(
         mutateAndPersist {
             val updated = listOf(note) + _notes.value
             _notes.value = updated
-            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+            { encodeNotesSplit(updated) }
         }
     }
 
@@ -482,7 +566,7 @@ class OrbitStore internal constructor(
             if (removedAttachments.isNotEmpty()) {
                 scope.launch { onDeleteAttachments?.invoke(removedAttachments) }
             }
-            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+            { encodeNotesSplit(updated) }
         }
     }
 
@@ -492,7 +576,7 @@ class OrbitStore internal constructor(
                 if (it.id == id) it.copy(done = !it.done) else it
             }
             _notes.value = updated
-            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+            { encodeNotesSplit(updated) }
         }
     }
 
@@ -508,7 +592,7 @@ class OrbitStore internal constructor(
                 }
             }
             _notes.value = updated
-            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+            { encodeNotesSplit(updated) }
         }
     }
 
@@ -526,7 +610,7 @@ class OrbitStore internal constructor(
                 }
             }
             _notes.value = updated
-            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+            { encodeNotesSplit(updated) }
         }
     }
 
@@ -543,7 +627,7 @@ class OrbitStore internal constructor(
                 }
             }
             _notes.value = updated
-            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+            { encodeNotesSplit(updated) }
         }
     }
 
@@ -557,7 +641,7 @@ class OrbitStore internal constructor(
             if (removedAttachments.isNotEmpty()) {
                 scope.launch { onDeleteAttachments?.invoke(removedAttachments) }
             }
-            { mapOf(KEY_NOTES to json.encodeToString(updated)) }
+            { encodeNotesSplit(updated) }
         }
     }
 
@@ -620,15 +704,64 @@ class OrbitStore internal constructor(
         }
     }
 
-    fun exportBackupJson(): String {
+    fun exportBackupJson(includePrivateVault: Boolean = false): String {
         return synchronized(stateLock) {
             OrbitBackupManager.encodeBackup(
                 prefs = _prefs.value,
                 layout = _layout.value,
                 notes = _notes.value,
                 snippets = _snippets.value,
+                includePrivateVault = includePrivateVault,
                 placeCards = _placeCards.value
             )
+        }
+    }
+
+    fun exportEncryptedBackupJson(
+        passphrase: CharArray,
+        includePrivateVault: Boolean = false,
+        iterations: Int = BackupCrypto.DEFAULT_ITERATIONS
+    ): String {
+        return synchronized(stateLock) {
+            OrbitBackupManager.encodeEncryptedBackup(
+                prefs = _prefs.value,
+                layout = _layout.value,
+                notes = _notes.value,
+                snippets = _snippets.value,
+                passphrase = passphrase,
+                includePrivateVault = includePrivateVault,
+                placeCards = _placeCards.value,
+                iterations = iterations
+            )
+        }
+    }
+
+    fun upsertCustomBang(bang: CustomAppBang) {
+        val cleanPrefix = bang.prefix.trim().removePrefix("!").lowercase(java.util.Locale.US)
+        val cleanUrl = bang.urlTemplate.trim()
+        if (cleanPrefix.length !in 1..16 || !cleanPrefix.all { it in 'a'..'z' || it in '0'..'9' }) return
+        if (!com.orbit.launcher.search.AppBangRegistry.isSafeBangUrlTemplate(cleanUrl)) return
+        val normalized = CustomAppBang(
+            id = bang.id.trim().ifEmpty { UUID.randomUUID().toString() },
+            prefix = cleanPrefix,
+            label = bang.label.trim().take(48).ifEmpty { cleanPrefix },
+            urlTemplate = cleanUrl,
+            preferredPackage = bang.preferredPackage?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+        )
+        updatePrefs { current ->
+            val filtered = current.customAppBangs.filterNot {
+                it.id == normalized.id || it.prefix.equals(cleanPrefix, ignoreCase = true)
+            }
+            current.copy(
+                customAppBangs = (listOf(normalized) + filtered)
+                    .take(com.orbit.launcher.search.AppBangRegistry.MAX_CUSTOM_BANGS)
+            )
+        }
+    }
+
+    fun deleteCustomBang(id: String) {
+        updatePrefs { current ->
+            current.copy(customAppBangs = current.customAppBangs.filterNot { it.id == id })
         }
     }
 
@@ -776,11 +909,14 @@ class OrbitStore internal constructor(
         mutateAndPersist {
             protectedPageOwners.clear()
             val sanitizedLayout = payload.layout.pruneEmptyPages()
-            val mergedPrefs = if (payload.prefs.hiddenApps.isEmpty() && _prefs.value.hiddenApps.isNotEmpty()) {
+            val basePrefs = if (payload.prefs.hiddenApps.isEmpty() && _prefs.value.hiddenApps.isNotEmpty()) {
                 payload.prefs.copy(hiddenApps = _prefs.value.hiddenApps)
             } else {
                 payload.prefs
             }
+            val mergedPrefs = basePrefs.copy(
+                onboardingCompleted = payload.prefs.onboardingCompleted || _prefs.value.onboardingCompleted
+            )
             val existingPrivateNotes = _notes.value.filter { it.isPrivate }
             val mergedNotes = if (payload.notes.none { it.isPrivate } && existingPrivateNotes.isNotEmpty()) {
                 payload.notes + existingPrivateNotes
@@ -799,16 +935,16 @@ class OrbitStore internal constructor(
             _fxCache.value = null
             _focusTimer.value = null
             {
-                mapOf(
-                    KEY_PREFS to json.encodeToString(mergedPrefs),
-                    KEY_LAYOUT to json.encodeToString(sanitizedLayout),
-                    KEY_NOTES to json.encodeToString(mergedNotes),
-                    KEY_SNIPPETS to json.encodeToString(payload.snippets),
-                    KEY_PLACE_CARDS to json.encodeToString(safePlaceCards),
-                    KEY_WEATHER_CACHE to "",
-                    KEY_FX_CACHE to "",
-                    KEY_FOCUS_TIMER to ""
-                )
+                buildMap {
+                    put(KEY_PREFS, json.encodeToString(mergedPrefs))
+                    put(KEY_LAYOUT, json.encodeToString(sanitizedLayout))
+                    putAll(encodeNotesSplit(mergedNotes))
+                    put(KEY_SNIPPETS, json.encodeToString(payload.snippets))
+                    put(KEY_PLACE_CARDS, json.encodeToString(safePlaceCards))
+                    put(KEY_WEATHER_CACHE, "")
+                    put(KEY_FX_CACHE, "")
+                    put(KEY_FOCUS_TIMER, "")
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -17,7 +18,7 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.roundToInt
 
@@ -261,5 +262,4 @@ class TopDragDropZoneBar @JvmOverloads constructor(
         }
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

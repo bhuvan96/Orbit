@@ -1,5 +1,6 @@
 package com.orbit.launcher.search
 
+import com.orbit.launcher.core.CustomAppBang
 import com.orbit.launcher.core.TextSnippet
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -15,10 +16,32 @@ data class AppBangMatch(
 )
 
 /**
- * Pure Kotlin zero-network Raycast-style app bangs (`yt `, `maps `, `gpt `, `amz `, `wa `, etc.)
- * and `;trigger` reusable text snippet matcher.
+ * Pure Kotlin zero-network Raycast-style app bangs (`yt `, `maps `, `gpt `, `amz `, `wa `, etc.),
+ * user-defined custom bangs, and `;trigger` reusable text snippet matcher.
  */
 object AppBangRegistry {
+
+    const val MAX_CUSTOM_BANGS = 40
+    const val MAX_BANG_URL_CHARS = 512
+
+    private val safeSchemes = listOf("https://", "http://", "geo:", "mailto:", "tel:")
+
+    fun isSafeBangUrlTemplate(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_BANG_URL_CHARS) return false
+        if (trimmed.any { it.code < 32 }) return false
+        val lower = trimmed.lowercase(Locale.US)
+        return safeSchemes.any { lower.startsWith(it) }
+    }
+
+    private fun formatCustomUri(template: String, encoded: String): String {
+        val trimmed = template.trim()
+        return when {
+            trimmed.contains("{q}") -> trimmed.replace("{q}", encoded)
+            trimmed.contains("%s") -> trimmed.replace("%s", encoded)
+            else -> trimmed + encoded
+        }
+    }
 
     private data class BangSpec(
         val id: String,
@@ -97,7 +120,7 @@ object AppBangRegistry {
         )
     )
 
-    fun match(rawQuery: String): AppBangMatch? {
+    fun match(rawQuery: String, customBangs: List<CustomAppBang> = emptyList()): AppBangMatch? {
         val trimmed = rawQuery.trim()
         val firstSpace = trimmed.indexOf(' ')
         if (firstSpace <= 0) return null
@@ -105,11 +128,27 @@ object AppBangRegistry {
         val hasBangPrefix = rawPrefix.startsWith("!")
         val prefix = rawPrefix.removePrefix("!").lowercase(Locale.US)
         val body = trimmed.substring(firstSpace + 1).trim()
-        if (body.isEmpty()) return null
+        if (body.isEmpty() || prefix.isEmpty()) return null
+        val encoded = URLEncoder.encode(body, StandardCharsets.UTF_8.name())
+
+        val custom = customBangs.firstOrNull {
+            it.prefix.removePrefix("!").lowercase(Locale.US) == prefix &&
+                isSafeBangUrlTemplate(it.urlTemplate)
+        }
+        if (custom != null) {
+            return AppBangMatch(
+                bangId = "custom_${custom.id}",
+                prefix = prefix,
+                appTitle = custom.label.ifBlank { prefix },
+                query = body,
+                targetUri = formatCustomUri(custom.urlTemplate, encoded),
+                preferredPackage = custom.preferredPackage?.trim()?.takeIf { it.isNotEmpty() }
+            )
+        }
+
         val spec = specs.firstOrNull {
             prefix in it.triggers || (hasBangPrefix && prefix in it.bangOnlyTriggers)
         } ?: return null
-        val encoded = URLEncoder.encode(body, StandardCharsets.UTF_8.name())
         return AppBangMatch(
             bangId = spec.id,
             prefix = prefix,

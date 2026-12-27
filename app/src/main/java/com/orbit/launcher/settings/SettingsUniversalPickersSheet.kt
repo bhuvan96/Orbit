@@ -20,7 +20,7 @@ import com.orbit.launcher.core.HapticIntensity
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitAccentSeeds
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.WallpaperLabelContrast
 import com.orbit.launcher.search.InstalledAssistantApp
 import com.orbit.launcher.search.UniversalAppRouter
@@ -45,8 +45,8 @@ internal object SettingsUniversalPickersSheet {
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Accent Palette",
-            subtitle = "Use your phone's Material You wallpaper colors or pick a curated Orbit accent"
+            title = context.getString(R.string.settings_accent_palette),
+            subtitle = context.getString(R.string.settings_use_your_phone_s_material_you_wallpaper_colo)
         ) { dialog, col ->
             modes.forEachIndexed { idx, mode ->
                 val selected = mode == current
@@ -110,7 +110,7 @@ internal object SettingsUniversalPickersSheet {
 
                 if (selected) {
                     row.addView(TextView(context).apply {
-                        text = "Active"
+                        text = context.getString(R.string.settings_active)
                         textSize = 12f
                         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                         setTextColor(palette.onPrimaryContainer)
@@ -141,8 +141,8 @@ internal object SettingsUniversalPickersSheet {
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Home Label Contrast",
-            subtitle = "Keep Home icon titles & Smartspace legible over any wallpaper or live theme"
+            title = context.getString(R.string.settings_home_label_contrast),
+            subtitle = context.getString(R.string.settings_keep_home_icon_titles_smartspace_legible_ove)
         ) { dialog, col ->
             options.forEachIndexed { idx, option ->
                 col.addView(
@@ -181,7 +181,7 @@ internal object SettingsUniversalPickersSheet {
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Surface Blur Style",
+            title = context.getString(R.string.settings_surface_blur_style),
             subtitle = tierNote
         ) { dialog, col ->
             options.forEachIndexed { idx, style ->
@@ -215,8 +215,8 @@ internal object SettingsUniversalPickersSheet {
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Haptic Feedback Intensity",
-            subtitle = "Tune tactile response to match your phone's vibration motor"
+            title = context.getString(R.string.settings_haptic_feedback_intensity),
+            subtitle = context.getString(R.string.settings_tune_tactile_response_to_match_your_phone_s)
         ) { dialog, col ->
             options.forEachIndexed { idx, intensity ->
                 col.addView(
@@ -255,8 +255,8 @@ internal object SettingsUniversalPickersSheet {
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Dock Search Provider",
-            subtitle = "Choose what opens when you tap the Dock search bar"
+            title = context.getString(R.string.settings_dock_search_provider),
+            subtitle = context.getString(R.string.settings_choose_what_opens_when_you_tap_the_dock_sear)
         ) { dialog, col ->
             options.forEachIndexed { idx, provider ->
                 col.addView(
@@ -302,7 +302,7 @@ internal object SettingsUniversalPickersSheet {
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Preferred Weather App",
+            title = context.getString(R.string.settings_preferred_weather_app),
             subtitle = if (discovered.isEmpty()) {
                 "No standalone weather apps detected — Orbit will open a live browser forecast"
             } else {
@@ -349,8 +349,8 @@ internal object SettingsUniversalPickersSheet {
         OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Choose Assistant",
-            subtitle = "Tap an assistant to open — long-press the Dock icon anytime to switch"
+            title = context.getString(R.string.settings_choose_assistant),
+            subtitle = context.getString(R.string.settings_tap_an_assistant_to_open_long_press_the_dock)
         ) { dialog, col ->
             val pm = context.packageManager
 
@@ -415,7 +415,7 @@ internal object SettingsUniversalPickersSheet {
                 })
                 if (app.isGemini) {
                     textCol.addView(TextView(context).apply {
-                        text = "Google Gemini"
+                        text = context.getString(R.string.settings_google_gemini)
                         textSize = 12f
                         setTextColor(if (isDefault) palette.onPrimaryContainer else palette.onSurfaceVariant)
                         alpha = if (isDefault) 0.85f else 1f
@@ -425,7 +425,7 @@ internal object SettingsUniversalPickersSheet {
 
                 if (isDefault) {
                     row.addView(TextView(context).apply {
-                        text = "Default"
+                        text = context.getString(R.string.settings_default)
                         textSize = 12f
                         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                         setTextColor(palette.onPrimaryContainer)
@@ -458,7 +458,7 @@ internal object SettingsUniversalPickersSheet {
             }
             val switchView = MaterialSwitch(context).apply {
                 isChecked = rememberChoice
-                contentDescription = "Remember my choice"
+                contentDescription = context.getString(R.string.settings_remember_my_choice)
                 setOnCheckedChangeListener { _, checked ->
                     OrbitUi.haptic(this, HapticPreset.TAP)
                     rememberChoice = checked
@@ -469,7 +469,7 @@ internal object SettingsUniversalPickersSheet {
             }
             rememberRow.addView(
                 TextView(context).apply {
-                    text = "Remember my choice"
+                    text = context.getString(R.string.settings_remember_my_choice)
                     textSize = 14f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     setTextColor(palette.onSurface)

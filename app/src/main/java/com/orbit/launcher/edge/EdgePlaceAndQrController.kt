@@ -24,9 +24,8 @@ import androidx.core.content.ContextCompat
 import com.orbit.launcher.AppGraph
 import com.orbit.launcher.R
 import com.orbit.launcher.core.HapticPreset
-import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.smartspace.InstantPlaceCardEngine
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -172,7 +171,7 @@ internal class EdgePlaceAndQrController(
                     }
                     host.appContext.getSystemService(ClipboardManager::class.java)
                         ?.setPrimaryClip(ClipData.newPlainText("Cleaned URL", clean.cleaned))
-                    Toast.makeText(host.appContext, "Link cleaned & QR updated", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(host.appContext, R.string.ws_link_cleaned_qr_updated, Toast.LENGTH_SHORT).show()
                     renderQrState()
                 }
             } else {
@@ -186,7 +185,7 @@ internal class EdgePlaceAndQrController(
             gravity = Gravity.CENTER_VERTICAL
         }
         val backBtn = TextView(ctx).apply {
-            text = "Back"
+            text = context.getString(R.string.settings_back)
             textSize = 12f
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -199,7 +198,7 @@ internal class EdgePlaceAndQrController(
             }
         }
         val copyBtn = TextView(ctx).apply {
-            text = "Copy"
+            text = context.getString(R.string.ws_copy)
             textSize = 12f
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -210,11 +209,11 @@ internal class EdgePlaceAndQrController(
                 OrbitUi.haptic(this, HapticPreset.CONFIRM)
                 host.appContext.getSystemService(ClipboardManager::class.java)
                     ?.setPrimaryClip(ClipData.newPlainText("QR Text", currentText))
-                Toast.makeText(host.appContext, "Copied", Toast.LENGTH_SHORT).show()
+                Toast.makeText(host.appContext, R.string.ws_copied, Toast.LENGTH_SHORT).show()
             }
         }
         val pinBtn = TextView(ctx).apply {
-            text = "Pin"
+            text = context.getString(R.string.ws_pin)
             textSize = 12f
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -274,22 +273,7 @@ internal class EdgePlaceAndQrController(
         val defaultName = resolvedAppLabel.ifBlank { "" }
         val passiveFix = InstantPlaceCardEngine.readPassiveLocation(host.appContext)
         val hasFine = InstantPlaceCardEngine.hasFineLocationPermission(host.appContext)
-        val hasUnlimitedPlaces = host.graph.proEntitlement.hasAccess(
-            com.orbit.launcher.billing.OrbitProFeature.UNLIMITED_PLACE_CARDS
-        )
-        var matchAnyBranch = host.graph.store.prefs.value.onlineFeaturesEnabled && hasUnlimitedPlaces
-
-        fun openProUpgradeForPlaces() {
-            host.dismissOverlay(true)
-            val intent = android.content.Intent(host.appContext, com.orbit.launcher.SettingsActivity::class.java).apply {
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra(
-                    com.orbit.launcher.SettingsActivity.EXTRA_PRO_HIGHLIGHT,
-                    com.orbit.launcher.billing.OrbitProFeature.UNLIMITED_PLACE_CARDS.id
-                )
-            }
-            runCatching { host.appContext.startActivity(intent) }
-        }
+        var matchAnyBranch = host.graph.store.prefs.value.onlineFeaturesEnabled
 
         val headerRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -297,13 +281,13 @@ internal class EdgePlaceAndQrController(
             setPadding(dp(2), 0, dp(2), dp(8))
         }
         headerRow.addView(TextView(ctx).apply {
-            text = "Save Instant Place"
+            text = ctx.getString(R.string.ws_save_instant_place)
             textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(palette.onSurface)
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         headerRow.addView(TextView(ctx).apply {
-            text = "Back"
+            text = ctx.getString(R.string.settings_back)
             textSize = 11.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(palette.onSurface)
@@ -348,7 +332,7 @@ internal class EdgePlaceAndQrController(
 
         val nameInput = EditText(ctx).apply {
             setText(defaultName)
-            hint = "Place name (e.g. Costco)"
+            hint = ctx.getString(R.string.ws_place_name_e_g_costco)
             textSize = 14f
             maxLines = 1
             isSingleLine = true
@@ -390,11 +374,7 @@ internal class EdgePlaceAndQrController(
             setPadding(dp(9), dp(5), dp(9), dp(5))
         }
         fun renderAnyBranchChip() {
-            anyBranchChip.text = when {
-                matchAnyBranch -> "Any Branch: ON"
-                hasUnlimitedPlaces -> "Any Branch: OFF"
-                else -> "Any Branch • PRO"
-            }
+            anyBranchChip.text = if (matchAnyBranch) "Any Branch: ON" else "Any Branch: OFF"
             anyBranchChip.setTextColor(if (matchAnyBranch) palette.onPrimaryContainer else palette.onSurfaceVariant)
             anyBranchChip.background = OrbitUi.rippleCard(
                 if (matchAnyBranch) palette.primaryContainer else palette.surfaceContainerHighest,
@@ -405,10 +385,6 @@ internal class EdgePlaceAndQrController(
         renderAnyBranchChip()
         anyBranchChip.setOnClickListener {
             OrbitUi.haptic(it, HapticPreset.TICK)
-            if (!hasUnlimitedPlaces) {
-                openProUpgradeForPlaces()
-                return@setOnClickListener
-            }
             matchAnyBranch = !matchAnyBranch
             renderAnyBranchChip()
         }
@@ -476,14 +452,12 @@ internal class EdgePlaceAndQrController(
             targetPackage = cleanPkg,
             placeName = defaultName
         )
-        fun canCreateAnotherCard(): Boolean =
-            host.graph.proEntitlement.canAddPlaceCard(existingCards.size)
 
         if (existingCard != null && passiveFix != null) {
             bodyCol.addView(
                 buildActionOptionRow(
                     iconRes = R.drawable.ic_pin,
-                    title = "+ Add this location as another branch",
+                    title = ctx.getString(R.string.ws_add_this_location_as_another_branch),
                     subtitle = "Adds current pin to \"${existingCard.name}\"",
                     highlight = true
                 ) {
@@ -497,28 +471,22 @@ internal class EdgePlaceAndQrController(
             )
         }
 
-        if (OrbitCapabilities.canUseAccessibility) {
-            bodyCol.addView(
-                buildActionOptionRow(
-                    iconRes = R.drawable.ic_qr_code,
-                    title = "Capture QR / Pass on Screen",
-                    subtitle = "Saves current screen offline • No Google Photos clutter",
-                    highlight = existingCard == null
-                ) {
-                    if (!canCreateAnotherCard()) {
-                        openProUpgradeForPlaces()
-                        return@buildActionOptionRow
-                    }
-                    val chosenName = currentPlaceName()
-                    host.dismissOverlay(true)
-                    host.savePlaceCaptureScreen(chosenName, cleanPkg, matchAnyBranch)
-                },
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-            )
-        }
+        bodyCol.addView(
+            buildActionOptionRow(
+                iconRes = R.drawable.ic_qr_code,
+                title = ctx.getString(R.string.ws_capture_qr_pass_on_screen),
+                subtitle = ctx.getString(R.string.ws_saves_current_screen_offline_no_google_photo),
+                highlight = existingCard == null
+            ) {
+                val chosenName = currentPlaceName()
+                host.dismissOverlay(true)
+                host.savePlaceCaptureScreen(chosenName, cleanPkg, matchAnyBranch)
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        )
 
         if (cleanPkg.isNotEmpty()) {
             val shortcuts = loadForegroundAppShortcuts(cleanPkg)
@@ -532,10 +500,6 @@ internal class EdgePlaceAndQrController(
                         title = "Shortcut: $scLabel",
                         subtitle = "Jumps directly via ${resolvedAppLabel.ifBlank { cleanPkg }} shortcut"
                     ) {
-                        if (!canCreateAnotherCard()) {
-                            openProUpgradeForPlaces()
-                            return@buildActionOptionRow
-                        }
                         val chosenName = currentPlaceName()
                         host.dismissOverlay(true)
                         host.savePlaceAppOrShortcut(chosenName, cleanPkg, sc.id, scLabel, matchAnyBranch)
@@ -551,12 +515,8 @@ internal class EdgePlaceAndQrController(
                 buildActionOptionRow(
                     iconRes = R.drawable.ic_apps,
                     title = "Open ${resolvedAppLabel.ifBlank { cleanPkg }}",
-                    subtitle = "1-tap launch whenever you're nearby"
+                    subtitle = ctx.getString(R.string.ws_str_1_tap_launch_whenever_you_re_nearby)
                 ) {
-                    if (!canCreateAnotherCard()) {
-                        openProUpgradeForPlaces()
-                        return@buildActionOptionRow
-                    }
                     val chosenName = currentPlaceName()
                     host.dismissOverlay(true)
                     host.savePlaceAppOrShortcut(chosenName, cleanPkg, "", "", matchAnyBranch)

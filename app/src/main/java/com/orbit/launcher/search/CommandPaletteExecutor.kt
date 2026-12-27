@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.view.View
 import android.widget.Toast
+import com.orbit.launcher.SettingsActivity
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.AppLauncher
@@ -36,6 +38,7 @@ internal class CommandPaletteExecutor(
     private val onOpenDrawerProvider: () -> (() -> Unit)? = { null },
     private val onOpenPrivateVaultProvider: () -> (() -> Unit)? = { null },
     private val onManageSnippetsProvider: () -> (() -> Unit)? = { null },
+    private val onManageBangsProvider: () -> (() -> Unit)? = { null },
     private val onLaunchAppProvider: () -> ((AppEntry, View) -> Unit)?,
     private val onExecuteTimerCommandProvider: () -> ((TimerSlashCommand) -> String)? = { null },
     private val closeOnOpenDrawer: Boolean = true
@@ -123,6 +126,7 @@ internal class CommandPaletteExecutor(
                     item.commandId == SlashCommandRegistry.CMD_OPEN_DRAWER -> onOpenDrawerProvider()?.invoke()
                     item.commandId == SlashCommandRegistry.CMD_OPEN_VAULT -> onOpenPrivateVaultProvider()?.invoke()
                     item.commandId == SlashCommandRegistry.CMD_MANAGE_SNIPPETS -> onManageSnippetsProvider()?.invoke()
+                    item.commandId == SlashCommandRegistry.CMD_MANAGE_BANGS -> onManageBangsProvider()?.invoke()
                     item.commandId == "audio_output" -> onOpenAudioOutputProvider()?.invoke() ?: SystemCommands.execute(context, item.commandId)
                     item.commandId == "focus_all" -> onSelectFocusModeProvider()?.invoke(FocusMode.ALL)
                     item.commandId == "focus_work" -> onSelectFocusModeProvider()?.invoke(FocusMode.WORK)
@@ -170,6 +174,36 @@ internal class CommandPaletteExecutor(
             is SearchResult.ContactResult -> {
                 val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(item.phoneNumber)}"))
                 appLauncher?.safeStartIntent(dial)
+                onClose()
+            }
+            is SearchResult.SettingResult -> {
+                val intent = Intent(context, SettingsActivity::class.java).apply {
+                    putExtra(SettingsActivity.EXTRA_INITIAL_PAGE, item.item.category.routeKey)
+                    putExtra(SettingsActivity.EXTRA_HIGHLIGHT_ITEM_ID, item.item.id)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appLauncher?.safeStartIntent(intent)
+                onClose()
+            }
+            is SearchResult.CalendarEventResult -> {
+                val ev = item.event
+                val eventUri = android.content.ContentUris.withAppendedId(
+                    CalendarContract.Events.CONTENT_URI,
+                    ev.eventId
+                )
+                val opened = runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, eventUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!opened) {
+                    val timeUri = CalendarContract.CONTENT_URI.buildUpon()
+                        .appendPath("time")
+                        .appendPath(ev.startMs.toString())
+                        .build()
+                    appLauncher?.safeStartIntent(Intent(Intent.ACTION_VIEW, timeUri))
+                }
                 onClose()
             }
             is SearchResult.NoteResult -> {

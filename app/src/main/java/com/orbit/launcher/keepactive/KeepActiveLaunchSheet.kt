@@ -15,7 +15,7 @@ import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.ui.dp
 
 /**
@@ -29,7 +29,6 @@ object KeepActiveLaunchSheet {
         entry: AppEntry,
         store: OrbitStore
     ) {
-        if (!com.orbit.launcher.core.OrbitCapabilities.canUseKeepActive) return
         val palette = OrbitTheme.resolve(context)
         val initialPrefs: OrbitPrefs = store.prefs.value
 
@@ -46,11 +45,11 @@ object KeepActiveLaunchSheet {
             context = context,
             palette = palette,
             title = "Keep ${entry.label} Active",
-            subtitle = "Stays active on schedule, then returns Home automatically"
+            subtitle = context.getString(R.string.ws_stays_active_on_schedule_then_returns_home_a)
         ) { sheet, col ->
             // Duration chips row
             val durLabel = TextView(context).apply {
-                text = "DURATION"
+                text = context.getString(R.string.ws_duration)
                 textSize = 11f
                 letterSpacing = 0.08f
                 setTextColor(palette.primary)
@@ -175,7 +174,7 @@ object KeepActiveLaunchSheet {
                     else -> "Tap to grant Display Over Other Apps permission"
                 }
                 shieldRow = buildToggleRow(
-                    title = "Pocket Touch-Lock Shield",
+                    title = context.getString(R.string.settings_pocket_touch_lock_shield),
                     subtitle = shieldSub,
                     checked = pocketShield && overlayNow,
                     pos = OrbitUi.SegmentPos.TOP
@@ -189,7 +188,7 @@ object KeepActiveLaunchSheet {
                                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
                         }
-                        Toast.makeText(context, "Allow Orbit overlay, then tap Start", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, R.string.ws_allow_orbit_overlay_then_tap_start, Toast.LENGTH_LONG).show()
                         pocketShield = true
                     } else {
                         pocketShield = !pocketShield
@@ -206,7 +205,7 @@ object KeepActiveLaunchSheet {
                     else -> "Enable Orbit Accessibility for gentle scroll pulses"
                 }
                 pulseRow = buildToggleRow(
-                    title = "Gentle Activity Pulse",
+                    title = context.getString(R.string.ws_gentle_activity_pulse),
                     subtitle = pulseSub,
                     checked = microScroll && accNow,
                     pos = OrbitUi.SegmentPos.MIDDLE
@@ -218,7 +217,7 @@ object KeepActiveLaunchSheet {
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
                         }
-                        Toast.makeText(context, "Enable Orbit Accessibility for micro-scroll pulses", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, R.string.ws_enable_orbit_accessibility_for_micro_scroll, Toast.LENGTH_LONG).show()
                         microScroll = true
                     } else {
                         microScroll = !microScroll
@@ -236,7 +235,7 @@ object KeepActiveLaunchSheet {
                     "Returns Home at 0:00 without locking"
                 }
                 lockRow = buildToggleRow(
-                    title = "Lock Screen When Done",
+                    title = context.getString(R.string.ws_lock_screen_when_done),
                     subtitle = lockSub,
                     checked = lockOnFinish,
                     pos = OrbitUi.SegmentPos.BOTTOM

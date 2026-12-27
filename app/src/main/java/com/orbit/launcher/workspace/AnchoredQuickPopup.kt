@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
@@ -31,7 +32,7 @@ import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import java.util.concurrent.Executors
@@ -287,7 +288,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
             palette = palette,
             iconRes = R.drawable.ic_sparkle,
             title = if (folder.isCoverFolder) "Disable Cover Mode" else "Enable Cover Mode",
-            subtitle = "Tap launches 1st app, swipe up opens folder",
+            subtitle = context.getString(R.string.ws_tap_launches_1st_app_swipe_up_opens_folder),
             pos = OrbitUi.SegmentPos.SINGLE,
             tintPrimary = folder.isCoverFolder,
             bottomMarginDp = 0
@@ -455,7 +456,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
             setTextColor(palette.onSurface)
         }
         val dragHint = TextView(context).apply {
-            text = "Drag anytime"
+            text = context.getString(R.string.ws_drag_anytime)
             textSize = 11f
             setTextColor(palette.onSurfaceVariant)
         }
@@ -547,7 +548,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
     ) {
         container.removeAllViews()
         val label = TextView(context).apply {
-            text = "Add Widget"
+            text = context.getString(R.string.ws_add_widget)
             textSize = 11.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(palette.onSurfaceVariant)
@@ -697,7 +698,7 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             }
             val pinBtn = TextView(context).apply {
-                text = "Pin"
+                text = context.getString(R.string.ws_pin)
                 textSize = 11.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onPrimaryContainer)
@@ -845,7 +846,6 @@ class AnchoredQuickPopup(context: Context) : FrameLayout(context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
     private companion object {
         val bgExecutor = Executors.newSingleThreadExecutor { r ->

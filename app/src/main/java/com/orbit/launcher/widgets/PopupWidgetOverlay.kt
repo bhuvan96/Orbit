@@ -1,5 +1,6 @@
 package com.orbit.launcher.widgets
 
+import com.orbit.launcher.ui.dp
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.graphics.Rect
@@ -19,7 +20,7 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.PopupWidgetBinding
 import com.orbit.launcher.core.SpringPhysics
@@ -78,7 +79,7 @@ class PopupWidgetOverlay @JvmOverloads constructor(
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
         changeBtn.apply {
-            text = "Change"
+            text = context.getString(R.string.ws_change)
             textSize = 12f
             gravity = Gravity.CENTER
             isDuplicateParentStateEnabled = true
@@ -89,7 +90,7 @@ class PopupWidgetOverlay @JvmOverloads constructor(
             isFocusable = true
             minimumWidth = dp(48)
             minimumHeight = dp(48)
-            contentDescription = "Change popup widget"
+            contentDescription = context.getString(R.string.ws_change_popup_widget)
             setOnClickListener {
                 val key = activeBinding?.appStorageKey ?: return@setOnClickListener
                 close()
@@ -102,7 +103,7 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         }
         closeBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
-            contentDescription = "Close popup widget"
+            contentDescription = context.getString(R.string.ws_close_popup_widget)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { close() }
@@ -324,5 +325,4 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         )
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

@@ -29,7 +29,7 @@ import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.roundToInt
 
@@ -494,10 +494,8 @@ class MindfulTimeUpOverlay(context: Context) {
                 mainHandler.post { dismiss(immediate = true) }
             }
         }
-        if (com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility) {
-            foregroundObserver = observer
-            OrbitAccessibilityService.addForegroundObserver(observer)
-        }
+        foregroundObserver = observer
+        OrbitAccessibilityService.addForegroundObserver(observer)
     }
 
     private fun unregisterSafetyGuards() {
@@ -506,9 +504,7 @@ class MindfulTimeUpOverlay(context: Context) {
             runCatching { appContext.unregisterReceiver(screenOffReceiver) }
         }
         foregroundObserver?.let {
-            if (com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility) {
-                OrbitAccessibilityService.removeForegroundObserver(it)
-            }
+            OrbitAccessibilityService.removeForegroundObserver(it)
             foregroundObserver = null
         }
     }

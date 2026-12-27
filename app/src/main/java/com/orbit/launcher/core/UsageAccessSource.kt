@@ -17,12 +17,14 @@ data class AppDailyUsage(
 
 data class RecentForegroundPackage(
     val packageName: String,
-    val lastForegroundMs: Long
+    val lastForegroundMs: Long,
+    val lastClassName: String? = null
 )
 
 data class ForegroundResumeEvent(
     val packageName: String,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val className: String? = null
 )
 
 /**
@@ -35,6 +37,10 @@ data class ForegroundResumeEvent(
  * - [getRecentForegroundEntries] is queried ONLY on Home resume with a 500ms burst throttle.
  */
 object UsageAccessSource {
+
+    internal const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
+    internal const val GEMINI_APP_PACKAGE = "com.google.android.apps.bard"
+    internal const val GEMINI_HANDOFF_WINDOW_MS = 2_500L
 
     internal const val TODAY_USAGE_CACHE_TTL_MS = 45_000L
     private const val MAX_CACHED_TODAY_PACKAGES = 256
@@ -245,6 +251,152 @@ object UsageAccessSource {
         }.getOrNull()
     }
 
+    internal fun isHostedGeminiActivity(className: String?): Boolean {
+        val norm = className?.trim()?.lowercase().orEmpty()
+        if (norm.isEmpty()) return false
+        return norm.contains(".robin.") ||
+            norm.contains(".robinactivity") ||
+            norm.contains("robinmainactivity") ||
+            norm.contains(".bard.") ||
+            norm.contains("bardactivity") ||
+            norm.contains("bardentrypoint") ||
+            norm.contains(".gemini.") ||
+            norm.contains("geminiactivity") ||
+            norm.contains(".search.assistant.surfaces.") ||
+            norm.contains(".staticplugins.opa.") ||
+            norm.contains(".opaactivity") ||
+            norm.contains(".assistantactivity")
+    }
+
+    internal fun isExplicitGoogleSearchActivity(className: String?): Boolean {
+        val norm = className?.trim()?.lowercase().orEmpty()
+        if (norm.isEmpty()) return false
+        return norm.contains(".searchactivity") ||
+            norm.contains(".googleappactivity") ||
+            norm.contains(".searchnowactivity") ||
+            norm.contains(".voicesearchactivity") ||
+            norm.contains(".googleapp.") ||
+            norm.contains(".searchnow.") ||
+            norm.contains(".lens.") ||
+            norm.contains(".omnient.") ||
+            norm.contains(".weather.")
+    }
+
+    /**
+     * Tracks recently resumed packages while attributing Gemini UI activities hosted inside
+     * `com.google.android.googlequicksearchbox` back to standalone Gemini (`com.google.android.apps.bard`)
+     * when standalone Gemini is installed, without altering raw package usage stats.
+     */
+    internal class RecentForegroundTracker(
+        private val ownPackage: String,
+        private val mapGeminiToStandalonePackage: Boolean
+    ) {
+        private val latestByPkg = HashMap<String, RecentForegroundPackage>(24)
+        private var inGeminiHostedSession: Boolean = false
+        private var lastBardResumedMs: Long = 0L
+        private var maxAttributedGeminiGoogleTs: Long = 0L
+
+        val uniquePackageCount: Int
+            get() = latestByPkg.size
+
+        fun onActivityResumed(
+            packageName: String?,
+            className: String?,
+            timestampMs: Long
+        ): ForegroundResumeEvent? {
+            val pkg = packageName?.trim().orEmpty()
+            if (pkg.isEmpty() || timestampMs <= 0L) return null
+            if (pkg == ownPackage) {
+                inGeminiHostedSession = false
+                return null
+            }
+            if (pkg == GEMINI_APP_PACKAGE) {
+                inGeminiHostedSession = true
+                lastBardResumedMs = timestampMs
+                recordPackage(GEMINI_APP_PACKAGE, timestampMs, className, updateOnTie = false)
+                return ForegroundResumeEvent(GEMINI_APP_PACKAGE, timestampMs, className)
+            }
+            if (pkg == GOOGLE_APP_PACKAGE) {
+                val explicitSearch = isExplicitGoogleSearchActivity(className)
+                val explicitGemini = isHostedGeminiActivity(className)
+                val fromTrampoline = !explicitSearch &&
+                    (inGeminiHostedSession ||
+                        (lastBardResumedMs > 0L && (timestampMs - lastBardResumedMs) in 0L..GEMINI_HANDOFF_WINDOW_MS))
+                return if (explicitGemini || fromTrampoline) {
+                    inGeminiHostedSession = true
+                    if (mapGeminiToStandalonePackage) {
+                        maxAttributedGeminiGoogleTs = maxOf(maxAttributedGeminiGoogleTs, timestampMs)
+                        recordPackage(GEMINI_APP_PACKAGE, timestampMs, className, updateOnTie = true)
+                        ForegroundResumeEvent(GEMINI_APP_PACKAGE, timestampMs, className)
+                    } else {
+                        recordPackage(GOOGLE_APP_PACKAGE, timestampMs, className, updateOnTie = false)
+                        ForegroundResumeEvent(GOOGLE_APP_PACKAGE, timestampMs, className)
+                    }
+                } else {
+                    inGeminiHostedSession = false
+                    recordPackage(GOOGLE_APP_PACKAGE, timestampMs, className, updateOnTie = false)
+                    ForegroundResumeEvent(GOOGLE_APP_PACKAGE, timestampMs, className)
+                }
+            }
+            inGeminiHostedSession = false
+            recordPackage(pkg, timestampMs, className, updateOnTie = false)
+            return ForegroundResumeEvent(pkg, timestampMs, className)
+        }
+
+        fun applyUsageStatsFallback(
+            packageName: String?,
+            lastTimeUsed: Long,
+            totalTimeInForeground: Long
+        ) {
+            val pkg = packageName?.trim().orEmpty()
+            if (pkg.isEmpty() || pkg == ownPackage || lastTimeUsed <= 0L || totalTimeInForeground <= 0L) {
+                return
+            }
+            if (pkg == GOOGLE_APP_PACKAGE &&
+                mapGeminiToStandalonePackage &&
+                maxAttributedGeminiGoogleTs > 0L &&
+                lastTimeUsed <= maxAttributedGeminiGoogleTs + GEMINI_HANDOFF_WINDOW_MS
+            ) {
+                return
+            }
+            val prev = latestByPkg[pkg]
+            if (prev == null || lastTimeUsed > prev.lastForegroundMs) {
+                latestByPkg[pkg] = RecentForegroundPackage(
+                    packageName = pkg,
+                    lastForegroundMs = lastTimeUsed,
+                    lastClassName = prev?.lastClassName
+                )
+            }
+        }
+
+        fun buildSortedEntries(limit: Int): List<RecentForegroundPackage> =
+            latestByPkg.values
+                .asSequence()
+                .sortedByDescending { it.lastForegroundMs }
+                .take(limit)
+                .toList()
+
+        private fun recordPackage(
+            pkg: String,
+            timestampMs: Long,
+            className: String?,
+            updateOnTie: Boolean
+        ) {
+            val prev = latestByPkg[pkg]
+            if (prev == null || timestampMs > prev.lastForegroundMs || (updateOnTie && timestampMs >= prev.lastForegroundMs)) {
+                latestByPkg[pkg] = RecentForegroundPackage(
+                    packageName = pkg,
+                    lastForegroundMs = timestampMs,
+                    lastClassName = className
+                )
+            }
+        }
+    }
+
+    private fun hasStandaloneGeminiPackage(context: Context): Boolean = runCatching {
+        context.packageManager.getLaunchIntentForPackage(GEMINI_APP_PACKAGE) != null
+    }.getOrDefault(false)
+
     /**
      * Returns recently foregrounded packages with timestamps across the device (most recent first),
      * excluding [ownPackage]. Prefers exact [UsageEvents.Event.ACTIVITY_RESUMED] timestamps for
@@ -263,44 +415,35 @@ object UsageAccessSource {
             return cachedRecentEntries.take(limit)
         }
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyList()
+        val mapGemini = hasStandaloneGeminiPackage(context)
         val result = runCatching {
-            val latestByPkg = HashMap<String, Long>(24)
+            val tracker = RecentForegroundTracker(
+                ownPackage = ownPackage,
+                mapGeminiToStandalonePackage = mapGemini
+            )
             val events = usm.queryEvents((nowMs - RECENT_EVENTS_LOOKBACK_MS).coerceAtLeast(0L), nowMs)
             val event = UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    val pkg = event.packageName
-                    if (!pkg.isNullOrBlank() && pkg != ownPackage && event.timeStamp > 0L) {
-                        val prev = latestByPkg[pkg] ?: 0L
-                        if (event.timeStamp > prev) {
-                            latestByPkg[pkg] = event.timeStamp
-                        }
-                    }
+                    tracker.onActivityResumed(event.packageName, event.className, event.timeStamp)
                 }
             }
-            if (latestByPkg.size < minOf(limit, RECENT_FALLBACK_THRESHOLD)) {
+            if (tracker.uniquePackageCount < minOf(limit, RECENT_FALLBACK_THRESHOLD)) {
                 val stats = usm.queryUsageStats(
                     UsageStatsManager.INTERVAL_DAILY,
                     (nowMs - RECENT_LOOKBACK_MS).coerceAtLeast(0L),
                     nowMs
                 ).orEmpty()
                 for (stat in stats) {
-                    val pkg = stat.packageName
-                    if (pkg.isNullOrBlank() || pkg == ownPackage) continue
-                    if (stat.lastTimeUsed <= 0L || stat.totalTimeInForeground <= 0L) continue
-                    val prev = latestByPkg[pkg] ?: 0L
-                    if (stat.lastTimeUsed > prev) {
-                        latestByPkg[pkg] = stat.lastTimeUsed
-                    }
+                    tracker.applyUsageStatsFallback(
+                        packageName = stat.packageName,
+                        lastTimeUsed = stat.lastTimeUsed,
+                        totalTimeInForeground = stat.totalTimeInForeground
+                    )
                 }
             }
-            latestByPkg.entries
-                .asSequence()
-                .sortedByDescending { it.value }
-                .take(limit.coerceAtLeast(24))
-                .map { RecentForegroundPackage(packageName = it.key, lastForegroundMs = it.value) }
-                .toList()
+            tracker.buildSortedEntries(limit.coerceAtLeast(24))
         }.getOrDefault(emptyList())
         cachedRecentAtMs = nowMs
         cachedRecentEntries = result
@@ -337,7 +480,12 @@ object UsageAccessSource {
     ): List<ForegroundResumeEvent> {
         if (!hasPermission(context)) return emptyList()
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyList()
+        val mapGemini = hasStandaloneGeminiPackage(context)
         return runCatching {
+            val tracker = RecentForegroundTracker(
+                ownPackage = ownPackage,
+                mapGeminiToStandalonePackage = mapGemini
+            )
             val out = ArrayList<ForegroundResumeEvent>(32)
             val startMs = (nowMs - lookbackMs).coerceAtLeast(0L)
             val events = usm.queryEvents(startMs, nowMs)
@@ -345,10 +493,8 @@ object UsageAccessSource {
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    val pkg = event.packageName
-                    if (!pkg.isNullOrBlank() && pkg != ownPackage && event.timeStamp > 0L) {
-                        out += ForegroundResumeEvent(packageName = pkg, timestampMs = event.timeStamp)
-                    }
+                    tracker.onActivityResumed(event.packageName, event.className, event.timeStamp)
+                        ?.let { out += it }
                 }
             }
             out

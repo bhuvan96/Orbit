@@ -1,5 +1,7 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.R
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -17,7 +19,7 @@ import com.orbit.launcher.core.DragSlotRect
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.roundToInt
 
@@ -74,7 +76,7 @@ class TapToMoveOverlay @JvmOverloads constructor(
             maxLines = 1
         }
         cancelBtn.apply {
-            text = "Cancel"
+            text = context.getString(R.string.action_cancel)
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
@@ -322,5 +324,4 @@ class TapToMoveOverlay @JvmOverloads constructor(
         }
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

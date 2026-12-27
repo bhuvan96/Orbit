@@ -1,5 +1,6 @@
 package com.orbit.launcher.widgets
 
+import com.orbit.launcher.ui.dp
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -29,7 +30,7 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WidgetStackConfig
 import java.util.concurrent.Executors
@@ -221,7 +222,7 @@ class WidgetStackView @JvmOverloads constructor(
         )
 
         emptyTrigger.apply {
-            text = "Add Widget"
+            text = context.getString(R.string.ws_add_widget)
             textSize = 13f
             gravity = Gravity.CENTER
             compoundDrawablePadding = dp(6)
@@ -1097,7 +1098,6 @@ class WidgetStackView @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
     companion object {
         private val LABEL_EXECUTOR = Executors.newSingleThreadExecutor { r ->

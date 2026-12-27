@@ -10,7 +10,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewConfiguration
-import android.widget.EditText
+import androidx.appcompat.widget.AppCompatEditText
 import kotlin.math.abs
 
 /**
@@ -147,7 +147,7 @@ object InlineCompletionResolver {
 class InlineGhostEditText @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
-) : EditText(context, attrs) {
+) : AppCompatEditText(context, attrs) {
 
     private val ghostPaint = TextPaint()
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop

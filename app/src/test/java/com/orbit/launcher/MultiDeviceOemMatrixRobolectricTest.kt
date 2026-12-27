@@ -27,7 +27,7 @@ import com.orbit.launcher.core.IconShape
 import com.orbit.launcher.core.OemCompatProfile
 import com.orbit.launcher.core.OemFamily
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PhoneMetrics
 import com.orbit.launcher.core.PhoneMetricsEngine
 import com.orbit.launcher.core.PhoneSizeClass

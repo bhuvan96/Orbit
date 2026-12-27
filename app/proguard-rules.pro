@@ -10,4 +10,4 @@
 -keepclassmembers class * {
     @kotlinx.serialization.Serializable <fields>;
 }
--keep class com.orbit.launcher.core.** { *; }
+-keep @kotlinx.serialization.Serializable class com.orbit.launcher.** { *; }

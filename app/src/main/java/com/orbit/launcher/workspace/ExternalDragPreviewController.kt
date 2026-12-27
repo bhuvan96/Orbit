@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
@@ -17,7 +18,7 @@ import com.orbit.launcher.core.DragSlotRect
 import com.orbit.launcher.core.HomeDragMath
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpatialReflowEngine
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
@@ -89,7 +90,7 @@ internal class ExternalDragPreviewController(
     }
 
     private fun buildAllCellRects(): List<DragSlotRect> {
-        val fallbackGridW = (hostView.width - dp(20)).coerceAtLeast(dp(200)).toFloat()
+        val fallbackGridW = (hostView.width - hostView.dp(20)).coerceAtLeast(hostView.dp(200)).toFloat()
         val cols = currentColsProvider()
         val capacity = currentCapacityProvider()
         val out = ArrayList<DragSlotRect>(capacity)
@@ -361,7 +362,7 @@ internal class ExternalDragPreviewController(
         val slotToRenderedIndex = slotToRenderedIndexProvider()
         val renderedItems = renderedItemsProvider()
 
-        val nearestCell = HomeDragMath.findNearestSlot(localX, localY, cells, dp(72).toFloat(), currentBlockedSlots)
+        val nearestCell = HomeDragMath.findNearestSlot(localX, localY, cells, hostView.dp(72).toFloat(), currentBlockedSlots)
         if (nearestCell < 0) {
             mainHandler.removeCallbacks(extDisplaceDwellRunnable)
             pendingDisplaceSlot = -1
@@ -620,7 +621,7 @@ internal class ExternalDragPreviewController(
     }
 
     private fun showDropHighlight(cellRect: DragSlotRect) {
-        val inset = dp(2).toFloat()
+        val inset = hostView.dp(2).toFloat()
         val w = (cellRect.width - inset * 2).roundToInt().coerceAtLeast(1)
         val h = (cellRect.height - inset * 2).roundToInt().coerceAtLeast(1)
         val targetX = cellRect.left + inset
@@ -822,5 +823,4 @@ internal class ExternalDragPreviewController(
         mainHandler.removeCallbacks(extDisplaceDwellRunnable)
     }
 
-    private fun dp(v: Int): Int = (v * hostView.resources.displayMetrics.density).roundToInt()
 }

@@ -1,27 +1,18 @@
 package com.orbit.launcher
 
 import com.orbit.launcher.core.FocusMode
-import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.SmartspacePosition
-import com.orbit.launcher.settings.SettingCapability
-import com.orbit.launcher.settings.SettingsCategory
 import com.orbit.launcher.settings.SettingsPresetsEngine
 import com.orbit.launcher.settings.SettingsRegistry
 import com.orbit.launcher.settings.SettingsSearchEngine
 import com.orbit.launcher.settings.StarterPresetId
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsHubAndPresetsTest {
-
-    @After
-    fun tearDown() {
-        OrbitCapabilities.resetForTests()
-    }
 
     @Test
     fun registry_hasUniqueIdsAndNonEmptyKeywords() {
@@ -32,9 +23,7 @@ class SettingsHubAndPresetsTest {
     }
 
     @Test
-    fun searchEngine_matchesSynonymsAndRespectsEditionCapabilities() {
-        OrbitCapabilities.overrideForTests(sideloadEnabled = false)
-
+    fun searchEngine_matchesSynonymsAndAllPowerTools() {
         assertTrue(SettingsSearchEngine.search("blur").any { it.id == "appearance_blur" })
         assertTrue(SettingsSearchEngine.search("accent").any { it.id == "appearance_accent_palette" })
         assertTrue(SettingsSearchEngine.search("contrast").any { it.id == "appearance_label_contrast" })
@@ -48,14 +37,6 @@ class SettingsHubAndPresetsTest {
         assertTrue(SettingsSearchEngine.search("backup").any { it.id == "backup_export" })
         assertTrue(SettingsSearchEngine.search("edge").any { it.id == "gestures_edge_flick_toggle" })
 
-        val visiblePlay = SettingsSearchEngine.visibleItems()
-        assertFalse(visiblePlay.any { it.category == SettingsCategory.POWER_TOOLS })
-        assertFalse(visiblePlay.any { it.capability != SettingCapability.NONE })
-        assertFalse(SettingsSearchEngine.search("keep active").any { it.category == SettingsCategory.POWER_TOOLS })
-        assertFalse(SettingsSearchEngine.search("accessibility").any { it.category == SettingsCategory.POWER_TOOLS })
-        assertFalse(SettingsSearchEngine.search("split screen").any { it.category == SettingsCategory.POWER_TOOLS })
-
-        OrbitCapabilities.overrideForTests(sideloadEnabled = true)
         assertTrue(SettingsSearchEngine.search("keep active").any { it.id == "power_keep_active_launch" })
         assertTrue(SettingsSearchEngine.search("screenshot").any { it.id == "power_screenshot_actions" })
         assertTrue(SettingsSearchEngine.search("accessibility").any { it.id == "power_accessibility_perm" })

@@ -38,7 +38,7 @@ import com.orbit.launcher.R
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.InstantPlaceCard
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PlaceCardActionType
 import com.orbit.launcher.core.ShareHelper
 import com.orbit.launcher.edge.ClipboardIntentAction
@@ -73,7 +73,6 @@ internal class SmartspaceActionSheetCoordinator(
         fun openFeedPageIfEnabled()
     }
 
-    private fun dp(v: Int): Int = host.activity.dp(v)
 
     fun showParkedCarSheet() {
         val activity = host.activity
@@ -89,7 +88,7 @@ internal class SmartspaceActionSheetCoordinator(
         val sheet = OrbitUi.createBottomSheet(
             context = activity,
             palette = palette,
-            title = "Smart Parked Car",
+            title = host.activity.getString(R.string.ws_smart_parked_car),
             subtitle = listOfNotNull(session.deviceName, elapsed, meterText).joinToString(" • ")
         ) { dialog, col ->
             val photoFile = session.photoFileName
@@ -99,7 +98,7 @@ internal class SmartspaceActionSheetCoordinator(
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     outlineProvider = object : ViewOutlineProvider() {
                         override fun getOutline(view: View, outline: Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
+                            outline.setRoundRect(0, 0, view.width, view.height, host.activity.dp(16).toFloat())
                         }
                     }
                     clipToOutline = true
@@ -123,16 +122,16 @@ internal class SmartspaceActionSheetCoordinator(
             }
 
             val noteInput = EditText(activity).apply {
-                hint = "Level, row, or pillar (e.g. P4 Green)"
+                hint = host.activity.getString(R.string.ws_level_row_or_pillar_e_g_p4_green)
                 setText(session.note)
                 setSelection(session.note.length)
                 textSize = 14.5f
                 isSingleLine = true
                 setTextColor(palette.onSurface)
                 setHintTextColor(palette.onSurfaceVariant)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setPadding(host.activity.dp(14), host.activity.dp(12), host.activity.dp(14), host.activity.dp(12))
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
+                    cornerRadius = host.activity.dp(16).toFloat()
                     setColor(palette.surfaceContainerHighest)
                 }
             }
@@ -152,8 +151,8 @@ internal class SmartspaceActionSheetCoordinator(
                     gravity = Gravity.CENTER
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     setTextColor(palette.onSurface)
-                    setPadding(dp(6), dp(7), dp(6), dp(7))
-                    background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(12).toFloat(), palette)
+                    setPadding(host.activity.dp(6), host.activity.dp(7), host.activity.dp(6), host.activity.dp(7))
+                    background = OrbitUi.rippleCard(palette.surfaceContainerHighest, host.activity.dp(12).toFloat(), palette)
                     setOnClickListener {
                         OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                         graph.parkedCarController.updateNote(tag)
@@ -173,18 +172,18 @@ internal class SmartspaceActionSheetCoordinator(
                 gravity = Gravity.CENTER_VERTICAL
             }
             val saveNoteBtn = TextView(activity).apply {
-                text = "Save Note"
+                text = host.activity.getString(R.string.ws_save_note)
                 textSize = 13f
                 gravity = Gravity.CENTER
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onPrimaryContainer)
-                setPadding(dp(12), dp(11), dp(12), dp(11))
-                background = OrbitUi.rippleCard(palette.primaryContainer, dp(14).toFloat(), palette)
+                setPadding(host.activity.dp(12), host.activity.dp(11), host.activity.dp(12), host.activity.dp(11))
+                background = OrbitUi.rippleCard(palette.primaryContainer, host.activity.dp(14).toFloat(), palette)
                 setOnClickListener {
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     graph.parkedCarController.updateNote(noteInput.text?.toString().orEmpty())
                     dialog.dismiss()
-                    Toast.makeText(activity, "Parking note saved", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, R.string.ws_parking_note_saved, Toast.LENGTH_SHORT).show()
                 }
             }
             val snapPhotoBtn = TextView(activity).apply {
@@ -193,20 +192,20 @@ internal class SmartspaceActionSheetCoordinator(
                 gravity = Gravity.CENTER
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onSurface)
-                setPadding(dp(12), dp(11), dp(12), dp(11))
-                background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
+                setPadding(host.activity.dp(12), host.activity.dp(11), host.activity.dp(12), host.activity.dp(11))
+                background = OrbitUi.rippleCard(palette.surfaceContainerHighest, host.activity.dp(14).toFloat(), palette)
                 setOnClickListener {
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     val target = graph.parkedCarController.createPendingPhotoTarget()
                     if (target == null) {
-                        Toast.makeText(activity, "Unable to prepare camera file", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(activity, R.string.ws_unable_to_prepare_camera_file, Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     dialog.dismiss()
                     try {
                         host.launchParkedCarCamera(target.first, target.second)
                     } catch (_: ActivityNotFoundException) {
-                        Toast.makeText(activity, "No camera app available", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(activity, R.string.ws_no_camera_app_available, Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -219,11 +218,11 @@ internal class SmartspaceActionSheetCoordinator(
             })
 
             col.addView(TextView(activity).apply {
-                text = "Parking Meter Timer"
+                text = host.activity.getString(R.string.ws_parking_meter_timer)
                 textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onSurfaceVariant)
-                setPadding(dp(2), 0, 0, dp(6))
+                setPadding(host.activity.dp(2), 0, 0, host.activity.dp(6))
             })
 
             val meterRow = LinearLayout(activity).apply {
@@ -238,8 +237,8 @@ internal class SmartspaceActionSheetCoordinator(
                     gravity = Gravity.CENTER
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     setTextColor(palette.onSurface)
-                    setPadding(dp(10), dp(9), dp(10), dp(9))
-                    background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
+                    setPadding(host.activity.dp(10), host.activity.dp(9), host.activity.dp(10), host.activity.dp(9))
+                    background = OrbitUi.rippleCard(palette.surfaceContainerHighest, host.activity.dp(14).toFloat(), palette)
                     setOnClickListener {
                         OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                         graph.parkedCarController.startMeterTimer(mins)
@@ -252,13 +251,13 @@ internal class SmartspaceActionSheetCoordinator(
             }
             if (session.meterEndsAtMs > 0L) {
                 meterRow.addView(TextView(activity).apply {
-                    text = "Cancel"
+                    text = host.activity.getString(R.string.action_cancel)
                     textSize = 12.5f
                     gravity = Gravity.CENTER
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     setTextColor(palette.onErrorContainer)
-                    setPadding(dp(10), dp(9), dp(10), dp(9))
-                    background = OrbitUi.rippleCard(palette.errorContainer, dp(14).toFloat(), palette)
+                    setPadding(host.activity.dp(10), host.activity.dp(9), host.activity.dp(10), host.activity.dp(9))
+                    background = OrbitUi.rippleCard(palette.errorContainer, host.activity.dp(14).toFloat(), palette)
                     setOnClickListener {
                         OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                         graph.parkedCarController.cancelMeterTimer()
@@ -275,8 +274,8 @@ internal class SmartspaceActionSheetCoordinator(
                     context = activity,
                     palette = palette,
                     iconRes = R.drawable.ic_check,
-                    title = "I'm Back in My Car (Clear)",
-                    subtitle = "Clears parked card, meter timer & temporary photo",
+                    title = host.activity.getString(R.string.ws_i_m_back_in_my_car_clear),
+                    subtitle = host.activity.getString(R.string.ws_clears_parked_card_meter_timer_temporary_pho),
                     pos = OrbitUi.SegmentPos.SINGLE,
                     tintPrimary = true,
                     bottomMarginDp = 0
@@ -305,7 +304,7 @@ internal class SmartspaceActionSheetCoordinator(
             }
             return
         }
-        Toast.makeText(activity, "Weather app unavailable", Toast.LENGTH_SHORT).show()
+        Toast.makeText(activity, R.string.ws_weather_app_unavailable, Toast.LENGTH_SHORT).show()
     }
 
     fun handleClipboardIntentFromHome(card: SmartspaceCard.ClipboardActionCard) {
@@ -329,13 +328,13 @@ internal class SmartspaceActionSheetCoordinator(
             }
             is ClipboardIntentAction.NavigateAddress -> {
                 if (!ClipboardIntentResolver.launchAddressNavigation(activity, act.address)) {
-                    Toast.makeText(activity, "No maps app available", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, R.string.ws_no_maps_app_available, Toast.LENGTH_SHORT).show()
                 }
             }
             is ClipboardIntentAction.PinCode -> {
                 if (Settings.canDrawOverlays(activity)) {
                     graph.edgeFlickController.pinTextCard(act.label, act.code)
-                    Toast.makeText(activity, "Pinned floating card", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, R.string.ws_pinned_floating_card, Toast.LENGTH_SHORT).show()
                 } else {
                     activity.getSystemService(ClipboardManager::class.java)
                         ?.setPrimaryClip(ClipData.newPlainText(act.label, act.code))
@@ -359,7 +358,7 @@ internal class SmartspaceActionSheetCoordinator(
         val activity = host.activity
         val matrix = QrCodeEncoder.encode(content)
         if (matrix == null) {
-            Toast.makeText(activity, "Text too long for QR code", Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, R.string.ws_text_too_long_for_qr_code, Toast.LENGTH_SHORT).show()
             return
         }
         val qrSize = activity.dp(220)
@@ -372,14 +371,14 @@ internal class SmartspaceActionSheetCoordinator(
         val img = ImageView(activity).apply {
             setImageBitmap(bmp)
             setBackgroundColor(android.graphics.Color.WHITE)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(host.activity.dp(8), host.activity.dp(8), host.activity.dp(8), host.activity.dp(8))
         }
         val preview = TextView(activity).apply {
             text = content
             textSize = 12f
             maxLines = 2
             gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, host.activity.dp(10), 0, 0)
         }
         container.addView(img, LinearLayout.LayoutParams(qrSize, qrSize))
         container.addView(preview)
@@ -390,7 +389,7 @@ internal class SmartspaceActionSheetCoordinator(
             .setNeutralButton("Copy") { _, _ ->
                 activity.getSystemService(ClipboardManager::class.java)
                     ?.setPrimaryClip(ClipData.newPlainText(title, content))
-                Toast.makeText(activity, "Copied", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, R.string.ws_copied, Toast.LENGTH_SHORT).show()
             }
             .create()
         dialog.setOnDismissListener {
@@ -510,7 +509,7 @@ internal class SmartspaceActionSheetCoordinator(
         val topBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(14), dp(14), dp(10))
+            setPadding(host.activity.dp(20), host.activity.dp(14), host.activity.dp(14), host.activity.dp(10))
         }
         val titleCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(TextView(activity).apply {
@@ -528,27 +527,27 @@ internal class SmartspaceActionSheetCoordinator(
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setTextColor(Color.argb(185, 255, 255, 255))
-                setPadding(0, dp(2), 0, 0)
+                setPadding(0, host.activity.dp(2), 0, 0)
             })
         }
         topBar.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(12)
+            marginEnd = host.activity.dp(12)
         })
 
         lateinit var dialogRef: Dialog
         val closeBtn = FrameLayout(activity).apply {
-            contentDescription = "Close pass viewer"
+            contentDescription = host.activity.getString(R.string.ws_close_pass_viewer)
             isClickable = true
             isFocusable = true
             background = OrbitUi.rippleCard(
                 fillColor = Color.argb(46, 255, 255, 255),
-                radiusPx = dp(24).toFloat(),
+                radiusPx = host.activity.dp(24).toFloat(),
                 palette = palette
             )
             addView(ImageView(activity).apply {
                 setImageDrawable(ContextCompat.getDrawable(activity, R.drawable.ic_close))
                 setColorFilter(Color.WHITE)
-            }, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            }, FrameLayout.LayoutParams(host.activity.dp(22), host.activity.dp(22), Gravity.CENTER))
             setOnClickListener {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 dialogRef.dismiss()
@@ -556,13 +555,13 @@ internal class SmartspaceActionSheetCoordinator(
         }
         topBar.addView(
             closeBtn,
-            LinearLayout.LayoutParams(dp(OrbitSpacing.MIN_TOUCH_DP), dp(OrbitSpacing.MIN_TOUCH_DP))
+            LinearLayout.LayoutParams(host.activity.dp(OrbitSpacing.MIN_TOUCH_DP), host.activity.dp(OrbitSpacing.MIN_TOUCH_DP))
         )
         root.addView(topBar)
 
         // 2. Center Stage (fills remaining height cleanly)
         val stage = FrameLayout(activity).apply {
-            setPadding(dp(16), dp(8), dp(16), dp(12))
+            setPadding(host.activity.dp(16), host.activity.dp(8), host.activity.dp(16), host.activity.dp(12))
         }
         val stageCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -577,11 +576,11 @@ internal class SmartspaceActionSheetCoordinator(
                 letterSpacing = 0.08f
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
-                setPadding(dp(12), dp(4), dp(12), dp(18))
+                setPadding(host.activity.dp(12), host.activity.dp(4), host.activity.dp(12), host.activity.dp(18))
             })
         }
 
-        val qrSize = dp(280)
+        val qrSize = host.activity.dp(280)
         var qrBitmap: Bitmap? = null
         if (!qrContent.isNullOrBlank()) {
             val matrix = QrCodeEncoder.encode(qrContent)
@@ -591,9 +590,9 @@ internal class SmartspaceActionSheetCoordinator(
         }
         val qrCard = if (qrBitmap != null) {
             FrameLayout(activity).apply {
-                setPadding(dp(16), dp(16), dp(16), dp(16))
+                setPadding(host.activity.dp(16), host.activity.dp(16), host.activity.dp(16), host.activity.dp(16))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(24).toFloat()
+                    cornerRadius = host.activity.dp(24).toFloat()
                     setColor(Color.WHITE)
                 }
                 addView(ImageView(activity).apply {
@@ -626,12 +625,12 @@ internal class SmartspaceActionSheetCoordinator(
                 passCardView?.visibility = View.VISIBLE
                 fullImageView?.visibility = View.GONE
                 passImageView?.setImageBitmap(cropped)
-                modeToggleBtn?.text = "Full Screen"
+                modeToggleBtn?.text = host.activity.getString(R.string.ws_full_screen)
             } else {
                 passCardView?.visibility = View.GONE
                 fullImageView?.visibility = if (full != null) View.VISIBLE else View.GONE
                 fullImageView?.setImageBitmap(full)
-                modeToggleBtn?.text = "Focus QR"
+                modeToggleBtn?.text = host.activity.getString(R.string.ws_focus_qr)
             }
             modeToggleBtn?.visibility = if (cropped != null) View.VISIBLE else View.GONE
         }
@@ -643,9 +642,9 @@ internal class SmartspaceActionSheetCoordinator(
             }
             passImageView = cropView
             val cropCard = FrameLayout(activity).apply {
-                setPadding(dp(16), dp(16), dp(16), dp(16))
+                setPadding(host.activity.dp(16), host.activity.dp(16), host.activity.dp(16), host.activity.dp(16))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(24).toFloat()
+                    cornerRadius = host.activity.dp(24).toFloat()
                     setColor(Color.WHITE)
                 }
                 visibility = View.GONE
@@ -661,8 +660,8 @@ internal class SmartspaceActionSheetCoordinator(
             passCardView = cropCard
             stageCol.addView(
                 cropCard,
-                LinearLayout.LayoutParams(dp(320), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (qrCard != null) topMargin = dp(14)
+                LinearLayout.LayoutParams(host.activity.dp(320), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (qrCard != null) topMargin = host.activity.dp(14)
                 }
             )
 
@@ -670,7 +669,7 @@ internal class SmartspaceActionSheetCoordinator(
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 outlineProvider = object : ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, dp(20).toFloat())
+                        outline.setRoundRect(0, 0, view.width, view.height, host.activity.dp(20).toFloat())
                     }
                 }
                 clipToOutline = true
@@ -684,7 +683,7 @@ internal class SmartspaceActionSheetCoordinator(
                     0,
                     1f
                 ).apply {
-                    if (qrCard != null) topMargin = dp(14)
+                    if (qrCard != null) topMargin = host.activity.dp(14)
                 }
             )
         }
@@ -703,7 +702,7 @@ internal class SmartspaceActionSheetCoordinator(
         val bottomBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(16))
+            setPadding(host.activity.dp(16), host.activity.dp(10), host.activity.dp(16), host.activity.dp(16))
         }
 
         fun makeBottomPill(label: String, primary: Boolean, onClick: () -> Unit): TextView {
@@ -713,13 +712,13 @@ internal class SmartspaceActionSheetCoordinator(
                 gravity = Gravity.CENTER
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                minHeight = dp(OrbitSpacing.MIN_TOUCH_DP)
+                minHeight = host.activity.dp(OrbitSpacing.MIN_TOUCH_DP)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(if (primary) palette.onPrimaryContainer else Color.WHITE)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(host.activity.dp(12), host.activity.dp(10), host.activity.dp(12), host.activity.dp(10))
                 background = OrbitUi.rippleCard(
                     fillColor = if (primary) palette.primaryContainer else Color.argb(46, 255, 255, 255),
-                    radiusPx = dp(OrbitRadii.PILL).toFloat(),
+                    radiusPx = host.activity.dp(OrbitRadii.PILL).toFloat(),
                     palette = palette
                 )
                 setOnClickListener {
@@ -762,7 +761,7 @@ internal class SmartspaceActionSheetCoordinator(
 
         barButtons.forEachIndexed { idx, btn ->
             bottomBar.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx < barButtons.lastIndex) marginEnd = dp(8)
+                if (idx < barButtons.lastIndex) marginEnd = host.activity.dp(8)
             })
         }
         root.addView(bottomBar)
@@ -829,14 +828,14 @@ internal class SmartspaceActionSheetCoordinator(
         val sheet = OrbitUi.createBottomSheet(
             context = activity,
             palette = palette,
-            title = "Recent Screenshot",
+            title = host.activity.getString(R.string.ws_recent_screenshot),
             subtitle = item.displayName
         ) { dialog, col ->
             val img = ImageView(activity).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 outlineProvider = object : ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
+                        outline.setRoundRect(0, 0, view.width, view.height, host.activity.dp(16).toFloat())
                     }
                 }
                 clipToOutline = true
@@ -862,8 +861,8 @@ internal class SmartspaceActionSheetCoordinator(
                     context = activity,
                     palette = palette,
                     iconRes = R.drawable.ic_qr_code,
-                    title = "Show Full Brightness",
-                    subtitle = "Instant max-brightness view for scanners & doors",
+                    title = host.activity.getString(R.string.ws_show_full_brightness),
+                    subtitle = host.activity.getString(R.string.ws_instant_max_brightness_view_for_scanners_doo),
                     pos = OrbitUi.SegmentPos.TOP,
                     tintPrimary = true
                 ) {
@@ -879,8 +878,8 @@ internal class SmartspaceActionSheetCoordinator(
                     context = activity,
                     palette = palette,
                     iconRes = R.drawable.ic_pin,
-                    title = "Save as Instant Place Pass",
-                    subtitle = "Auto-show when nearby or before Calendar events",
+                    title = host.activity.getString(R.string.ws_save_as_instant_place_pass),
+                    subtitle = host.activity.getString(R.string.ws_auto_show_when_nearby_or_before_calendar_eve),
                     pos = OrbitUi.SegmentPos.MIDDLE
                 ) {
                     dialog.dismiss()
@@ -892,7 +891,7 @@ internal class SmartspaceActionSheetCoordinator(
                     context = activity,
                     palette = palette,
                     iconRes = R.drawable.ic_copy,
-                    title = "Copy Screenshot",
+                    title = host.activity.getString(R.string.ws_copy_screenshot),
                     pos = OrbitUi.SegmentPos.MIDDLE
                 ) {
                     host.scope.launch {
@@ -913,7 +912,7 @@ internal class SmartspaceActionSheetCoordinator(
                     context = activity,
                     palette = palette,
                     iconRes = R.drawable.ic_share,
-                    title = "Share Screenshot",
+                    title = host.activity.getString(R.string.ws_share_screenshot),
                     pos = OrbitUi.SegmentPos.MIDDLE
                 ) {
                     host.scope.launch {
@@ -924,7 +923,7 @@ internal class SmartspaceActionSheetCoordinator(
                         if (shareUri != null) {
                             ShareHelper.shareImageUri(activity, shareUri)
                         } else {
-                            Toast.makeText(activity, "Unable to prepare share", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(activity, R.string.ws_unable_to_prepare_share, Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -934,8 +933,8 @@ internal class SmartspaceActionSheetCoordinator(
                     context = activity,
                     palette = palette,
                     iconRes = R.drawable.ic_delete,
-                    title = "Delete Screenshot",
-                    subtitle = "Clear screenshot from gallery",
+                    title = host.activity.getString(R.string.ws_delete_screenshot),
+                    subtitle = host.activity.getString(R.string.ws_clear_screenshot_from_gallery),
                     pos = OrbitUi.SegmentPos.BOTTOM,
                     bottomMarginDp = 0
                 ) {
@@ -946,7 +945,7 @@ internal class SmartspaceActionSheetCoordinator(
                         }
                         graph.screenshotRadarSource.onScreenshotDeleted(item.mediaId)
                         if (silentDeleted) {
-                            Toast.makeText(activity, "Screenshot deleted", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(activity, R.string.ws_screenshot_deleted, Toast.LENGTH_SHORT).show()
                         } else {
                             activity.startActivity(
                                 Intent(activity, ScreenshotDeleteActivity::class.java).apply {
@@ -971,7 +970,7 @@ internal class SmartspaceActionSheetCoordinator(
         val activity = host.activity
         val graph = host.graph
         val nameInput = EditText(activity).apply {
-            hint = "Place name (e.g. Ace Pickleball, Concert)"
+            hint = host.activity.getString(R.string.ws_place_name_e_g_ace_pickleball_concert)
             setText(defaultTitle.removeSuffix(".png").removeSuffix(".jpg"))
             isSingleLine = true
         }
@@ -1007,7 +1006,7 @@ internal class SmartspaceActionSheetCoordinator(
                         graph.smartspace.refreshPassiveLocation()
                         Toast.makeText(activity, "Saved Place Pass: $cleanName", Toast.LENGTH_SHORT).show()
                     } else {
-                        Toast.makeText(activity, "Failed to save pass image", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(activity, R.string.ws_failed_to_save_pass_image, Toast.LENGTH_SHORT).show()
                     }
                 }
             }

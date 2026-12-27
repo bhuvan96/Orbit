@@ -1,5 +1,6 @@
 package com.orbit.launcher.smartspace
 
+import com.orbit.launcher.ui.dp
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -37,7 +38,7 @@ import com.orbit.launcher.R
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PendingIntentHelper
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.max
@@ -101,7 +102,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         scrim.apply {
             setBackgroundColor(scrimTintColor())
             isClickable = true
-            contentDescription = "Close expanded notifications"
+            contentDescription = context.getString(R.string.ws_close_expanded_notifications)
             setOnClickListener { dismiss() }
         }
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -161,7 +162,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         )
 
         digestPill.apply {
-            text = "Digest"
+            text = context.getString(R.string.ws_digest)
             textSize = 11.8f
             gravity = Gravity.CENTER
             isDuplicateParentStateEnabled = true
@@ -173,7 +174,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             minimumHeight = dp(48)
             isClickable = true
             isFocusable = true
-            contentDescription = "Route this app to Quiet Digest in Feed"
+            contentDescription = context.getString(R.string.ws_route_this_app_to_quiet_digest_in_feed)
             addView(
                 digestPill,
                 LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
@@ -197,7 +198,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         )
 
         clearAllPill.apply {
-            text = "Clear all"
+            text = context.getString(R.string.ws_clear_all)
             textSize = 12.5f
             gravity = Gravity.CENTER
             isDuplicateParentStateEnabled = true
@@ -209,7 +210,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
             minimumHeight = dp(48)
             isClickable = true
             isFocusable = true
-            contentDescription = "Clear all notifications for this app"
+            contentDescription = context.getString(R.string.ws_clear_all_notifications_for_this_app)
             addView(
                 clearAllPill,
                 LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
@@ -809,7 +810,7 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
                         }
                     }
                     cm?.setPrimaryClip(clip)
-                    Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, R.string.ws_code_copied, Toast.LENGTH_SHORT).show()
                 }
             )
         }
@@ -932,11 +933,11 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
                     replyDrafts.remove(item.key)
                     hideKeyboard()
                     expandedReplyKey = null
-                    Toast.makeText(context, "Reply sent", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, R.string.ws_reply_sent, Toast.LENGTH_SHORT).show()
                     lastRenderedSignature = ""
                     updateSnapshot(OrbitNotificationListener.snapshot.value)
                 } else {
-                    Toast.makeText(context, "Reply action unavailable", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, R.string.ws_reply_action_unavailable, Toast.LENGTH_SHORT).show()
                 }
             }
             input.setOnEditorActionListener { _, actionId, _ ->
@@ -1089,5 +1090,4 @@ class SmartspaceNotificationExpansionOverlay(context: Context) : FrameLayout(con
         }
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

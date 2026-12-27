@@ -1,5 +1,6 @@
 package com.orbit.launcher.widgets
 
+import com.orbit.launcher.ui.dp
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Bitmap
@@ -36,8 +37,8 @@ object WidgetPickerSheet {
     fun renderPreviewBitmap(
         context: Context,
         info: AppWidgetProviderInfo,
-        widthPx: Int = dp(context, 220),
-        heightPx: Int = dp(context, 140)
+        widthPx: Int = context.dp(220),
+        heightPx: Int = context.dp(140)
     ): Bitmap? {
         return runCatching {
             val stage = FrameLayout(context)
@@ -95,5 +96,4 @@ object WidgetPickerSheet {
     }
 
     private const val LayoutParamsMatch = ViewGroup.LayoutParams.MATCH_PARENT
-    private fun dp(context: Context, v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
 }

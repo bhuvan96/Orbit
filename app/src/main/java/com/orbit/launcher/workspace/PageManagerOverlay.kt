@@ -1,5 +1,7 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.R
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -18,7 +20,7 @@ import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WorkspaceItem
 import kotlin.math.roundToInt
@@ -80,19 +82,19 @@ class PageManagerOverlay @JvmOverloads constructor(
             orientation = LinearLayout.VERTICAL
         }
         titleView.apply {
-            text = "Home Screens"
+            text = context.getString(R.string.ws_home_screens)
             textSize = 22f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         subtitleView.apply {
-            text = "Tap a screen to jump, reorder, or choose your main Home screen"
+            text = context.getString(R.string.ws_tap_a_screen_to_jump_reorder_or_choose_your)
             textSize = 12.5f
         }
         titleStack.addView(titleView)
         titleStack.addView(subtitleView)
 
         doneBtn.apply {
-            text = "Done"
+            text = context.getString(R.string.ws_done)
             textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
@@ -333,7 +335,7 @@ class PageManagerOverlay @JvmOverloads constructor(
 
         if (!isPrimary) {
             val makePrimaryBtn = TextView(context).apply {
-                text = "Set Main"
+                text = context.getString(R.string.ws_set_main)
                 textSize = 11.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onPrimaryContainer)
@@ -508,7 +510,7 @@ class PageManagerOverlay @JvmOverloads constructor(
                 gravity = Gravity.CENTER
             })
             addView(TextView(context).apply {
-                text = "Add Screen"
+                text = context.getString(R.string.ws_add_screen)
                 textSize = 14f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onSurface)
@@ -554,5 +556,4 @@ class PageManagerOverlay @JvmOverloads constructor(
         }
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

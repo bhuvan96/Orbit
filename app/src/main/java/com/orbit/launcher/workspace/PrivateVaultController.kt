@@ -32,7 +32,7 @@ import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitStore
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import kotlin.math.roundToInt
 
 /**
@@ -51,9 +51,7 @@ class PrivateVaultController(
     private val iconPipeline: IconPipeline,
     private val paletteProvider: () -> OrbitPalette,
     private val appsProvider: () -> List<AppEntry>,
-    private val onLaunchApp: (AppEntry, View?) -> Unit,
-    private val canAddItemsProvider: () -> Boolean = { true },
-    private val onProUpgradeRequired: (() -> Unit)? = null
+    private val onLaunchApp: (AppEntry, View?) -> Unit
 ) {
 
     private var activeDialog: Dialog? = null
@@ -144,16 +142,11 @@ class PrivateVaultController(
         lateinit var hiddenAppsContainer: LinearLayout
         lateinit var privateNotesContainer: LinearLayout
 
-        val canAddItems = canAddItemsProvider()
         val sheet = OrbitUi.createBottomSheet(
             context = activity,
             palette = palette,
-            title = "Private Vault",
-            subtitle = if (canAddItems) {
-                "Auto-locks when you leave Orbit"
-            } else {
-                "Existing items stay accessible • Orbit Pro unlocks adding new items"
-            }
+            title = activity.getString(R.string.ws_private_vault),
+            subtitle = activity.getString(R.string.ws_auto_locks_when_you_leave_orbit)
         ) { dialog, col ->
             // ---- Section 1: Hidden Apps ----
             val appsHeaderRow = LinearLayout(activity).apply {
@@ -161,7 +154,7 @@ class PrivateVaultController(
                 gravity = Gravity.CENTER_VERTICAL
             }
             val appsHeader = TextView(activity).apply {
-                text = "HIDDEN APPS"
+                text = activity.getString(R.string.ws_hidden_apps)
                 textSize = 11.5f
                 letterSpacing = 0.08f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -174,16 +167,11 @@ class PrivateVaultController(
             val hideAppWrap = makePillButton(
                 context = activity,
                 palette = palette,
-                label = if (canAddItems) "+ Hide App" else "PRO • Hide",
+                label = "+ Hide App",
                 bgColor = palette.primaryContainer,
                 textColor = palette.onPrimaryContainer,
                 contentDesc = "Add an app to Private Vault"
             ) {
-                if (!canAddItemsProvider()) {
-                    dialog.dismiss()
-                    onProUpgradeRequired?.invoke()
-                    return@makePillButton
-                }
                 showHideAppPicker(palette) { renderVault() }
             }
             appsHeaderRow.addView(hideAppWrap, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)))
@@ -206,7 +194,7 @@ class PrivateVaultController(
 
             // ---- Section 2: Private Notes ----
             val notesHeader = TextView(activity).apply {
-                text = "PRIVATE NOTES"
+                text = activity.getString(R.string.ws_private_notes)
                 textSize = 11.5f
                 letterSpacing = 0.08f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -224,7 +212,7 @@ class PrivateVaultController(
                 gravity = Gravity.CENTER_VERTICAL
             }
             val noteInput = EditText(activity).apply {
-                hint = "Add private note (hidden from Feed & Search)…"
+                hint = activity.getString(R.string.ws_add_private_note_hidden_from_feed_search)
                 textSize = 13.5f
                 maxLines = 3
                 inputType = InputType.TYPE_CLASS_TEXT or
@@ -244,16 +232,11 @@ class PrivateVaultController(
             val addNoteBtn = makePillButton(
                 context = activity,
                 palette = palette,
-                label = if (canAddItems) "Save" else "Pro",
+                label = "Save",
                 bgColor = palette.primaryContainer,
                 textColor = palette.onPrimaryContainer,
                 contentDesc = "Save private note"
             ) {
-                if (!canAddItemsProvider()) {
-                    dialog.dismiss()
-                    onProUpgradeRequired?.invoke()
-                    return@makePillButton
-                }
                 val text = noteInput.text?.toString()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
                     store.addQuickNote(text = text, isTask = false, isPrivate = true)
@@ -351,7 +334,7 @@ class PrivateVaultController(
                 val privateNotes = store.notes.value.filter { it.isPrivate }
                 if (privateNotes.isEmpty()) {
                     privateNotesContainer.addView(TextView(activity).apply {
-                        text = "No private notes yet. Notes saved here never appear in Feed or Search."
+                        text = activity.getString(R.string.ws_no_private_notes_yet_notes_saved_here_never)
                         textSize = 13f
                         setTextColor(palette.onSurfaceVariant)
                         setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -371,7 +354,7 @@ class PrivateVaultController(
                                     }
                                 }
                                 activity.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
-                                Toast.makeText(activity, "Copied privately", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(activity, R.string.ws_copied_privately, Toast.LENGTH_SHORT).show()
                             }
                         }
                         val textView = TextView(activity).apply {
@@ -390,7 +373,7 @@ class PrivateVaultController(
                             contentDesc = "Move note out of Private Vault"
                         ) {
                             store.setNotePrivate(note.id, false)
-                            Toast.makeText(activity, "Moved to Feed Notes", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(activity, R.string.ws_moved_to_feed_notes, Toast.LENGTH_SHORT).show()
                             renderVault()
                         }
                         val delWrap = FrameLayout(activity).apply {
@@ -398,7 +381,7 @@ class PrivateVaultController(
                             minimumHeight = dp(48)
                             isClickable = true
                             isFocusable = true
-                            contentDescription = "Delete private note"
+                            contentDescription = activity.getString(R.string.ws_delete_private_note)
                             setOnClickListener {
                                 OrbitUi.haptic(it, HapticPreset.TICK)
                                 store.deleteNote(note.id)
@@ -449,7 +432,7 @@ class PrivateVaultController(
             .sortedBy { it.label.lowercase() }
 
         if (candidates.isEmpty()) {
-            Toast.makeText(activity, "All apps are already hidden", Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, R.string.ws_all_apps_are_already_hidden, Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -457,8 +440,8 @@ class PrivateVaultController(
         val picker = OrbitUi.createBottomSheet(
             context = activity,
             palette = palette,
-            title = "Hide App in Vault",
-            subtitle = "Hidden apps are removed from Drawer and Search"
+            title = activity.getString(R.string.ws_hide_app_in_vault),
+            subtitle = activity.getString(R.string.ws_hidden_apps_are_removed_from_drawer_and_sear)
         ) { dialog, col ->
             for (entry in candidates) {
                 val row = LinearLayout(activity).apply {

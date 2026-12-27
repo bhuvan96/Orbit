@@ -23,7 +23,7 @@ import com.orbit.launcher.apps.ProfileKind
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.ShareHelper
 import com.orbit.launcher.core.WorkspaceItem
 import java.util.concurrent.Executors
@@ -214,8 +214,8 @@ object AppActionMenu {
                     context = context,
                     palette = palette,
                     iconRes = R.drawable.ic_timer,
-                    title = "Keep Active…",
-                    subtitle = "Timed presence with Pocket Shield & micro-scroll",
+                    title = context.getString(R.string.ws_keep_active),
+                    subtitle = context.getString(R.string.ws_timed_presence_with_pocket_shield_micro_scro),
                     pos = OrbitUi.SegmentPos.SINGLE,
                     tintPrimary = true,
                     showChevron = true,
@@ -260,7 +260,7 @@ object AppActionMenu {
                         palette = palette,
                         iconRes = R.drawable.ic_sparkle,
                         title = label,
-                        subtitle = "App shortcut",
+                        subtitle = context.getString(R.string.ws_app_shortcut),
                         pos = OrbitUi.SegmentPos.forIndex(idx, valid.size),
                         tintPrimary = true,
                         bottomMarginDp = if (idx < valid.lastIndex) 2 else 0
@@ -270,7 +270,7 @@ object AppActionMenu {
                     }
                     if (onPinShortcut != null) {
                         val pinChip = TextView(context).apply {
-                            text = "Pin"
+                            text = context.getString(R.string.ws_pin)
                             textSize = 12f
                             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                             setTextColor(palette.onPrimaryContainer)
@@ -320,14 +320,14 @@ object AppActionMenu {
             context = context,
             palette = palette,
             title = "Customize ${entry.label}",
-            subtitle = "Focus, widgets & placement"
+            subtitle = context.getString(R.string.ws_focus_widgets_placement)
         ) { sheet, root ->
             val actions = ArrayList<ActionSpec>()
             val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
             actions += ActionSpec(
                 iconRes = R.drawable.ic_widgets,
                 title = if (hasPopup) "Change Pop-up Widget" else "Bind Swipe-Up Pop-up Widget",
-                subtitle = "Swipe up on icon to peek widget",
+                subtitle = context.getString(R.string.ws_swipe_up_on_icon_to_peek_widget),
                 tintPrimary = !hasPopup
             ) {
                 sheet.dismiss()
@@ -336,7 +336,7 @@ object AppActionMenu {
             if (hasPopup) {
                 actions += ActionSpec(
                     iconRes = R.drawable.ic_close,
-                    title = "Remove Pop-up Widget",
+                    title = context.getString(R.string.ws_remove_pop_up_widget),
                     subtitle = null,
                     tintPrimary = false
                 ) {
@@ -358,7 +358,7 @@ object AppActionMenu {
             if (isInDock && onRemoveFromDock != null) {
                 actions += ActionSpec(
                     iconRes = R.drawable.ic_delete,
-                    title = "Remove from Dock",
+                    title = context.getString(R.string.ws_remove_from_dock),
                     subtitle = null,
                     tintPrimary = false
                 ) {
@@ -368,7 +368,7 @@ object AppActionMenu {
             } else if (!isInDock) {
                 actions += ActionSpec(
                     iconRes = R.drawable.ic_apps,
-                    title = "Pin to Dock",
+                    title = context.getString(R.string.ws_pin_to_dock),
                     subtitle = null,
                     tintPrimary = false
                 ) {
@@ -379,8 +379,8 @@ object AppActionMenu {
             if (isOnHome && homePageCount > 1 && onMoveToPage != null) {
                 actions += ActionSpec(
                     iconRes = R.drawable.ic_apps,
-                    title = "Move to Another Screen",
-                    subtitle = "Choose target home screen",
+                    title = context.getString(R.string.ws_move_to_another_screen),
+                    subtitle = context.getString(R.string.ws_choose_target_home_screen),
                     tintPrimary = false,
                     showChevron = true
                 ) {
@@ -390,8 +390,8 @@ object AppActionMenu {
             }
             actions += ActionSpec(
                 iconRes = R.drawable.ic_share,
-                title = "Share App",
-                subtitle = "Share Play Store link",
+                title = context.getString(R.string.ws_share_app),
+                subtitle = context.getString(R.string.ws_share_play_store_link),
                 tintPrimary = false
             ) {
                 sheet.dismiss()
@@ -399,7 +399,7 @@ object AppActionMenu {
             }
             actions += ActionSpec(
                 iconRes = R.drawable.ic_visibility_off,
-                title = "Hide from Drawer",
+                title = context.getString(R.string.ws_hide_from_drawer),
                 subtitle = null,
                 tintPrimary = false
             ) {
@@ -497,7 +497,7 @@ object AppActionMenu {
             context = context,
             palette = palette,
             title = "Move ${entry.label}",
-            subtitle = "Select destination home screen"
+            subtitle = context.getString(R.string.ws_select_destination_home_screen)
         ) { sheet, col ->
             targets.forEachIndexed { idx, targetIdx ->
                 col.addView(

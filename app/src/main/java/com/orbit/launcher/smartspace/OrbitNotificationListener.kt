@@ -3,21 +3,17 @@ package com.orbit.launcher.smartspace
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Person
 import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.os.UserHandle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import java.util.Calendar
-import java.util.TimeZone
 import com.orbit.launcher.core.LiveProgressInfo
 import com.orbit.launcher.core.LiveUpdatesParser
 import kotlinx.coroutines.CoroutineScope
@@ -32,7 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
-import java.lang.reflect.Method
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
 enum class NotificationPriority {
@@ -230,7 +226,7 @@ class OrbitNotificationListener : NotificationListenerService() {
             onCallNotificationDetected?.invoke(sbn.packageName)
         }
 
-        // Pixel ambient "Now Playing" from Android System Intelligence
+        // Ambient "Now Playing" from Android System Intelligence
         if (sbn.packageName == PIXEL_ASI_PACKAGE && (title.isNotEmpty() || text.isNotEmpty())) {
             val chanLower = channel.lowercase()
             if (chanLower.contains("music") || chanLower.contains("ambient") || title.contains("•") || text.contains("by ")) {
@@ -245,7 +241,9 @@ class OrbitNotificationListener : NotificationListenerService() {
 
     private fun rebuildSnapshot(rankingMap: RankingMap? = null) {
         activeListener = WeakReference(this)
-        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        val active = com.orbit.launcher.core.OrbitLog.runLogged("NotifListener", "activeNotifications") {
+            activeNotifications
+        }.getOrNull() ?: return
         val map = rankingMap ?: runCatching { currentRanking }.getOrNull()
         val reusableRanking = Ranking()
         val counts = HashMap<String, Int>()
@@ -269,7 +267,7 @@ class OrbitNotificationListener : NotificationListenerService() {
             if (sbn.isOngoing) continue
             val n = sbn.notification
             if ((n.flags and Notification.FLAG_GROUP_SUMMARY) == 0) {
-                groupsWithChildren += groupBucketId(sbn)
+                groupsWithChildren += NotificationSummaryBuilder.groupBucketId(sbn)
             }
         }
 
@@ -288,7 +286,7 @@ class OrbitNotificationListener : NotificationListenerService() {
                 if (!osSummary.isNullOrBlank()) {
                     pkgSummaries.putIfAbsent(sbn.packageName, osSummary)
                 }
-                if (groupBucketId(sbn) in groupsWithChildren) {
+                if (NotificationSummaryBuilder.groupBucketId(sbn) in groupsWithChildren) {
                     continue
                 }
             }
@@ -312,8 +310,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                 )
                 val canCheckOngoingDomain = !isCallOrMeeting &&
                     !template.contains("MediaStyle", ignoreCase = true) &&
-                    sbn.packageName !in systemNoisePackages &&
-                    !isOngoingNoiseChannel(channelId) &&
+                    sbn.packageName !in NotificationClassifier.systemNoisePackages &&
+                    !NotificationClassifier.isOngoingNoiseChannel(channelId) &&
                     (title.isNotEmpty() || text.isNotEmpty())
                 val preDetectedOngoingDomain = if (canCheckOngoingDomain) {
                     LiveActivityClassifier.detectDomainKind(
@@ -340,8 +338,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                 ) {
                     val isTimer = n.category == Notification.CATEGORY_STOPWATCH ||
                         n.category == Notification.CATEGORY_ALARM ||
-                        sbn.packageName in clockPackages
-                    val isSports = sbn.packageName in sportsPackages
+                        sbn.packageName in NotificationClassifier.clockPackages
+                    val isSports = sbn.packageName in NotificationClassifier.sportsPackages
                     val classified = LiveActivityClassifier.classify(
                         packageName = sbn.packageName,
                         channelId = channelId,
@@ -540,7 +538,10 @@ class OrbitNotificationListener : NotificationListenerService() {
     companion object {
         private const val RECENT_DISMISS_TTL_MS = 2500L
         private const val PIXEL_ASI_PACKAGE = "com.google.android.as"
-        internal const val NAV_CAPTURE_THROTTLE_MS = 20_000L
+        internal const val NAV_CAPTURE_THROTTLE_MS = NotificationSummaryBuilder.NAV_CAPTURE_THROTTLE_MS
+        internal const val REBIND_DEBOUNCE_MS: Long = NotificationSummaryBuilder.REBIND_DEBOUNCE_MS
+        const val FLAG_PROMOTED_ONGOING = NotificationClassifier.FLAG_PROMOTED_ONGOING
+
         private val NAV_PACKAGES = setOf(
             "com.google.android.apps.maps",
             "com.waze"
@@ -559,18 +560,34 @@ class OrbitNotificationListener : NotificationListenerService() {
         @Volatile
         private var lastNavTitle: String = ""
 
-        internal fun shouldRecordNavMemoryUpdate(
-            prevTitle: String?,
-            newTitle: String,
-            prevCapturedAtMs: Long,
-            nowMs: Long
-        ): Boolean {
-            if (prevCapturedAtMs <= 0L) return true
-            if ((nowMs - prevCapturedAtMs) >= NAV_CAPTURE_THROTTLE_MS) return true
-            val prevClean = prevTitle?.trim().orEmpty()
-            val newClean = newTitle.trim()
-            return newClean.isNotEmpty() && !newClean.equals(prevClean, ignoreCase = true)
-        }
+        @Volatile
+        private var ambientSong: NowPlayingSong? = null
+
+        @Volatile
+        var onCallNotificationDetected: ((String) -> Unit)? = null
+
+        private data class ReplyActionHolder(
+            val actionIntent: PendingIntent,
+            val remoteInput: RemoteInput,
+            val resultKey: String,
+            val label: String
+        )
+
+        private val labelCache = ConcurrentHashMap<String, String>()
+        private val recentlyDismissedKeys = ConcurrentHashMap<String, Long>()
+        private val replyActionCache = ConcurrentHashMap<String, ReplyActionHolder>()
+
+        @Volatile
+        private var activeListener: WeakReference<OrbitNotificationListener>? = null
+
+        @Volatile
+        private var lastRebindAttemptMs: Long = 0L
+
+        @Volatile
+        private var uiActive: Boolean = false
+
+        @Volatile
+        private var snapshotDirtyWhileBackground: Boolean = false
 
         private fun captureNavigationDestination(sbn: StatusBarNotification) {
             val n = sbn.notification ?: return
@@ -605,23 +622,6 @@ class OrbitNotificationListener : NotificationListenerService() {
             }
         }
 
-        @Volatile
-        private var ambientSong: NowPlayingSong? = null
-
-        @Volatile
-        var onCallNotificationDetected: ((String) -> Unit)? = null
-
-        private data class ReplyActionHolder(
-            val actionIntent: PendingIntent,
-            val remoteInput: RemoteInput,
-            val resultKey: String,
-            val label: String
-        )
-
-        private val labelCache = ConcurrentHashMap<String, String>()
-        private val recentlyDismissedKeys = ConcurrentHashMap<String, Long>()
-        private val replyActionCache = ConcurrentHashMap<String, ReplyActionHolder>()
-
         private fun extractReplyAction(notification: Notification): ReplyActionHolder? {
             val actions = notification.actions ?: return null
             for (action in actions) {
@@ -643,32 +643,26 @@ class OrbitNotificationListener : NotificationListenerService() {
             return null
         }
 
-        @Volatile
-        private var activeListener: WeakReference<OrbitNotificationListener>? = null
-
-        @Volatile
-        private var lastRebindAttemptMs: Long = 0L
-
-        internal const val REBIND_DEBOUNCE_MS: Long = 60_000L
-
-        @Volatile
-        private var uiActive: Boolean = false
-
-        @Volatile
-        private var snapshotDirtyWhileBackground: Boolean = false
-
         fun isConnected(): Boolean = activeListener?.get() != null
+
+        internal fun shouldRecordNavMemoryUpdate(
+            prevTitle: String?,
+            newTitle: String,
+            prevCapturedAtMs: Long,
+            nowMs: Long
+        ): Boolean = NotificationSummaryBuilder.shouldRecordNavMemoryUpdate(prevTitle, newTitle, prevCapturedAtMs, nowMs)
 
         internal fun shouldRequestRebind(
             isNotificationAccessEnabled: Boolean,
             isListenerConnected: Boolean,
             lastAttemptMs: Long,
             nowMs: Long
-        ): Boolean {
-            if (!isNotificationAccessEnabled || isListenerConnected) return false
-            if (lastAttemptMs > 0L && (nowMs - lastAttemptMs) < REBIND_DEBOUNCE_MS) return false
-            return true
-        }
+        ): Boolean = NotificationSummaryBuilder.shouldRequestRebind(
+            isNotificationAccessEnabled,
+            isListenerConnected,
+            lastAttemptMs,
+            nowMs
+        )
 
         /**
          * OEM-resilient NotificationListenerService recovery (Samsung One UI, Xiaomi HyperOS,
@@ -706,78 +700,17 @@ class OrbitNotificationListener : NotificationListenerService() {
             }
         }
 
-        internal fun removeAllFromSnapshot(current: NotificationSnapshot, keys: Set<String>): NotificationSnapshot {
-            if (keys.isEmpty()) return current
-            val removed = ArrayList<ActiveNotificationItem>()
-            val remaining = ArrayList<ActiveNotificationItem>(current.notifications.size)
-            for (item in current.notifications) {
-                if (item.key in keys) removed += item else remaining += item
-            }
-            val removedLive = ArrayList<LiveActivityItem>()
-            val remainingLive = ArrayList<LiveActivityItem>(current.liveActivities.size)
-            for (live in current.liveActivities) {
-                if (live.key in keys) removedLive += live else remainingLive += live
-            }
-            if (removed.isEmpty() && removedLive.isEmpty()) return current
-
-            val updatedCounts = HashMap(current.badgeCounts)
-            for (item in removed) {
-                val prevCount = updatedCounts[item.packageName] ?: 0
-                if (prevCount <= 1) {
-                    updatedCounts.remove(item.packageName)
-                } else {
-                    updatedCounts[item.packageName] = prevCount - 1
-                }
-            }
-            for (live in removedLive) {
-                if (!live.isOngoing) {
-                    val prevCount = updatedCounts[live.packageName] ?: 0
-                    if (prevCount <= 1) {
-                        updatedCounts.remove(live.packageName)
-                    } else {
-                        updatedCounts[live.packageName] = prevCount - 1
-                    }
-                }
-            }
-
-            val remainingPackages = remaining.mapTo(HashSet()) { it.packageName }
-            val updatedSummaries = current.packageSystemSummaries.filterKeys { it in remainingPackages }
-
-            return current.copy(
-                badgeCounts = updatedCounts,
-                notifications = remaining,
-                liveActivities = remainingLive,
-                packageSystemSummaries = updatedSummaries
-            )
-        }
+        internal fun removeAllFromSnapshot(current: NotificationSnapshot, keys: Set<String>): NotificationSnapshot =
+            NotificationSummaryBuilder.removeAllFromSnapshot(current, keys)
 
         internal fun removeFromSnapshot(current: NotificationSnapshot, key: String): NotificationSnapshot =
-            removeAllFromSnapshot(current, setOf(key))
+            NotificationSummaryBuilder.removeAllFromSnapshot(current, setOf(key))
 
         internal fun collectDismissKeysForPackage(
             current: NotificationSnapshot,
             packageName: String,
             fallbackKey: String? = null
-        ): Set<String> {
-            val out = LinkedHashSet<String>()
-            if (packageName.isNotBlank()) {
-                for (item in current.notifications) {
-                    if (item.packageName == packageName &&
-                        (item.autoCancel || item.isClearable) &&
-                        item.key.isNotBlank()
-                    ) {
-                        out += item.key
-                    }
-                }
-            }
-            if (!fallbackKey.isNullOrBlank()) {
-                val matched = current.notifications.firstOrNull { it.key == fallbackKey }
-                if (matched == null || matched.autoCancel || matched.isClearable) {
-                    out += fallbackKey
-                }
-            }
-            return out
-        }
+        ): Set<String> = NotificationSummaryBuilder.collectDismissKeysForPackage(current, packageName, fallbackKey)
 
         fun dismissPackageNotifications(packageName: String, fallbackKey: String? = null) {
             val keys = collectDismissKeysForPackage(_snapshot.value, packageName, fallbackKey)
@@ -870,129 +803,33 @@ class OrbitNotificationListener : NotificationListenerService() {
             return true
         }
 
-        /**
-         * Computes the duration until 8:00 PM tonight (or 9:00 AM tomorrow if already past 7:30 PM).
-         */
         fun computeTonightSnoozeMs(
             nowMs: Long,
             timeZone: TimeZone = TimeZone.getDefault()
-        ): Long {
-            val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
-            val evening = Calendar.getInstance(timeZone).apply {
-                timeInMillis = nowMs
-                set(Calendar.HOUR_OF_DAY, 20)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            val minGapMs = 30L * 60L * 1000L
-            val targetMs = if (evening.timeInMillis - nowMs >= minGapMs) {
-                evening.timeInMillis
-            } else {
-                cal.apply {
-                    add(Calendar.DAY_OF_YEAR, 1)
-                    set(Calendar.HOUR_OF_DAY, 9)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-            }
-            return (targetMs - nowMs).coerceIn(15L * 60L * 1000L, 16L * 60L * 60L * 1000L)
+        ): Long = NotificationSummaryBuilder.computeTonightSnoozeMs(nowMs, timeZone)
+
+        internal fun prettifyPackageName(pkg: String): String =
+            NotificationSummaryBuilder.prettifyPackageName(pkg)
+
+        internal fun extractShortCriticalText(notification: Notification): String? =
+            NotificationSummaryBuilder.extractShortCriticalText(notification)
+
+        internal fun extractSummarization(ranking: Ranking): String? =
+            NotificationSummaryBuilder.extractSummarization(ranking)
+
+        internal fun extractTitleAndText(extras: Bundle?): Pair<String, String> {
+            val content = extractNotificationContent(extras, null)
+            return content.title to content.text
         }
 
-        internal fun prettifyPackageName(pkg: String): String {
-            val segment = pkg.substringAfterLast('.').trim()
-            if (segment.isEmpty()) return pkg
-            return segment.split('_', '-')
-                .filter { it.isNotBlank() }
-                .joinToString(" ") { part ->
-                    part.replaceFirstChar { ch ->
-                        if (ch.isLowerCase()) ch.titlecase() else ch.toString()
-                    }
-                }
-                .ifBlank { pkg }
-        }
+        internal fun extractNotificationContent(
+            extras: Bundle?,
+            actions: Array<Notification.Action>? = null
+        ): NotificationSummaryBuilder.ExtractedNotificationContent =
+            NotificationSummaryBuilder.extractNotificationContent(extras, actions)
 
-        private const val OTP_TTL_MS_UNUSED = 0L
-        const val FLAG_PROMOTED_ONGOING = 0x00010000
-
-        private val getShortCriticalTextMethod: Method? by lazy {
-            if (Build.VERSION.SDK_INT < 36) return@lazy null
-            runCatching {
-                Notification::class.java.getMethod("getShortCriticalText")
-            }.getOrNull()
-        }
-
-        internal fun extractShortCriticalText(notification: Notification): String? {
-            val method = getShortCriticalTextMethod ?: return null
-            return runCatching {
-                (method.invoke(notification) as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            }.getOrNull()
-        }
-
-        private val sportsPackages = setOf(
-            "com.cricbuzz.android",
-            "com.july.cricinfo",
-            "com.espn.score_center",
-            "in.startv.hotstar",
-            "com.jio.media.ondemand",
-            "com.willow.tv"
-        )
-        private val clockPackages = setOf(
-            "com.google.android.deskclock",
-            "com.android.deskclock",
-            "com.sec.android.app.clockpackage",
-            "com.oneplus.deskclock"
-        )
-        private val conferencingPackages = setOf(
-            "com.cisco.wx2.android",
-            "com.cisco.wx2",
-            "com.cisco.webex.meetings",
-            "com.cisco.webex.teams",
-            "us.zoom.videomeetings",
-            "com.microsoft.teams",
-            "com.google.android.apps.tachyon",
-            "com.google.android.apps.meetings",
-            "com.slack",
-            "com.discord",
-            "com.whatsapp",
-            "com.whatsapp.w4b",
-            "org.thoughtcrime.securesms",
-            "org.telegram.messenger",
-            "org.telegram.messenger.web",
-            "com.ringcentral.android",
-            "com.gotomeeting",
-            "com.skype.raider"
-        )
-        private val systemNoisePackages = setOf(
-            "android",
-            "com.android.systemui",
-            "com.android.vending",
-            "com.google.android.gms"
-        )
-        private val scorePattern = Regex("""\b\d{1,3}/\d{1,2}\b|\b\d{1,3}-\d{1,2}\b""")
-
-        private fun isOngoingNoiseChannel(channelId: String): Boolean {
-            val chanLower = channelId.lowercase()
-            return chanLower.contains("vpn") ||
-                chanLower.contains("charging") ||
-                chanLower.contains("battery") ||
-                chanLower.contains("usb") ||
-                chanLower == "ime" ||
-                chanLower.startsWith("ime_") ||
-                chanLower.endsWith("_ime") ||
-                chanLower.contains("input_method") ||
-                chanLower.contains("keyboard") ||
-                chanLower.contains("foreground_service") ||
-                chanLower.contains("download")
-        }
-
-        internal fun isConferencingPackage(packageName: String): Boolean {
-            val lower = packageName.lowercase()
-            return lower in conferencingPackages ||
-                lower.startsWith("com.cisco.wx2") ||
-                lower.startsWith("com.cisco.webex")
-        }
+        internal fun isConferencingPackage(packageName: String): Boolean =
+            NotificationClassifier.isConferencingPackage(packageName)
 
         internal fun isActiveMeetingOrCallNotification(
             packageName: String,
@@ -1001,70 +838,9 @@ class OrbitNotificationListener : NotificationListenerService() {
             template: String,
             title: String,
             text: String
-        ): Boolean {
-            if (title.isBlank() && text.isBlank()) return false
-            if (packageName in systemNoisePackages) return false
-            if (template.contains("MediaStyle", ignoreCase = true)) return false
-
-            val catLower = category.lowercase()
-            if (catLower == Notification.CATEGORY_CALL || template.contains("CallStyle", ignoreCase = true)) {
-                return true
-            }
-
-            val chanLower = channelId.lowercase()
-            val combined = "$title $text".lowercase()
-            val hasExplicitReturnPhrase = combined.contains("return to call") ||
-                combined.contains("return to meeting") ||
-                combined.contains("tap to return") ||
-                combined.contains("ongoing call") ||
-                combined.contains("call in progress") ||
-                combined.contains("in a meeting") ||
-                combined.contains("active meeting") ||
-                combined.contains("meeting in progress")
-            if (hasExplicitReturnPhrase) {
-                return true
-            }
-
-            if (isConferencingPackage(packageName)) {
-                val hasActiveMeetingText = combined.contains("meeting") ||
-                    combined.contains("in a call") ||
-                    combined.contains("active call") ||
-                    combined.contains("video call") ||
-                    combined.contains("audio call") ||
-                    combined.contains("huddle") ||
-                    combined.contains("voice connected") ||
-                    combined.contains("sharing screen") ||
-                    combined.contains("screen share") ||
-                    combined.contains("on hold") ||
-                    combined.contains("call muted") ||
-                    combined.contains("speaking")
-                if (hasActiveMeetingText) {
-                    return true
-                }
-                val isNonCallNoiseChannel = chanLower.contains("vpn") ||
-                    chanLower.contains("charging") ||
-                    chanLower.contains("battery") ||
-                    chanLower.contains("usb") ||
-                    chanLower.contains("download") ||
-                    chanLower.contains("sync") ||
-                    chanLower.contains("backup") ||
-                    chanLower.contains("push") ||
-                    chanLower.contains("keepalive")
-                if (!isNonCallNoiseChannel && (
-                        chanLower.contains("call") ||
-                            chanLower.contains("meeting") ||
-                            chanLower.contains("conference") ||
-                            chanLower.contains("huddle") ||
-                            chanLower.contains("voice") ||
-                            chanLower.contains("screenshare") ||
-                            chanLower.contains("screen_share")
-                        )
-                ) {
-                    return true
-                }
-            }
-            return false
-        }
+        ): Boolean = NotificationClassifier.isActiveMeetingOrCallNotification(
+            packageName, category, channelId, template, title, text
+        )
 
         internal fun isLiveActivityNotification(
             packageName: String,
@@ -1076,254 +852,9 @@ class OrbitNotificationListener : NotificationListenerService() {
             flags: Int,
             shortCriticalText: String?,
             skipDomainCheck: Boolean = false
-        ): Boolean {
-            if (title.isBlank() && text.isBlank() && shortCriticalText.isNullOrBlank()) return false
-            if (template.contains("MediaStyle", ignoreCase = true)) return false
-            if (packageName in systemNoisePackages) return false
-
-            // Check active calls/meetings BEFORE the generic foreground_service filter
-            // because apps like Webex/Zoom/Teams often post active meetings on foreground-service channels.
-            if (isActiveMeetingOrCallNotification(
-                    packageName = packageName,
-                    category = category,
-                    channelId = channelId,
-                    template = template,
-                    title = title,
-                    text = text
-                )
-            ) {
-                return true
-            }
-
-            if (isOngoingNoiseChannel(channelId)) {
-                return false
-            }
-            val chanLower = channelId.lowercase()
-
-            if ((flags and FLAG_PROMOTED_ONGOING) != 0 ||
-                !shortCriticalText.isNullOrBlank() ||
-                template.contains("ProgressStyle", ignoreCase = true)
-            ) {
-                return true
-            }
-            if (packageName in sportsPackages) {
-                return true
-            }
-
-            if (!skipDomainCheck && LiveActivityClassifier.detectDomainKind(packageName, channelId, title, text) != null) {
-                return true
-            }
-
-            val combined = "$title $text".lowercase()
-            if (packageName == "com.google.android.googlequicksearchbox") {
-                if (chanLower.contains("sport") ||
-                    chanLower.contains("score") ||
-                    chanLower.contains("live") ||
-                    chanLower.contains("match") ||
-                    chanLower.contains("cricket") ||
-                    chanLower.contains("game")
-                ) {
-                    return true
-                }
-                if (scorePattern.containsMatchIn(combined) ||
-                    combined.contains(" vs ") ||
-                    combined.contains("overs") ||
-                    combined.contains("innings") ||
-                    combined.contains("wickets") ||
-                    combined.contains("target")
-                ) {
-                    return true
-                }
-            }
-
-            if (packageName in clockPackages &&
-                (chanLower.contains("timer") || chanLower.contains("stopwatch") || combined.contains("timer") || combined.contains("stopwatch") || combined.contains(":"))
-            ) {
-                return true
-            }
-
-            val catLower = category.lowercase()
-            return catLower == Notification.CATEGORY_PROGRESS ||
-                catLower == Notification.CATEGORY_TRANSPORT ||
-                catLower == Notification.CATEGORY_NAVIGATION ||
-                catLower == Notification.CATEGORY_STOPWATCH ||
-                catLower == Notification.CATEGORY_CALL ||
-                catLower == Notification.CATEGORY_ALARM
-        }
-
-        private val getSummarizationMethod: Method? by lazy {
-            if (Build.VERSION.SDK_INT < 36) return@lazy null
-            runCatching {
-                Ranking::class.java.getMethod("getSummarization")
-            }.getOrNull()
-        }
-
-        internal fun extractSummarization(ranking: Ranking): String? {
-            val method = getSummarizationMethod ?: return null
-            return runCatching {
-                (method.invoke(ranking) as? CharSequence)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-            }.getOrNull()
-        }
-
-        private fun groupBucketId(sbn: StatusBarNotification): String {
-            val g = sbn.groupKey.orEmpty()
-            return "${sbn.user.hashCode()}|${sbn.packageName}|$g"
-        }
-
-        internal data class ExtractedNotificationContent(
-            val title: String,
-            val text: String,
-            val expandedText: String? = null,
-            val otpCandidates: List<String> = emptyList(),
-            val isolatedOtpLines: List<String> = emptyList(),
-            val actionTitles: List<String> = emptyList()
+        ): Boolean = NotificationClassifier.isLiveActivityNotification(
+            packageName, category, channelId, template, title, text, flags, shortCriticalText, skipDomainCheck
         )
-
-        internal fun extractTitleAndText(extras: Bundle?): Pair<String, String> {
-            val content = extractNotificationContent(extras, null)
-            return content.title to content.text
-        }
-
-        @Suppress("DEPRECATION")
-        internal fun extractNotificationContent(
-            extras: Bundle?,
-            actions: Array<Notification.Action>? = null
-        ): ExtractedNotificationContent {
-            val actionTitles = actions
-                ?.mapNotNull { it?.title?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }
-                .orEmpty()
-            if (extras == null) {
-                return ExtractedNotificationContent("", "", null, emptyList(), emptyList(), actionTitles)
-            }
-            val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
-            val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-            val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-            val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
-            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
-            val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
-
-            var messagingSender = ""
-            var messagingText = ""
-            val recentMessages = ArrayList<String>(2)
-            val rawMessages = runCatching {
-                extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-            }.getOrNull()
-            if (!rawMessages.isNullOrEmpty()) {
-                for (i in rawMessages.lastIndex downTo 0) {
-                    val msgBundle = rawMessages[i] as? Bundle ?: continue
-                    val body = msgBundle.getCharSequence("text")?.toString()?.trim().orEmpty()
-                    if (body.isNotEmpty()) {
-                        if (messagingText.isEmpty()) {
-                            messagingText = body
-                            val personName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                runCatching {
-                                    (msgBundle.getParcelable("sender_person") as? Person)?.name?.toString()?.trim()
-                                }.getOrNull().orEmpty()
-                            } else {
-                                ""
-                            }
-                            messagingSender = personName.ifEmpty {
-                                msgBundle.getCharSequence("sender")?.toString()?.trim().orEmpty()
-                            }
-                        }
-                        if (recentMessages.size < 2) {
-                            recentMessages += body
-                        } else {
-                            break
-                        }
-                    }
-                }
-            }
-
-            val inboxLines = ArrayList<String>(4)
-            val lines = runCatching {
-                extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-            }.getOrNull()
-            if (!lines.isNullOrEmpty()) {
-                for (i in lines.lastIndex downTo 0) {
-                    val line = lines[i]?.toString()?.trim().orEmpty()
-                    if (line.isNotEmpty()) {
-                        inboxLines += line
-                        if (inboxLines.size >= 4) break
-                    }
-                }
-            }
-            val inboxLine = inboxLines.firstOrNull().orEmpty()
-
-            val title = convTitle.ifEmpty {
-                rawTitle.ifEmpty {
-                    messagingSender.ifEmpty { subText }
-                }
-            }
-
-            val formattedMessaging = when {
-                messagingText.isEmpty() -> ""
-                messagingSender.isNotEmpty() && !messagingSender.equals(title, ignoreCase = true) ->
-                    "$messagingSender: $messagingText"
-                else -> messagingText
-            }
-
-            val text = rawText.ifEmpty {
-                bigText.ifEmpty {
-                    formattedMessaging.ifEmpty {
-                        inboxLine.ifEmpty {
-                            if (subText.isNotEmpty() && subText != title) subText else ""
-                        }
-                    }
-                }
-            }
-
-            val expandedText = when {
-                bigText.isNotEmpty() && bigText != text -> bigText
-                inboxLines.size > 1 -> inboxLines.asReversed().joinToString("\n")
-                formattedMessaging.isNotEmpty() && formattedMessaging != text -> formattedMessaging
-                else -> null
-            }
-
-            val otpCandidates = ArrayList<String>(6)
-            if (bigText.isNotEmpty()) otpCandidates += bigText
-            if (rawText.isNotEmpty()) otpCandidates += rawText
-            if (convTitle.isNotEmpty()) otpCandidates += convTitle
-            if (rawTitle.isNotEmpty()) otpCandidates += rawTitle
-            if (subText.isNotEmpty()) otpCandidates += subText
-            if (summaryText.isNotEmpty()) otpCandidates += summaryText
-
-            val isolatedOtpLines = ArrayList<String>(recentMessages.size + inboxLines.size)
-            for (msg in recentMessages) isolatedOtpLines += msg
-            for (line in inboxLines) isolatedOtpLines += line
-
-            return ExtractedNotificationContent(
-                title = title,
-                text = text,
-                expandedText = expandedText,
-                otpCandidates = otpCandidates,
-                isolatedOtpLines = isolatedOtpLines,
-                actionTitles = actionTitles
-            )
-        }
-
-        private val communicationPackagePrefixes = listOf(
-            "com.cisco.wx2",
-            "com.microsoft.teams",
-            "com.slack",
-            "com.whatsapp",
-            "org.telegram",
-            "org.thoughtcrime.securesms",
-            "com.discord",
-            "com.google.android.apps.messaging",
-            "com.google.android.apps.dynamite",
-            "com.google.android.gm",
-            "com.microsoft.office.outlook",
-            "us.zoom.videomeetings",
-            "com.snapchat.android",
-            "com.facebook.orca"
-        )
-
-        private fun isKnownCommunicationPackage(pkg: String): Boolean {
-            if (pkg.isBlank()) return false
-            val lower = pkg.lowercase()
-            return communicationPackagePrefixes.any { lower == it || lower.startsWith("$it.") }
-        }
 
         internal fun isEligibleForNonOngoingLiveActivity(
             packageName: String,
@@ -1332,26 +863,12 @@ class OrbitNotificationListener : NotificationListenerService() {
             importance: Int,
             isMessagingStyle: Boolean,
             hasReplyAction: Boolean
-        ): Boolean {
-            if (isMessagingStyle || hasReplyAction) return false
-            if (template.contains("MediaStyle", ignoreCase = true)) return false
-            if (importance <= NotificationManager.IMPORTANCE_MIN) return false
-            val catLower = category.lowercase()
-            if (catLower == Notification.CATEGORY_MESSAGE ||
-                catLower == Notification.CATEGORY_EMAIL ||
-                catLower == Notification.CATEGORY_SOCIAL
-            ) {
-                return false
-            }
-            if (isKnownCommunicationPackage(packageName)) return false
-            return true
-        }
+        ): Boolean = NotificationClassifier.isEligibleForNonOngoingLiveActivity(
+            packageName, category, template, importance, isMessagingStyle, hasReplyAction
+        )
 
         internal fun sortLiveActivities(items: List<LiveActivityItem>): List<LiveActivityItem> =
-            items.sortedWith(
-                compareByDescending<LiveActivityItem> { it.isCallOrMeeting }
-                    .thenByDescending { it.postTimeMs }
-            )
+            NotificationClassifier.sortLiveActivities(items)
 
         internal fun classifyPriority(
             category: String,
@@ -1361,51 +878,9 @@ class OrbitNotificationListener : NotificationListenerService() {
             importance: Int,
             isMessagingStyle: Boolean,
             packageName: String = ""
-        ): NotificationPriority {
-            val cat = category.lowercase()
-            val chan = channelId.lowercase()
-            val combinedGroup = "${groupKey.lowercase()}|${overrideGroupKey.lowercase()}"
-
-            if (chan == "android.app.promotions" ||
-                combinedGroup.contains("promotions") ||
-                cat == Notification.CATEGORY_PROMO
-            ) {
-                return NotificationPriority.PROMO
-            }
-            if (chan == "android.app.news" ||
-                combinedGroup.contains("newssection") ||
-                chan == "news" ||
-                chan.startsWith("news_") ||
-                chan.endsWith("_news") ||
-                chan.contains("breaking_news")
-            ) {
-                return NotificationPriority.NEWS
-            }
-            if (chan == "android.app.recs" ||
-                combinedGroup.contains("recssection") ||
-                cat == Notification.CATEGORY_RECOMMENDATION
-            ) {
-                return NotificationPriority.SUGGESTED
-            }
-            if (isMessagingStyle ||
-                cat == Notification.CATEGORY_EMAIL ||
-                cat == Notification.CATEGORY_CALL ||
-                cat == Notification.CATEGORY_EVENT ||
-                cat == Notification.CATEGORY_REMINDER ||
-                cat == Notification.CATEGORY_ALARM ||
-                (cat == Notification.CATEGORY_MESSAGE && importance >= NotificationManager.IMPORTANCE_DEFAULT) ||
-                (isKnownCommunicationPackage(packageName) && importance >= NotificationManager.IMPORTANCE_DEFAULT)
-            ) {
-                return NotificationPriority.COMMUNICATION
-            }
-            if (chan == "android.app.social" ||
-                combinedGroup.contains("socialsection") ||
-                importance <= NotificationManager.IMPORTANCE_LOW
-            ) {
-                return NotificationPriority.LOW
-            }
-            return NotificationPriority.NORMAL
-        }
+        ): NotificationPriority = NotificationClassifier.classifyPriority(
+            category, channelId, groupKey, overrideGroupKey, importance, isMessagingStyle, packageName
+        )
 
         fun isEnabled(context: Context): Boolean {
             val flat = Settings.Secure.getString(

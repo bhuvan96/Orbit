@@ -21,7 +21,7 @@ import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.ScrollView
 import androidx.core.view.ScrollingView
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import kotlin.math.abs
 
 class OrbitWidgetHost(context: Context, hostId: Int = HOST_ID) : AppWidgetHost(context, hostId) {
@@ -96,7 +96,9 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
     }
 
     override fun updateAppWidget(remoteViews: RemoteViews?) {
-        super.updateAppWidget(remoteViews)
+        com.orbit.launcher.core.OrbitLog.runLogged("WidgetHost", "updateAppWidget") {
+            super.updateAppWidget(remoteViews)
+        }
         setPadding(0, 0, 0, 0)
         // Re-assert corner clip and zero framework default padding after API 31+ RemoteViews updates
         post {

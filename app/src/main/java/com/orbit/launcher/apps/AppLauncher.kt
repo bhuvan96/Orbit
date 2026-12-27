@@ -1,5 +1,6 @@
 package com.orbit.launcher.apps
 
+import com.orbit.launcher.R
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,7 @@ import android.os.UserManager
 import android.provider.Settings
 import android.view.View
 import android.widget.Toast
+import com.orbit.launcher.core.OrbitLog
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.core.WorkspaceItem
 
@@ -30,7 +32,7 @@ class AppLauncher(
         val options = sourceView?.let {
             ActivityOptions.makeClipRevealAnimation(it, 0, 0, it.width, it.height).toBundle()
         }
-        val launched = runCatching {
+        val launched = OrbitLog.runLogged(TAG, "launch") {
             val user = entry.user ?: Process.myUserHandle()
             launcherApps?.startMainActivity(entry.componentName, user, null, options)
             true
@@ -59,7 +61,7 @@ class AppLauncher(
         val options = sourceView?.let {
             ActivityOptions.makeClipRevealAnimation(it, 0, 0, it.width, it.height).toBundle()
         }
-        return runCatching {
+        return OrbitLog.runLogged(TAG, "launchPackageShortcut") {
             la.startShortcut(pkg, id, null, options, Process.myUserHandle())
             true
         }.getOrDefault(false)
@@ -69,10 +71,10 @@ class AppLauncher(
         val options = sourceView?.let {
             ActivityOptions.makeClipRevealAnimation(it, 0, 0, it.width, it.height).toBundle()
         }
-        runCatching {
+        OrbitLog.runLogged(TAG, "launchShortcut") {
             launcherApps?.startShortcut(shortcut, null, options)
         }.onFailure {
-            Toast.makeText(context, "Unable to open shortcut", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, R.string.common_unable_to_open_shortcut, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -96,7 +98,7 @@ class AppLauncher(
             ActivityOptions.makeClipRevealAnimation(it, 0, 0, it.width, it.height).toBundle()
         }
         val user = resolveUserHandle(shortcut.userSerial)
-        val started = runCatching {
+        val started = OrbitLog.runLogged(TAG, "launchPinnedShortcut") {
             la.startShortcut(shortcut.packageName, shortcut.shortcutId, null, options, user)
             true
         }.getOrDefault(false)
@@ -113,7 +115,7 @@ class AppLauncher(
     fun pinDynamicShortcut(shortcut: ShortcutInfo): Boolean {
         val la = launcherApps ?: return false
         if (!runCatching { la.hasShortcutHostPermission() }.getOrDefault(false)) return false
-        return runCatching {
+        return OrbitLog.runLogged(TAG, "pinDynamicShortcut") {
             val existing = la.getShortcuts(
                 LauncherApps.ShortcutQuery()
                     .setPackage(shortcut.`package`)
@@ -127,7 +129,7 @@ class AppLauncher(
     }
 
     fun openAppInfo(entry: AppEntry) {
-        runCatching {
+        OrbitLog.runLogged(TAG, "openAppInfo") {
             val user = entry.user ?: Process.myUserHandle()
             launcherApps?.startAppDetailsActivity(entry.componentName, user, null, null)
         }.onFailure {
@@ -148,12 +150,16 @@ class AppLauncher(
     }
 
     fun safeStartIntent(intent: Intent): Boolean {
-        return runCatching {
+        return OrbitLog.runLogged(TAG, "safeStartIntent") {
             if (intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK == 0) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    private companion object {
+        const val TAG = "AppLauncher"
     }
 }

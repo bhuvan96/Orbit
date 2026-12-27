@@ -14,12 +14,10 @@ import com.orbit.launcher.core.BlurStyle
 import com.orbit.launcher.core.DockSearchAction
 import com.orbit.launcher.core.DockSearchProvider
 import com.orbit.launcher.core.HapticIntensity
-import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.WallpaperLabelContrast
-import com.orbit.launcher.settings.SettingCapability
 import com.orbit.launcher.settings.SettingsCategory
 import com.orbit.launcher.settings.SettingsDeviceHealthSheet
 import com.orbit.launcher.settings.SettingsRegistry
@@ -44,7 +42,7 @@ import kotlin.math.roundToInt
 
 /**
  * Real Android UI, Activity, Bottom Sheet, and View layout tests across Compact (360dp),
- * Standard (412dp), and Ultra (440dp) phones, multiple OEMs, and both Full & Play editions.
+ * Standard (412dp), and Ultra (440dp) phones and multiple OEMs.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -57,7 +55,6 @@ class MultiDeviceUiAndSettingsRobolectricTest {
     fun setUp() {
         origManufacturer = Build.MANUFACTURER
         origBrand = Build.BRAND
-        OrbitCapabilities.resetForTests()
         OrbitTheme.configure(AccentPaletteMode.SYSTEM_DYNAMIC, WallpaperLabelContrast.AUTO)
     }
 
@@ -65,12 +62,11 @@ class MultiDeviceUiAndSettingsRobolectricTest {
     fun tearDown() {
         ReflectionHelpers.setStaticField(Build::class.java, "MANUFACTURER", origManufacturer)
         ReflectionHelpers.setStaticField(Build::class.java, "BRAND", origBrand)
-        OrbitCapabilities.resetForTests()
         OrbitTheme.configure(AccentPaletteMode.SYSTEM_DYNAMIC, WallpaperLabelContrast.AUTO)
     }
 
     @Test
-    fun settingsActivity_rendersAllPagesAndMatchesEveryRegistryTagInBothEditions() {
+    fun settingsActivity_rendersAllPagesAndMatchesEveryRegistryTag() {
         val screenConfigs = listOf(
             Triple("Samsung Compact", "samsung", "w360dp-h700dp-notnight-xxhdpi"),
             Triple("Xiaomi Standard", "Xiaomi", "w393dp-h873dp-night-xxhdpi"),
@@ -82,32 +78,27 @@ class MultiDeviceUiAndSettingsRobolectricTest {
             ReflectionHelpers.setStaticField(Build::class.java, "BRAND", oem)
             RuntimeEnvironment.setQualifiers(qual)
 
-            for (sideload in listOf(false, true)) {
-                OrbitCapabilities.overrideForTests(sideloadEnabled = sideload)
-                val itemsByCategory = SettingsRegistry.allItems
-                    .filter { it.capability.isAvailable() }
-                    .groupBy { it.category }
+            val itemsByCategory = SettingsRegistry.allItems.groupBy { it.category }
 
-                for ((category, items) in itemsByCategory) {
-                    val intent = Intent(RuntimeEnvironment.getApplication(), SettingsActivity::class.java).apply {
-                        putExtra(SettingsActivity.EXTRA_INITIAL_PAGE, category.routeKey)
-                    }
-                    val controller = Robolectric.buildActivity(SettingsActivity::class.java, intent).setup()
-                    val activity = controller.get()
-                    val root = activity.findViewById<ViewGroup>(android.R.id.content)
-                    assertNotNull("$label ($category): content root missing", root)
-
-                    // Verify every searchable SettingsRegistry item has an actual tagged view in its page!
-                    for (item in items) {
-                        val taggedView = root.findViewWithTag<View>(item.id)
-                        assertNotNull(
-                            "$label [sideload=$sideload]: SettingsRegistry item '${item.id}' missing view tag on page ${category.routeKey}",
-                            taggedView
-                        )
-                    }
-
-                    controller.pause().stop().destroy()
+            for ((category, items) in itemsByCategory) {
+                val intent = Intent(RuntimeEnvironment.getApplication(), SettingsActivity::class.java).apply {
+                    putExtra(SettingsActivity.EXTRA_INITIAL_PAGE, category.routeKey)
                 }
+                val controller = Robolectric.buildActivity(SettingsActivity::class.java, intent).setup()
+                val activity = controller.get()
+                val root = activity.findViewById<ViewGroup>(android.R.id.content)
+                assertNotNull("$label ($category): content root missing", root)
+
+                // Verify every searchable SettingsRegistry item has an actual tagged view in its page!
+                for (item in items) {
+                    val taggedView = root.findViewWithTag<View>(item.id)
+                    assertNotNull(
+                        "$label: SettingsRegistry item '${item.id}' missing view tag on page ${category.routeKey}",
+                        taggedView
+                    )
+                }
+
+                controller.pause().stop().destroy()
             }
         }
     }

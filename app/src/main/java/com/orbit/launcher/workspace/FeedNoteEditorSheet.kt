@@ -24,7 +24,7 @@ import androidx.core.view.ViewCompat
 import com.orbit.launcher.R
 import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.core.ShareHelper
 import com.orbit.launcher.screenshot.ScreenshotHelper
@@ -49,7 +49,6 @@ internal class FeedNoteEditorSheet(
         fun onUpdateQuickNote(id: String, text: String, asTask: Boolean, attachments: List<String>)
     }
 
-    private fun dp(v: Int): Int = host.context.dp(v)
 
     fun bindAttachmentThumbnail(imageView: ImageView, fileName: String, maxPx: Int = 256) {
         imageView.tag = fileName
@@ -86,10 +85,10 @@ internal class FeedNoteEditorSheet(
                 setBackgroundColor(palette.surfaceContainerHighest)
                 outlineProvider = object : ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, dp(18).toFloat())
+                        outline.setRoundRect(0, 0, view.width, view.height, host.context.dp(18).toFloat())
                     }
                 }
-                contentDescription = "Photo preview"
+                contentDescription = host.context.getString(R.string.ws_photo_preview)
             }
             preview.tag = fileName
             val appCtx = context.applicationContext
@@ -117,10 +116,10 @@ internal class FeedNoteEditorSheet(
                 text = label
                 textSize = 13.5f
                 gravity = Gravity.CENTER
-                minHeight = dp(48)
+                minHeight = host.context.dp(48)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(14), dp(11), dp(14), dp(11))
-                background = OrbitUi.rippleCard(fillColor, dp(18).toFloat(), palette)
+                setPadding(host.context.dp(14), host.context.dp(11), host.context.dp(14), host.context.dp(11))
+                background = OrbitUi.rippleCard(fillColor, host.context.dp(18).toFloat(), palette)
                 setTextColor(textColor)
             }
             val keepBtn = previewBtn("Send to Keep", palette.primaryContainer, palette.onPrimaryContainer).apply {
@@ -176,7 +175,7 @@ internal class FeedNoteEditorSheet(
             }
         ) { sheet, col ->
             val input = AppCompatEditText(context).apply {
-                hint = "Write or paste a note, task, or photo…"
+                hint = host.context.getString(R.string.ws_write_or_paste_a_note_task_or_photo)
                 if (editingNote != null && editingNote.text.isNotEmpty()) {
                     setText(editingNote.text)
                     setSelection(editingNote.text.length)
@@ -191,9 +190,9 @@ internal class FeedNoteEditorSheet(
                 gravity = Gravity.TOP or Gravity.START
                 setTextColor(palette.onSurface)
                 setHintTextColor(palette.onSurfaceVariant)
-                setPadding(dp(16), dp(13), dp(16), dp(13))
+                setPadding(host.context.dp(16), host.context.dp(13), host.context.dp(16), host.context.dp(13))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(18).toFloat()
+                    cornerRadius = host.context.dp(18).toFloat()
                     setColor(palette.surfaceContainerHighest)
                 }
             }
@@ -214,20 +213,20 @@ internal class FeedNoteEditorSheet(
                 text = label
                 textSize = 12.5f
                 gravity = Gravity.CENTER_VERTICAL
-                minHeight = dp(40)
-                compoundDrawablePadding = dp(6)
+                minHeight = host.context.dp(40)
+                compoundDrawablePadding = host.context.dp(6)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setPadding(host.context.dp(12), host.context.dp(8), host.context.dp(12), host.context.dp(8))
                 background = OrbitUi.rippleCard(
                     fillColor = palette.surfaceContainerHigh,
-                    radiusPx = dp(16).toFloat(),
+                    radiusPx = host.context.dp(16).toFloat(),
                     palette = palette,
                     strokeColor = attachStroke,
-                    strokePx = dp(1)
+                    strokePx = host.context.dp(1)
                 )
                 setTextColor(palette.onSurface)
                 val icon = ContextCompat.getDrawable(context, iconRes)?.mutate()
-                icon?.setBounds(0, 0, dp(16), dp(16))
+                icon?.setBounds(0, 0, host.context.dp(16), host.context.dp(16))
                 icon?.setTint(palette.primary)
                 setCompoundDrawablesRelative(icon, null, null, null)
             }
@@ -239,7 +238,7 @@ internal class FeedNoteEditorSheet(
             }
             val draftThumbStrip = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(8), 0, dp(4))
+                setPadding(0, host.context.dp(8), 0, host.context.dp(4))
             }
             draftThumbScroll.addView(draftThumbStrip)
 
@@ -269,8 +268,8 @@ internal class FeedNoteEditorSheet(
                         val removeBtn = ImageView(context).apply {
                             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
                             setColorFilter(palette.onPrimaryContainer)
-                            setPadding(dp(4), dp(4), dp(4), dp(4))
-                            contentDescription = "Remove photo"
+                            setPadding(host.context.dp(4), host.context.dp(4), host.context.dp(4), host.context.dp(4))
+                            contentDescription = host.context.getString(R.string.ws_remove_photo)
                             background = GradientDrawable().apply {
                                 shape = GradientDrawable.OVAL
                                 setColor((0xE6 shl 24) or (palette.primaryContainer and 0x00FFFFFF))
@@ -397,7 +396,7 @@ internal class FeedNoteEditorSheet(
                         val clip = runCatching { cm?.primaryClip }.getOrNull()
                         if (!importImagesFromClip(clip)) {
                             if (draftAttachments.size < NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE) {
-                                Toast.makeText(context, "No copied photo in clipboard", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, R.string.ws_no_copied_photo_in_clipboard, Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -424,7 +423,7 @@ internal class FeedNoteEditorSheet(
                         }
                         host.onAttachLatestScreenshot { savedName ->
                             if (savedName == null) {
-                                Toast.makeText(context, "No recent screenshot found", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, R.string.ws_no_recent_screenshot_found, Toast.LENGTH_SHORT).show()
                             } else if (sheet.isShowing) {
                                 draftAttachments.add(savedName)
                                 renderDraftThumbs()
@@ -477,20 +476,20 @@ internal class FeedNoteEditorSheet(
                 text = label
                 textSize = 13.5f
                 gravity = Gravity.CENTER
-                minHeight = dp(48)
-                compoundDrawablePadding = dp(7)
+                minHeight = host.context.dp(48)
+                compoundDrawablePadding = host.context.dp(7)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(14), dp(11), dp(14), dp(11))
+                setPadding(host.context.dp(14), host.context.dp(11), host.context.dp(14), host.context.dp(11))
                 background = OrbitUi.rippleCard(
                     fillColor = fillColor,
-                    radiusPx = dp(18).toFloat(),
+                    radiusPx = host.context.dp(18).toFloat(),
                     palette = palette,
                     strokeColor = strokeColor,
-                    strokePx = if (strokeColor != 0) dp(1) else 0
+                    strokePx = if (strokeColor != 0) host.context.dp(1) else 0
                 )
                 setTextColor(textColor)
                 val icon = ContextCompat.getDrawable(context, iconRes)?.mutate()
-                icon?.setBounds(0, 0, dp(16), dp(16))
+                icon?.setBounds(0, 0, host.context.dp(16), host.context.dp(16))
                 icon?.setTint(iconTint)
                 setCompoundDrawablesRelative(icon, null, null, null)
             }
@@ -521,7 +520,7 @@ internal class FeedNoteEditorSheet(
                 setOnClickListener {
                     val raw = input.text?.toString().orEmpty().trim()
                     if (raw.isEmpty() && draftAttachments.isEmpty()) {
-                        Toast.makeText(context, "Add text or a photo first", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, R.string.ws_add_text_or_a_photo_first, Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
@@ -540,7 +539,7 @@ internal class FeedNoteEditorSheet(
                 setOnClickListener {
                     val raw = input.text?.toString().orEmpty().trim()
                     if (raw.isEmpty() && draftAttachments.isEmpty()) {
-                        Toast.makeText(context, "Add text or a photo first", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, R.string.ws_add_text_or_a_photo_first, Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
@@ -564,10 +563,10 @@ internal class FeedNoteEditorSheet(
             val handoffHeaderRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(2), dp(14), dp(2), dp(8))
+                setPadding(host.context.dp(2), host.context.dp(14), host.context.dp(2), host.context.dp(8))
             }
             val handoffCaption = TextView(context).apply {
-                text = "Direct offline handoff"
+                text = host.context.getString(R.string.ws_direct_offline_handoff)
                 textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onSurfaceVariant)
@@ -575,9 +574,9 @@ internal class FeedNoteEditorSheet(
             val keepCopyToggle = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(48)
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                background = OrbitUi.rippleCard(0x00000000, dp(14).toFloat(), palette)
+                minimumHeight = host.context.dp(48)
+                setPadding(host.context.dp(10), host.context.dp(6), host.context.dp(10), host.context.dp(6))
+                background = OrbitUi.rippleCard(0x00000000, host.context.dp(14).toFloat(), palette)
             }
             val toggleCircle = FrameLayout(context)
             val toggleCheck = ImageView(context).apply {
@@ -586,7 +585,7 @@ internal class FeedNoteEditorSheet(
             }
             toggleCircle.addView(toggleCheck, FrameLayout.LayoutParams(context.dp(12), context.dp(12), Gravity.CENTER))
             val toggleLabel = TextView(context).apply {
-                text = "Also save in Orbit"
+                text = host.context.getString(R.string.ws_also_save_in_orbit)
                 textSize = 12f
                 setTextColor(palette.onSurfaceVariant)
             }
@@ -597,7 +596,7 @@ internal class FeedNoteEditorSheet(
                         setColor(palette.primaryContainer)
                     } else {
                         setColor(0x00000000)
-                        setStroke(dp(1), palette.outlineVariant)
+                        setStroke(host.context.dp(1), palette.outlineVariant)
                     }
                 }
                 toggleCheck.visibility = if (alsoSaveLocally) View.VISIBLE else View.INVISIBLE
@@ -631,7 +630,7 @@ internal class FeedNoteEditorSheet(
                 setOnClickListener {
                     val raw = input.text?.toString().orEmpty().trim()
                     if (raw.isEmpty() && draftAttachments.isEmpty()) {
-                        Toast.makeText(context, "Add text or a photo first", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, R.string.ws_add_text_or_a_photo_first, Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
@@ -656,7 +655,7 @@ internal class FeedNoteEditorSheet(
                 setOnClickListener {
                     val raw = input.text?.toString().orEmpty().trim()
                     if (raw.isEmpty() && draftAttachments.isEmpty()) {
-                        Toast.makeText(context, "Enter a task first", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, R.string.ws_enter_a_task_first, Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)

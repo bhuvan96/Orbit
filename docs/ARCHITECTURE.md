@@ -1,29 +1,12 @@
 # Orbit Launcher — Architecture Guide
 
-Orbit Launcher is built as a pure Android Views application (`View`, `ViewGroup`, `ViewPager2`, `RecyclerView`) with `kotlinx.serialization`, Material You dynamic color tokens (`OrbitPalette`), and zero third-party UI or telemetry overhead.
+Orbit Launcher is built as a pure Android Views application (`View`, `ViewGroup`, `ViewPager2`, `RecyclerView`) with `kotlinx.serialization`, Material You dynamic color tokens (`OrbitPalette`), and zero third-party UI, billing, or telemetry overhead.
 
 ---
 
-## 1. Edition & Build Architecture
+## 1. Single-Edition Sideload Architecture
 
-Orbit produces two editions without Gradle product flavors, controlled by `-PorbitEdition=play` (defaults to `full` in `app/build.gradle.kts`):
-
-```
-              ┌─────────────────────────────┐
-              │    app/src/main/manifest    │
-              └──────────────┬──────────────┘
-                             │
-         ┌───────────────────┴───────────────────┐
-         │ -PorbitEdition=full (default)         │ -PorbitEdition=play
-         ▼                                       ▼
-Full Manifest & Capabilities          src/play/AndroidManifest.xml (tools:node="remove")
-• Accessibility Service               • Strips Accessibility, READ_MEDIA_IMAGES,
-• Screenshot Watcher / Radar            MANAGE_MEDIA, FOREGROUND_SERVICE(_SPECIAL_USE),
-• Keep-Active Service                   WAKE_LOCK, KeepActiveService, Screenshot receivers
-• BuildConfig.ENABLE_SIDELOAD = true  • BuildConfig.ENABLE_SIDELOAD = false
-```
-
-`OrbitCapabilities` (`core/OrbitCapabilities.kt`) is the single runtime source of truth backed by `BuildConfig`, and supports `@Volatile` test overrides so both `play` and `full` behavior are verified in a single JVM test run.
+Orbit ships as a single free, sideload-only APK with every capability included and zero monetization, paywalls, or Play Store flavor splits. All high-privilege integrations (Accessibility global actions, Screenshot Watcher/Radar, and Keep-Active overlay) remain strictly opt-in behind explicit disclosures and zero background polling.
 
 ---
 
@@ -32,15 +15,15 @@ Full Manifest & Capabilities          src/play/AndroidManifest.xml (tools:node="
 | Package | Responsibility |
 | :--- | :--- |
 | `apps` | Installed app catalog, multi-profile resolution, adaptive/monochrome icon pipeline (`IconPipeline`, `AutoMonochromeEngine`) |
-| `core` | Immutable models (`OrbitPrefs`, `OrbitLayout`, `InstantPlaceCard`), `OrbitStore` persistence, `OrbitCapabilities`, backup/restore (`OrbitBackupManager`), `SpatialReflowEngine`, `OnlineFeaturesEngine` |
+| `core` | Immutable models (`OrbitPrefs`, `OrbitLayout`, `InstantPlaceCard`), `OrbitStore` persistence, backup/restore (`OrbitBackupManager`), `SpatialReflowEngine`, `OnlineFeaturesEngine` |
 | `edge` | Floating `SYSTEM_ALERT_WINDOW` Edge Flick handle & panel (`EdgeFlickController`, `EdgePanelOverlay`, `EdgePlaceAndQrController`), Floating Pin Cards, Multi-Paste Queue, Clipboard Intents, offline QR |
-| `keepactive` | Pocket-safe Keep-Active presence service & sheet (Sideload Edition only) |
+| `keepactive` | Pocket-safe Keep-Active presence service & sheet |
 | `mindful` | Mindful Pause timers, usage-access foreground checks, time-up overlay (`MindfulTimerManager`) |
-| `screenshot` | Zero-polling ContentObserver & gallery Screenshot Radar (`ScreenshotWatcher`, `ScreenshotRadarSource`; Sideload Edition only) |
+| `screenshot` | Zero-polling ContentObserver & gallery Screenshot Radar (`ScreenshotWatcher`, `ScreenshotRadarSource`) |
 | `search` | Raycast-style `CommandPaletteOverlay`, offline `ExpressionEngine`, slash/quick-capture commands, `ClipboardVault`, snippets |
 | `settings` | Declarative `SettingsRegistry`, tokenized `SettingsSearchEngine`, `SettingsPresetsEngine`, `SettingsPlaceAndLocationSheets` |
 | `smartspace` | Lifecycle-gated `SmartspaceEngine`, calendar/media/audio/BT/alarm/OTP/parked-car/departure/place-card sources, `SmartspaceActionSheetCoordinator` |
-| `ui` | Shared M3 design system (`OrbitUiKit`: `OrbitSpacing`, `OrbitRadii`, `dp()`, `PermissionDisclosureSheet`, `SettingsSearchBarView`, `highlightRowPulse`) |
+| `ui` | Shared M3 design system (tokens, surfaces, controls, sheets, feedback) |
 | `widgets` | `OrbitWidgetHost`, `WidgetStackView`, `SmartWidgetStackEngine`, resize/stack coordinators, `WidgetPickerOverlay` |
 | `workspace` | Paged `HomeCockpitView`, `HomeCellGrid`, `DockView`, `LargeFolderTileView`, `FeedPaneView`, `FeedNoteEditorSheet`, `AnchoredQuickPopup`, drag/action coordinators |
 
@@ -54,7 +37,7 @@ Top-level wiring: `OrbitApp` initializes `AppGraph` (lazy dependency graph), `La
 - **Passive Observation**:
   - `SmartspaceEngine` combines active streams using `SharingStarted.WhileSubscribed(1000L)`, plus a boundary scheduler that schedules a wakeup **only** for the exact next state expiry (timer end, meeting window, parked-car age, pickup TTL).
   - Passive location is read only on-demand while interactive (Home resume or Edge Flick open)—never via `ACCESS_BACKGROUND_LOCATION` or continuous location requests.
-- **Activity Modularity**: `LauncherActivity` and `SettingsActivity` delegate contextual sheets and secondary workflows to focused coordinators (`SmartspaceActionSheetCoordinator`, `LauncherWidgetCoordinator`, `WorkspaceActionsCoordinator`, `SettingsPlaceAndLocationSheets`, `FeedNoteEditorSheet`, `EdgePlaceAndQrController`).
+- **Activity Modularity**: `LauncherActivity` and `SettingsActivity` delegate contextual sheets and secondary workflows to focused coordinators.
 
 ---
 

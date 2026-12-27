@@ -832,7 +832,6 @@ class KeepActiveService : Service() {
             microScroll: Boolean,
             lockOnFinish: Boolean
         ): Boolean {
-            if (!com.orbit.launcher.core.OrbitCapabilities.canUseKeepActive) return false
             val intent = Intent(context, KeepActiveService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_PACKAGE, packageName)

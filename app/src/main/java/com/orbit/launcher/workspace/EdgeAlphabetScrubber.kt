@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -11,7 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import kotlin.math.roundToInt
 
 /**
@@ -97,5 +98,4 @@ class EdgeAlphabetScrubber @JvmOverloads constructor(
         return super.onTouchEvent(event)
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

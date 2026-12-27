@@ -48,6 +48,7 @@
 
     <queries>
         <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.apps.bard" />
         <package android:name="com.google.android.apps.weather" />
         <package android:name="com.sec.android.daemonapp" />
         <package android:name="com.miui.weather2" />
@@ -182,6 +183,12 @@
             android:label="@string/settings_title"
             android:launchMode="singleTask"
             android:taskAffinity="${applicationId}.settings"
+            android:theme="@style/Theme.Orbit.Settings" />
+
+        <activity
+            android:name=".onboarding.OnboardingActivity"
+            android:exported="false"
+            android:label="@string/onboarding_title"
             android:theme="@style/Theme.Orbit.Settings" />
 
         <activity

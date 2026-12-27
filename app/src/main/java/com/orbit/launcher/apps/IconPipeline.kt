@@ -29,8 +29,10 @@ import android.widget.ImageView
 import com.orbit.launcher.R
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.IconShape
+import com.orbit.launcher.core.OrbitLog
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -204,14 +206,16 @@ class IconPipeline(
             imageView.setImageBitmap(placeholderBitmapFor(style.shape))
         }
 
+        val viewRef = WeakReference(imageView)
         enqueue(PRIORITY_UI) {
             val bitmap = cache.get(key) ?: renderIcon(entry, sizePx, style)?.also {
                 cache.put(key, it)
             }
             if (bitmap != null && !bitmap.isRecycled) {
                 mainHandler.post {
-                    if (imageView.getTag(R.id.orbit_icon_tag) == key) {
-                        imageView.setImageBitmap(bitmap)
+                    val target = viewRef.get() ?: return@post
+                    if (target.getTag(R.id.orbit_icon_tag) == key) {
+                        target.setImageBitmap(bitmap)
                     }
                 }
             }
@@ -250,6 +254,7 @@ class IconPipeline(
             imageView.setImageBitmap(placeholderBitmapFor(style.shape))
         }
 
+        val viewRef = WeakReference(imageView)
         enqueue(PRIORITY_UI) {
             val bitmap = cache.get(key) ?: renderShortcutIcon(
                 packageName = packageName,
@@ -264,8 +269,9 @@ class IconPipeline(
 
             if (bitmap != null && !bitmap.isRecycled) {
                 mainHandler.post {
-                    if (imageView.getTag(R.id.orbit_icon_tag) == key) {
-                        imageView.setImageBitmap(bitmap)
+                    val target = viewRef.get() ?: return@post
+                    if (target.getTag(R.id.orbit_icon_tag) == key) {
+                        target.setImageBitmap(bitmap)
                     }
                 }
             }
@@ -650,7 +656,9 @@ class IconPipeline(
                 .firstOrNull { it.componentName == entry.componentName }
         }.getOrNull()
         return activityInfo?.getIcon(context.resources.displayMetrics.densityDpi)
-            ?: runCatching { context.packageManager.getActivityIcon(entry.componentName) }.getOrNull()
+            ?: OrbitLog.runLogged("IconPipeline", "getActivityIcon") {
+                context.packageManager.getActivityIcon(entry.componentName)
+            }.getOrNull()
     }
 
     private fun applyPausedIfNeeded(bitmap: Bitmap, paused: Boolean): Bitmap {

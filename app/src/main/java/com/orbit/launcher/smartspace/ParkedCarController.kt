@@ -122,8 +122,7 @@ object ParkedCarPolicy {
  */
 class ParkedCarController(
     context: Context,
-    private val store: OrbitStore,
-    private val proAccessProvider: () -> Boolean = { true }
+    private val store: OrbitStore
 ) {
     private val appContext = context.applicationContext
     private val bluetoothAdapter: BluetoothAdapter? =
@@ -141,14 +140,20 @@ class ParkedCarController(
                 return
             }
             val prefs = store.prefs.value
-            if (!prefs.parkedCarEnabled || !proAccessProvider() || !hasBluetoothPermission()) return
+            if (!prefs.parkedCarEnabled || !hasBluetoothPermission()) return
             val device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                 ?: return
-            val rawName = runCatching { device.name }.getOrNull()
+            val rawName = try {
+                device.name
+            } catch (_: SecurityException) {
+                null
+            }
             val cleanName = AudioDeviceNameFormatter.clean(rawName.orEmpty()).ifBlank { rawName.orEmpty() }
-            val isCarClass = runCatching {
+            val isCarClass = try {
                 device.bluetoothClass?.deviceClass == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO
-            }.getOrDefault(false)
+            } catch (_: SecurityException) {
+                false
+            }
 
             if (!ParkedCarPolicy.matchesCarDevice(rawName ?: cleanName, prefs.parkedCarDeviceName, isCarClass)) {
                 return
@@ -169,7 +174,6 @@ class ParkedCarController(
 
     fun syncRegistration() {
         val shouldWatch = store.prefs.value.parkedCarEnabled &&
-            proAccessProvider() &&
             hasBluetoothPermission()
         synchronized(this) {
             if (shouldWatch && !receiverRegistered) {
@@ -373,16 +377,24 @@ class ParkedCarController(
     fun listBondedBluetoothDeviceNames(): List<String> {
         if (!hasBluetoothPermission()) return emptyList()
         val adapter = bluetoothAdapter ?: return emptyList()
-        return runCatching {
+        return try {
             adapter.bondedDevices.orEmpty()
                 .mapNotNull { dev ->
-                    runCatching { dev.name }.getOrNull()
+                    try {
+                        dev.name
+                    } catch (_: SecurityException) {
+                        null
+                    }
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
                 }
                 .distinct()
                 .sorted()
-        }.getOrDefault(emptyList())
+        } catch (_: SecurityException) {
+            emptyList()
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     fun hasBluetoothPermission(): Boolean =

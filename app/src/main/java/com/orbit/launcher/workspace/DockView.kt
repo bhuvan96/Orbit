@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
@@ -22,7 +23,7 @@ import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SmartAppPredictor
 import com.orbit.launcher.core.SmartFolderMode
 import com.orbit.launcher.core.SpringPhysics
@@ -209,6 +210,86 @@ object RecentLaunchMerger {
             .map { it.key }
             .take(limit)
     }
+
+    /**
+     * Maps device [RecentForegroundPackage] entries to catalog storage keys while preserving
+     * Gemini vs Google Search separation when Gemini is hosted inside Google App.
+     */
+    fun mapForegroundEntriesToStorageKeys(
+        entries: List<com.orbit.launcher.core.RecentForegroundPackage>,
+        catalogApps: List<AppEntry>,
+        launcherRecentsOrder: List<String>
+    ): List<Pair<String, Long>> {
+        if (entries.isEmpty() || catalogApps.isEmpty()) return emptyList()
+        val launchRank = HashMap<String, Int>(launcherRecentsOrder.size)
+        launcherRecentsOrder.forEachIndexed { idx, key -> launchRank.putIfAbsent(key, idx) }
+
+        fun preferCandidate(existing: AppEntry?, candidate: AppEntry): Boolean {
+            if (existing == null) return true
+            val newRank = launchRank[candidate.key.storageKey] ?: Int.MAX_VALUE
+            val oldRank = launchRank[existing.key.storageKey] ?: Int.MAX_VALUE
+            return when {
+                newRank != oldRank -> newRank < oldRank
+                else -> candidate.profile == com.orbit.launcher.apps.ProfileKind.PERSONAL &&
+                    existing.profile != com.orbit.launcher.apps.ProfileKind.PERSONAL
+            }
+        }
+
+        val byPkg = HashMap<String, AppEntry>(catalogApps.size)
+        var googleDefaultEntry: AppEntry? = null
+        var googleHostedGeminiEntry: AppEntry? = null
+
+        for (app in catalogApps) {
+            val pkg = app.key.packageName
+            if (preferCandidate(byPkg[pkg], app)) {
+                byPkg[pkg] = app
+            }
+            if (pkg == com.orbit.launcher.core.UsageAccessSource.GOOGLE_APP_PACKAGE) {
+                val isGemini = com.orbit.launcher.search.GoogleSearchHelper.isGeminiCandidate(
+                    app.key.className,
+                    app.label,
+                    app.key.className
+                )
+                if (isGemini) {
+                    if (preferCandidate(googleHostedGeminiEntry, app)) {
+                        googleHostedGeminiEntry = app
+                    }
+                } else {
+                    if (preferCandidate(googleDefaultEntry, app)) {
+                        googleDefaultEntry = app
+                    }
+                }
+            }
+        }
+
+        val bestByStorageKey = LinkedHashMap<String, Long>(entries.size)
+        for (item in entries) {
+            val resolvedEntry = when (item.packageName) {
+                com.orbit.launcher.core.UsageAccessSource.GEMINI_APP_PACKAGE ->
+                    byPkg[com.orbit.launcher.core.UsageAccessSource.GEMINI_APP_PACKAGE]
+                        ?: googleHostedGeminiEntry
+                com.orbit.launcher.core.UsageAccessSource.GOOGLE_APP_PACKAGE ->
+                    if (com.orbit.launcher.core.UsageAccessSource.isHostedGeminiActivity(item.lastClassName)) {
+                        byPkg[com.orbit.launcher.core.UsageAccessSource.GEMINI_APP_PACKAGE]
+                            ?: googleHostedGeminiEntry
+                            ?: googleDefaultEntry
+                    } else {
+                        googleDefaultEntry ?: byPkg[com.orbit.launcher.core.UsageAccessSource.GOOGLE_APP_PACKAGE]
+                    }
+                else -> byPkg[item.packageName]
+            } ?: continue
+
+            val key = resolvedEntry.key.storageKey
+            val prev = bestByStorageKey[key]
+            if (prev == null || item.lastForegroundMs > prev) {
+                bestByStorageKey[key] = item.lastForegroundMs
+            }
+        }
+
+        return bestByStorageKey.entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
+    }
 }
 
 /**
@@ -344,7 +425,7 @@ class DockView @JvmOverloads constructor(
         }
         geminiBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_gemini))
-            contentDescription = "Assistant"
+            contentDescription = context.getString(R.string.ws_assistant)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             isClickable = true
             isFocusable = true
@@ -833,5 +914,4 @@ class DockView @JvmOverloads constructor(
         dockTilePool.keys.retainAll(activePoolKeys)
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

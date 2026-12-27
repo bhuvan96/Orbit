@@ -19,9 +19,8 @@ import com.orbit.launcher.R
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitStore
-import com.orbit.launcher.core.OrbitUi
-import com.orbit.launcher.core.TextSnippet
-import kotlin.math.roundToInt
+import com.orbit.launcher.ui.OrbitUi
+import com.orbit.launcher.ui.dp
 
 /**
  * Material 3 bottom sheet for creating, editing, copying, and deleting reusable `;trigger`
@@ -30,9 +29,6 @@ import kotlin.math.roundToInt
 object SnippetManagerSheet {
 
     fun show(context: Context, palette: OrbitPalette, store: OrbitStore) {
-        val density = context.resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).roundToInt()
-
         lateinit var listContainer: LinearLayout
         lateinit var triggerInput: EditText
         lateinit var labelInput: EditText
@@ -43,68 +39,68 @@ object SnippetManagerSheet {
         val sheet = OrbitUi.createBottomSheet(
             context = context,
             palette = palette,
-            title = "Text Snippets",
-            subtitle = "Type ;trigger in Command Palette to copy in 1 tap"
+            title = context.getString(R.string.palette_text_snippets),
+            subtitle = context.getString(R.string.palette_type_trigger_in_command_palette_to_copy_in_1)
         ) { dialog, col ->
             fun inputBg(): GradientDrawable = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = context.dp(14).toFloat()
                 setColor(palette.surfaceContainerHighest)
-                setStroke(dp(1), (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
+                setStroke(context.dp(1), (0x33 shl 24) or (palette.outlineVariant and 0x00FFFFFF))
             }
 
             val topRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
             triggerInput = EditText(context).apply {
-                hint = ";trigger (e.g. zoom)"
+                hint = context.getString(R.string.palette_trigger_e_g_zoom)
                 textSize = 14f
                 isSingleLine = true
                 setTextColor(palette.onSurface)
                 setHintTextColor(palette.onSurfaceVariant)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
                 background = inputBg()
             }
             labelInput = EditText(context).apply {
-                hint = "Label (optional)"
+                hint = context.getString(R.string.palette_label_optional)
                 textSize = 14f
                 isSingleLine = true
                 setTextColor(palette.onSurface)
                 setHintTextColor(palette.onSurfaceVariant)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
                 background = inputBg()
             }
             topRow.addView(triggerInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
+                marginEnd = context.dp(8)
             })
             topRow.addView(labelInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             col.addView(topRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
+                bottomMargin = context.dp(8)
             })
 
             bodyInput = EditText(context).apply {
-                hint = "Expanded text to copy…"
+                hint = context.getString(R.string.palette_expanded_text_to_copy)
                 textSize = 14f
                 minLines = 2
                 maxLines = 4
                 gravity = Gravity.TOP or Gravity.START
                 setTextColor(palette.onSurface)
                 setHintTextColor(palette.onSurfaceVariant)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
                 background = inputBg()
             }
             col.addView(bodyInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                bottomMargin = context.dp(10)
             })
 
             saveBtn = TextView(context).apply {
-                text = "Save Snippet"
+                text = context.getString(R.string.palette_save_snippet)
                 textSize = 14f
                 gravity = Gravity.CENTER
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.onPrimaryContainer)
-                background = OrbitUi.rippleCard(palette.primaryContainer, dp(16).toFloat(), palette)
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                minHeight = dp(48)
+                background = OrbitUi.rippleCard(palette.primaryContainer, context.dp(16).toFloat(), palette)
+                setPadding(context.dp(16), context.dp(12), context.dp(16), context.dp(12))
+                minHeight = context.dp(48)
             }
 
             listContainer = LinearLayout(context).apply {
@@ -116,10 +112,10 @@ object SnippetManagerSheet {
                 val snippets = store.snippets.value
                 if (snippets.isEmpty()) {
                     val empty = TextView(context).apply {
-                        text = "No snippets saved yet. Add one above (e.g. ;email, ;addr, ;zoom)."
+                        text = context.getString(R.string.palette_no_snippets_saved_yet_add_one_above_e_g_emai)
                         textSize = 13f
                         setTextColor(palette.onSurfaceVariant)
-                        setPadding(dp(4), dp(8), dp(4), dp(4))
+                        setPadding(context.dp(4), context.dp(8), context.dp(4), context.dp(4))
                     }
                     listContainer.addView(empty)
                     return
@@ -128,8 +124,8 @@ object SnippetManagerSheet {
                     val row = LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(12), dp(8), dp(4), dp(8))
-                        background = OrbitUi.rippleCard(palette.surface, dp(16).toFloat(), palette)
+                        setPadding(context.dp(12), context.dp(8), context.dp(4), context.dp(8))
+                        background = OrbitUi.rippleCard(palette.surface, context.dp(16).toFloat(), palette)
                         setOnClickListener {
                             OrbitUi.haptic(it, HapticPreset.TAP)
                             context.getSystemService(ClipboardManager::class.java)
@@ -166,8 +162,8 @@ object SnippetManagerSheet {
                     row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
                     val delWrap = FrameLayout(context).apply {
-                        minimumWidth = dp(48)
-                        minimumHeight = dp(48)
+                        minimumWidth = context.dp(48)
+                        minimumHeight = context.dp(48)
                         isClickable = true
                         isFocusable = true
                         contentDescription = "Delete snippet ;${snip.trigger}"
@@ -176,7 +172,7 @@ object SnippetManagerSheet {
                             store.deleteSnippet(snip.id)
                             if (editingId == snip.id) {
                                 editingId = null
-                                saveBtn.text = "Save Snippet"
+                                saveBtn.text = context.getString(R.string.palette_save_snippet)
                             }
                             renderList()
                         }
@@ -186,15 +182,15 @@ object SnippetManagerSheet {
                         setColorFilter(palette.onSurfaceVariant)
                         isDuplicateParentStateEnabled = true
                     }
-                    delWrap.addView(delIcon, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
-                    row.addView(delWrap, LinearLayout.LayoutParams(dp(48), dp(48)))
+                    delWrap.addView(delIcon, FrameLayout.LayoutParams(context.dp(18), context.dp(18), Gravity.CENTER))
+                    row.addView(delWrap, LinearLayout.LayoutParams(context.dp(48), context.dp(48)))
 
                     listContainer.addView(
                         row,
                         LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = dp(6) }
+                        ).apply { bottomMargin = context.dp(6) }
                     )
                 }
             }
@@ -204,7 +200,7 @@ object SnippetManagerSheet {
                 val lbl = labelInput.text?.toString()?.trim().orEmpty()
                 val body = bodyInput.text?.toString()?.trim().orEmpty()
                 if (trig.isEmpty() || body.isEmpty()) {
-                    Toast.makeText(context, "Enter a trigger and text body", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, R.string.palette_enter_a_trigger_and_text_body, Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 OrbitUi.haptic(it, HapticPreset.CONFIRM)
@@ -213,7 +209,7 @@ object SnippetManagerSheet {
                 triggerInput.setText("")
                 labelInput.setText("")
                 bodyInput.setText("")
-                saveBtn.text = "Save Snippet"
+                saveBtn.text = context.getString(R.string.palette_save_snippet)
                 renderList()
             }
 
@@ -222,7 +218,7 @@ object SnippetManagerSheet {
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(12) }
+                ).apply { bottomMargin = context.dp(12) }
             )
             col.addView(
                 listContainer,

@@ -1,5 +1,6 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -13,7 +14,7 @@ import androidx.core.content.ContextCompat
 import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import kotlin.math.roundToInt
 
 /**
@@ -54,16 +55,16 @@ internal class EditAddPageCardView(context: Context) : FrameLayout(context) {
         iconBadge.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_add))
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            contentDescription = "Add new Home screen"
+            contentDescription = context.getString(R.string.ws_add_new_home_screen)
         }
         titleView.apply {
-            text = "Add Screen"
+            text = context.getString(R.string.ws_add_screen)
             textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
         }
         subtitleView.apply {
-            text = "Tap to append a new Home page"
+            text = context.getString(R.string.ws_tap_to_append_a_new_home_page)
             textSize = 12.5f
             gravity = Gravity.CENTER
         }
@@ -138,5 +139,4 @@ internal class EditAddPageCardView(context: Context) : FrameLayout(context) {
         subtitleView.setTextColor(palette.onSurfaceVariant)
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

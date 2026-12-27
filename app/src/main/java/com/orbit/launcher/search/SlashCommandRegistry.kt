@@ -1,6 +1,5 @@
 package com.orbit.launcher.search
 
-import com.orbit.launcher.core.OrbitCapabilities
 import com.orbit.launcher.smartspace.FocusTimerParser
 import com.orbit.launcher.smartspace.TimerSlashCommand
 import java.util.Locale
@@ -40,6 +39,7 @@ object SlashCommandRegistry {
     const val CMD_AUDIO_OUTPUT = "audio_output"
     const val CMD_OPEN_VAULT = "open_vault"
     const val CMD_MANAGE_SNIPPETS = "manage_snippets"
+    const val CMD_MANAGE_BANGS = "manage_bangs"
     const val CMD_TIMER_DEFAULT = "timer_start:600000:"
     const val CMD_POMO_DEFAULT = "pomo_start:1500000:300000:"
     const val CMD_JUMP_PAGE_PREFIX = "jump_page_"
@@ -192,6 +192,13 @@ object SlashCommandRegistry {
             subtitle = "Create & edit reusable ;trigger text snippets"
         ),
         SlashCommandSpec(
+            commandId = CMD_MANAGE_BANGS,
+            primarySlash = "/bangs",
+            aliases = listOf("bangs", "bang", "shortcuts", "custombangs"),
+            title = "/bangs — Custom Bangs",
+            subtitle = "Add or edit custom !prefix search shortcuts"
+        ),
+        SlashCommandSpec(
             commandId = CMD_OPEN_BACKUP,
             primarySlash = "/backup",
             aliases = listOf("backup", "restore", "export", "import"),
@@ -210,8 +217,7 @@ object SlashCommandRegistry {
 
     private val pageNumberRegex = Regex("""^(?:page|p)\s*(\d+)?$""", RegexOption.IGNORE_CASE)
 
-    private fun availableSpecs(): List<SlashCommandSpec> =
-        if (OrbitCapabilities.canUseAccessibility) specs else specs.filterNot { it.requiresAccessibility }
+    private fun availableSpecs(): List<SlashCommandSpec> = specs
 
     fun isSlashQuery(rawQuery: String): Boolean = rawQuery.trimStart().startsWith("/")
 

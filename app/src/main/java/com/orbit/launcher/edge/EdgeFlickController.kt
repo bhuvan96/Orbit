@@ -1,5 +1,6 @@
 package com.orbit.launcher.edge
 
+import com.orbit.launcher.ui.dp
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -29,8 +30,7 @@ import com.orbit.launcher.AppGraph
 import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
-import com.orbit.launcher.billing.OrbitProFeature
-import com.orbit.launcher.core.OrbitCapabilities
+import com.orbit.launcher.core.OrbitLog
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.PlaceCardActionType
 import com.orbit.launcher.core.UsageAccessSource
@@ -81,6 +81,8 @@ class EdgeFlickController(
 
     private var receiverRegistered: Boolean = false
     private var foregroundObserverRegistered: Boolean = false
+    private var pendingUnlockResyncRunnable: Runnable? = null
+    private var unlockResyncAttempt: Int = 0
 
     private val foregroundObserver: (String) -> Unit = { pkg ->
         currentForegroundPackage = pkg
@@ -92,24 +94,50 @@ class EdgeFlickController(
                 hiddenApps = graph.store.prefs.value.hiddenApps
             )
         }
+        if (pkg != appContext.packageName &&
+            !orbitHomeVisible &&
+            panelOverlay?.isShowing != true &&
+            handleView?.visibility != View.VISIBLE
+        ) {
+            syncState(previewPulse = false)
+        }
     }
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    cancelPendingUnlockResync()
                     panelOverlay?.dismiss(immediate = true)
                     pinCardOverlay?.setPrivacyHidden(true)
                     multiPasteOverlay?.setPrivacyHidden(true)
                     syncState(previewPulse = false)
                 }
-                Intent.ACTION_USER_PRESENT,
+                Intent.ACTION_SCREEN_ON -> {
+                    syncState(previewPulse = false)
+                    if (!isPrivacyHiddenNow()) {
+                        cancelPendingUnlockResync()
+                    }
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    cancelPendingUnlockResync()
+                    syncState(previewPulse = false)
+                    if (isPrivacyHiddenNow()) {
+                        scheduleUnlockResyncIfStillLocked()
+                    }
+                }
                 Intent.ACTION_CONFIGURATION_CHANGED -> {
                     syncState(previewPulse = false)
                 }
             }
         }
     }
+
+    internal val handleViewForTest: EdgeFlickHandleView?
+        get() = handleView
+
+    internal val isReceiverRegisteredForTest: Boolean
+        get() = receiverRegistered
 
     fun setOrbitHomeVisible(visible: Boolean) {
         if (orbitHomeVisible == visible) return
@@ -125,8 +153,7 @@ class EdgeFlickController(
 
         val prefs = graph.store.prefs.value
         val canDraw = Settings.canDrawOverlays(appContext)
-        val hasEdgePro = graph.proEntitlement.hasAccess(com.orbit.launcher.billing.OrbitProFeature.EDGE_FLICK)
-        if (!prefs.edgeFlickEnabled || !hasEdgePro || !canDraw || windowManager == null) {
+        if (!prefs.edgeFlickEnabled || !canDraw || windowManager == null) {
             teardown()
             return
         }
@@ -158,8 +185,8 @@ class EdgeFlickController(
             hideInLandscape = prefs.edgeFlickHideInLandscape
         )
 
-        val desiredWidth = dp(18 + curvedInsetDp)
-        val desiredHeight = dp(EdgeFlickPolicy.clampHeightDp(prefs.edgeFlickHeightDp))
+        val desiredWidth = appContext.dp(18 + curvedInsetDp)
+        val desiredHeight = appContext.dp(EdgeFlickPolicy.clampHeightDp(prefs.edgeFlickHeightDp))
         val desiredGravity = Gravity.TOP or
             if (prefs.edgeFlickSide == EdgeSide.RIGHT) Gravity.END else Gravity.START
         val (screenH, topInset, bottomInset) = resolveScreenMetricsAndInsets()
@@ -174,47 +201,18 @@ class EdgeFlickController(
         val existing = handleView
         val existingLp = handleParams
         if (existing == null || existingLp == null) {
-            val view = EdgeFlickHandleView(
-                context = themedCtx,
-                onTrigger = { openPanel(fromPreview = false) },
-                onCmdTab = { performCmdTab() }
-            ).apply {
-                applyVisuals(
-                    palette = palette,
-                    side = prefs.edgeFlickSide,
-                    opacityPercent = prefs.edgeFlickOpacityPercent,
-                    cmdTabEnabled = prefs.edgeFlickCmdTabEnabled,
-                    curvedEdgeInsetDp = curvedInsetDp
-                )
-                visibility = if (shouldShow) View.VISIBLE else View.GONE
-            }
-            val lp = WindowManager.LayoutParams(
-                desiredWidth,
-                desiredHeight,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = desiredGravity
-                x = 0
-                y = desiredY
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            }
-            val added = runCatching {
-                windowManager.addView(view, lp)
-                true
-            }.getOrDefault(false)
-            if (added) {
-                handleView = view
-                handleParams = lp
-                view.post { view.updateGestureExclusion() }
-                if (previewPulse && shouldShow) {
-                    view.pulseHighlight()
-                }
-            }
+            attachHandleView(
+                themedCtx = themedCtx,
+                palette = palette,
+                prefs = prefs,
+                curvedInsetDp = curvedInsetDp,
+                shouldShow = shouldShow,
+                desiredWidth = desiredWidth,
+                desiredHeight = desiredHeight,
+                desiredGravity = desiredGravity,
+                desiredY = desiredY,
+                previewPulse = previewPulse
+            )
         } else {
             existing.applyVisuals(
                 palette = palette,
@@ -223,9 +221,13 @@ class EdgeFlickController(
                 cmdTabEnabled = prefs.edgeFlickCmdTabEnabled,
                 curvedEdgeInsetDp = curvedInsetDp
             )
+            val wasHidden = existing.visibility != View.VISIBLE
             val desiredVis = if (shouldShow) View.VISIBLE else View.GONE
             if (existing.visibility != desiredVis) {
                 existing.visibility = desiredVis
+                if (desiredVis == View.VISIBLE && wasHidden) {
+                    existing.post { existing.updateGestureExclusion() }
+                }
             }
             val needsLayoutUpdate = existingLp.width != desiredWidth ||
                 existingLp.height != desiredHeight ||
@@ -236,11 +238,93 @@ class EdgeFlickController(
                 existingLp.height = desiredHeight
                 existingLp.gravity = desiredGravity
                 existingLp.y = desiredY
-                runCatching { windowManager.updateViewLayout(existing, existingLp) }
+                val updated = try {
+                    windowManager.updateViewLayout(existing, existingLp)
+                    true
+                } catch (err: IllegalArgumentException) {
+                    OrbitLog.w("EdgeFlick", "updateViewLayout failed, reattaching", err)
+                    false
+                } catch (err: Throwable) {
+                    OrbitLog.w("EdgeFlick", "updateViewLayout threw", err)
+                    true
+                }
+                if (!updated) {
+                    handleView = null
+                    handleParams = null
+                    attachHandleView(
+                        themedCtx = themedCtx,
+                        palette = palette,
+                        prefs = prefs,
+                        curvedInsetDp = curvedInsetDp,
+                        shouldShow = shouldShow,
+                        desiredWidth = desiredWidth,
+                        desiredHeight = desiredHeight,
+                        desiredGravity = desiredGravity,
+                        desiredY = desiredY,
+                        previewPulse = previewPulse
+                    )
+                    return
+                }
                 existing.post { existing.updateGestureExclusion() }
             }
             if (previewPulse && shouldShow) {
                 existing.pulseHighlight()
+            }
+        }
+    }
+
+    private fun attachHandleView(
+        themedCtx: Context,
+        palette: com.orbit.launcher.core.OrbitPalette,
+        prefs: com.orbit.launcher.core.OrbitPrefs,
+        curvedInsetDp: Int,
+        shouldShow: Boolean,
+        desiredWidth: Int,
+        desiredHeight: Int,
+        desiredGravity: Int,
+        desiredY: Int,
+        previewPulse: Boolean
+    ) {
+        val wm = windowManager ?: return
+        val view = EdgeFlickHandleView(
+            context = themedCtx,
+            onTrigger = { openPanel(fromPreview = false) },
+            onCmdTab = { performCmdTab() }
+        ).apply {
+            applyVisuals(
+                palette = palette,
+                side = prefs.edgeFlickSide,
+                opacityPercent = prefs.edgeFlickOpacityPercent,
+                cmdTabEnabled = prefs.edgeFlickCmdTabEnabled,
+                curvedEdgeInsetDp = curvedInsetDp
+            )
+            visibility = if (shouldShow) View.VISIBLE else View.GONE
+        }
+        val lp = WindowManager.LayoutParams(
+            desiredWidth,
+            desiredHeight,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = desiredGravity
+            x = 0
+            y = desiredY
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        val added = OrbitLog.runLogged("EdgeFlick", "attachHandleView") {
+            wm.addView(view, lp)
+            true
+        }.getOrDefault(false)
+        if (added) {
+            handleView = view
+            handleParams = lp
+            view.post { view.updateGestureExclusion() }
+            if (previewPulse && shouldShow) {
+                view.pulseHighlight()
             }
         }
     }
@@ -250,7 +334,6 @@ class EdgeFlickController(
             mainHandler.post { openPanel(fromPreview) }
             return
         }
-        if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) return
         if (!Settings.canDrawOverlays(appContext) || windowManager == null) return
         if (panelOverlay?.isShowing == true) return
 
@@ -261,12 +344,12 @@ class EdgeFlickController(
         }
         val fgPkg = if (fromPreview) {
             appContext.packageName
-        } else if (OrbitCapabilities.canUseAccessibility && OrbitAccessibilityService.isRunning()) {
+        } else if (OrbitAccessibilityService.isRunning()) {
             currentForegroundPackage ?: appSwitchTracker.currentAppPackage(prefs.hiddenApps)
         } else {
             appSwitchTracker.currentAppPackage(prefs.hiddenApps) ?: currentForegroundPackage
         }
-        val splitSuggestion = if (OrbitCapabilities.canUseAccessibility && prefs.edgeFlickSplitNudgeEnabled && !fromPreview) {
+        val splitSuggestion = if (prefs.edgeFlickSplitNudgeEnabled && !fromPreview) {
             appSwitchTracker.activeSplitSuggestion(
                 currentForegroundPackage = fgPkg,
                 hiddenApps = prefs.hiddenApps,
@@ -292,8 +375,7 @@ class EdgeFlickController(
             onPinText = { title, text -> pinTextCard(title, text) },
             onPinLatestScreenshot = { pinLatestScreenshot() },
             onStartMultiPasteQueue = { items -> startMultiPasteQueue(items) },
-            canPinScreenshot = OrbitCapabilities.canUseScreenshotStorage &&
-                ScreenshotHelper.hasMediaReadPermission(appContext),
+            canPinScreenshot = ScreenshotHelper.hasMediaReadPermission(appContext),
             onSavePlaceCaptureScreen = { placeName, targetPackage, matchAnyBranch ->
                 savePlaceCaptureScreen(placeName, targetPackage, matchAnyBranch)
             },
@@ -313,7 +395,6 @@ class EdgeFlickController(
     }
 
     fun performCmdTab() {
-        if (!graph.proEntitlement.hasAccess(OrbitProFeature.EDGE_FLICK)) return
         val prefs = graph.store.prefs.value
         if (!prefs.edgeFlickCmdTabEnabled) return
 
@@ -322,7 +403,7 @@ class EdgeFlickController(
 
         val hiddenApps = prefs.hiddenApps
         val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
-        val activeFg = if (OrbitCapabilities.canUseAccessibility && OrbitAccessibilityService.isRunning()) {
+        val activeFg = if (OrbitAccessibilityService.isRunning()) {
             currentForegroundPackage ?: appSwitchTracker.currentAppPackage(hiddenApps)
         } else {
             appSwitchTracker.currentAppPackage(hiddenApps) ?: currentForegroundPackage
@@ -344,7 +425,7 @@ class EdgeFlickController(
 
         if (targetPkg == null) {
             val msg = if (!UsageAccessSource.hasPermission(appContext)) {
-                if (OrbitCapabilities.canUseAccessibility && !OrbitAccessibilityService.isRunning()) {
+                if (!OrbitAccessibilityService.isRunning()) {
                     "Grant Usage Access or Orbit Accessibility for Edge Cmd+Tab"
                 } else {
                     "Grant Usage Access for Edge Cmd+Tab"
@@ -362,13 +443,12 @@ class EdgeFlickController(
         } else {
             val launchIntent = appContext.packageManager.getLaunchIntentForPackage(targetPkg)
             if (launchIntent == null || !graph.appLauncher.safeStartIntent(launchIntent)) {
-                Toast.makeText(appContext, "Unable to switch to previous app", Toast.LENGTH_SHORT).show()
+                Toast.makeText(appContext, R.string.ws_unable_to_switch_to_previous_app, Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     fun launchSplitScreenPair(appAPkg: String, appBPkg: String) {
-        if (!OrbitCapabilities.canUseAccessibility) return
         appSwitchTracker.dismissPair(appAPkg, appBPkg, System.currentTimeMillis())
         val partnerPkg = if (currentForegroundPackage == appAPkg) appBPkg else appAPkg
         val toggled = OrbitAccessibilityService.toggleSplitScreen()
@@ -379,7 +459,7 @@ class EdgeFlickController(
                 graph.appLauncher.safeStartIntent(partnerIntent)
             }, 360L)
         } else if (!OrbitAccessibilityService.isRunning()) {
-            Toast.makeText(appContext, "Enable Orbit Accessibility for Split-Screen", Toast.LENGTH_SHORT).show()
+            Toast.makeText(appContext, R.string.ws_enable_orbit_accessibility_for_split_screen, Toast.LENGTH_SHORT).show()
         } else if (partnerIntent != null) {
             graph.appLauncher.safeStartIntent(partnerIntent)
         }
@@ -400,9 +480,8 @@ class EdgeFlickController(
     }
 
     fun pinLatestScreenshot() {
-        if (!OrbitCapabilities.canUseScreenshotStorage) return
         if (!ScreenshotHelper.hasMediaReadPermission(appContext)) {
-            Toast.makeText(appContext, "Grant Photos permission in Settings to pin screenshots", Toast.LENGTH_SHORT).show()
+            Toast.makeText(appContext, R.string.ws_grant_photos_permission_in_settings_to_pin_s, Toast.LENGTH_SHORT).show()
             return
         }
         if (!Settings.canDrawOverlays(appContext)) return
@@ -417,7 +496,7 @@ class EdgeFlickController(
                     return@post
                 }
                 if (bmp == null) {
-                    Toast.makeText(appContext, "No recent screenshot found", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appContext, R.string.ws_no_recent_screenshot_found, Toast.LENGTH_SHORT).show()
                     return@post
                 }
                 pinCardOverlay?.dismiss(immediate = true)
@@ -469,7 +548,6 @@ class EdgeFlickController(
         targetPackage: String,
         matchAnyBranch: Boolean
     ) {
-        if (!OrbitCapabilities.canUseAccessibility) return
         if (!OrbitAccessibilityService.isRunning()) {
             Toast.makeText(
                 appContext,
@@ -497,7 +575,7 @@ class EdgeFlickController(
                             }
                             mainHandler.post {
                                 if (fileName == null) {
-                                    Toast.makeText(appContext, "Unable to save captured pass", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(appContext, R.string.ws_unable_to_save_captured_pass, Toast.LENGTH_SHORT).show()
                                     return@post
                                 }
                                 val card = InstantPlaceCardEngine.buildQuickSaveCard(
@@ -565,7 +643,7 @@ class EdgeFlickController(
         val existing = graph.store.placeCards.value.firstOrNull { it.id == existingCardId } ?: return
         val fix = InstantPlaceCardEngine.readPassiveLocation(appContext)
         if (fix == null) {
-            Toast.makeText(appContext, "No location fix available yet", Toast.LENGTH_SHORT).show()
+            Toast.makeText(appContext, R.string.ws_no_location_fix_available_yet, Toast.LENGTH_SHORT).show()
             return
         }
         val updated = InstantPlaceCardEngine.appendBranchPinIfDistinct(
@@ -590,7 +668,40 @@ class EdgeFlickController(
         }
     }
 
+    private fun cancelPendingUnlockResync() {
+        pendingUnlockResyncRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingUnlockResyncRunnable = null
+        unlockResyncAttempt = 0
+    }
+
+    private fun scheduleUnlockResyncIfStillLocked() {
+        if (!isPrivacyHiddenNow()) {
+            cancelPendingUnlockResync()
+            return
+        }
+        val attempt = unlockResyncAttempt
+        if (attempt >= UNLOCK_RESYNC_DELAYS_MS.size) {
+            pendingUnlockResyncRunnable = null
+            unlockResyncAttempt = 0
+            return
+        }
+        pendingUnlockResyncRunnable?.let { mainHandler.removeCallbacks(it) }
+        unlockResyncAttempt = attempt + 1
+        val runnable = Runnable {
+            pendingUnlockResyncRunnable = null
+            syncState(previewPulse = false)
+            if (isPrivacyHiddenNow()) {
+                scheduleUnlockResyncIfStillLocked()
+            } else {
+                unlockResyncAttempt = 0
+            }
+        }
+        pendingUnlockResyncRunnable = runnable
+        mainHandler.postDelayed(runnable, UNLOCK_RESYNC_DELAYS_MS[attempt])
+    }
+
     private fun teardown() {
+        cancelPendingUnlockResync()
         mainHandler.removeCallbacksAndMessages(null)
         ioScope.coroutineContext.cancelChildren()
         panelOverlay?.dismiss(immediate = true)
@@ -612,20 +723,24 @@ class EdgeFlickController(
         if (!receiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
                 addAction(Intent.ACTION_CONFIGURATION_CHANGED)
             }
             runCatching {
+                // ACTION_USER_PRESENT is dispatched by com.android.systemui (not system_server),
+                // so Android 13-15 silently drop it for RECEIVER_NOT_EXPORTED receivers.
+                // All four actions are Android protected system broadcasts.
                 ContextCompat.registerReceiver(
                     appContext,
                     stateReceiver,
                     filter,
-                    ContextCompat.RECEIVER_NOT_EXPORTED
+                    ContextCompat.RECEIVER_EXPORTED
                 )
                 receiverRegistered = true
             }
         }
-        if (OrbitCapabilities.canUseAccessibility && !foregroundObserverRegistered) {
+        if (!foregroundObserverRegistered) {
             OrbitAccessibilityService.addForegroundObserver(foregroundObserver)
             currentForegroundPackage = OrbitAccessibilityService.currentForegroundPackage()
             currentForegroundPackage?.let { pkg ->
@@ -648,9 +763,7 @@ class EdgeFlickController(
             receiverRegistered = false
         }
         if (foregroundObserverRegistered) {
-            if (OrbitCapabilities.canUseAccessibility) {
-                OrbitAccessibilityService.removeForegroundObserver(foregroundObserver)
-            }
+            OrbitAccessibilityService.removeForegroundObserver(foregroundObserver)
             foregroundObserverRegistered = false
         }
     }
@@ -668,7 +781,7 @@ class EdgeFlickController(
 
     private fun hydrateSwitchTrackerFromUsageIfNeeded(nowMs: Long = System.currentTimeMillis()) {
         val hiddenApps = graph.store.prefs.value.hiddenApps
-        val accessibilityRunning = OrbitCapabilities.canUseAccessibility && OrbitAccessibilityService.isRunning()
+        val accessibilityRunning = OrbitAccessibilityService.isRunning()
         if (accessibilityRunning &&
             appSwitchTracker.previousAppPackage(currentForegroundPackage, hiddenApps) != null
         ) {
@@ -819,12 +932,13 @@ class EdgeFlickController(
             return Triple(h, insets.top, insets.bottom)
         }
         val dm = appContext.resources.displayMetrics
-        return Triple(dm.heightPixels, dp(32), dp(32))
+        return Triple(dm.heightPixels, appContext.dp(32), appContext.dp(32))
     }
 
-    private fun dp(v: Int): Int = (v * appContext.resources.displayMetrics.density).roundToInt()
 
     companion object {
+        private val UNLOCK_RESYNC_DELAYS_MS = longArrayOf(180L, 450L)
+
         private val NON_SWITCHABLE_SYSTEM_PACKAGES = setOf(
             "com.google.android.apps.nexuslauncher",
             "com.android.launcher3",

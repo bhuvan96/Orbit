@@ -1,5 +1,7 @@
 package com.orbit.launcher.workspace
 
+import com.orbit.launcher.R
+import com.orbit.launcher.ui.dp
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
@@ -22,7 +24,7 @@ import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.roundToInt
@@ -92,7 +94,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
         subtitleView.apply {
-            text = "Take a 2-second breath — is opening this intentional?"
+            text = context.getString(R.string.ws_take_a_2_second_breath_is_opening_this_inten)
             textSize = 13.5f
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(6), dp(8), dp(14))
@@ -123,7 +125,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         })
 
         stayFocusedBtn.apply {
-            text = "Stay Focused"
+            text = context.getString(R.string.ws_stay_focused)
             textSize = 14.5f
             gravity = Gravity.CENTER
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
@@ -141,9 +143,9 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        open5mBtn.text = "Open 5m"
-        open15mBtn.text = "Open 15m"
-        openOnceBtn.text = "Just once"
+        open5mBtn.text = context.getString(R.string.ws_open_5m)
+        open15mBtn.text = context.getString(R.string.ws_open_15m)
+        openOnceBtn.text = context.getString(R.string.ws_just_once)
         listOf(
             open5mBtn to 5,
             open15mBtn to 15,
@@ -163,7 +165,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         card.addView(openRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         overlayHintBtn.apply {
-            text = "Enable overlay to blur app when time's up →"
+            text = context.getString(R.string.ws_enable_overlay_to_blur_app_when_time_s_up)
             textSize = 12f
             gravity = Gravity.CENTER
             minHeight = dp(48)
@@ -268,9 +270,9 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         } else {
             usageBadgeView.visibility = GONE
         }
-        stayFocusedBtn.text = "Stay Focused"
-        open5mBtn.text = "Open 5m"
-        open15mBtn.text = "Open 15m"
+        stayFocusedBtn.text = context.getString(R.string.ws_stay_focused)
+        open5mBtn.text = context.getString(R.string.ws_open_5m)
+        open15mBtn.text = context.getString(R.string.ws_open_15m)
         openOnceBtn.visibility = if (strictMode) GONE else VISIBLE
         breathTrack.visibility = VISIBLE
         iconView.visibility = VISIBLE
@@ -337,10 +339,10 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         pendingEntry = entry
         pendingAnchor = null
         titleView.text = "${durationMinutes}m up in $appLabel"
-        subtitleView.text = "Nice job pausing — ready to stay on Home or extend?"
-        stayFocusedBtn.text = "Stay on Home"
-        open5mBtn.text = "+5 min"
-        open15mBtn.text = "+15 min"
+        subtitleView.text = context.getString(R.string.ws_nice_job_pausing_ready_to_stay_on_home_or_ex)
+        stayFocusedBtn.text = context.getString(R.string.ws_stay_on_home)
+        open5mBtn.text = context.getString(R.string.ws_str_5_min)
+        open15mBtn.text = context.getString(R.string.ws_str_15_min)
         openOnceBtn.visibility = GONE
         usageBadgeView.visibility = GONE
         breathTrack.visibility = GONE
@@ -489,5 +491,4 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         )
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

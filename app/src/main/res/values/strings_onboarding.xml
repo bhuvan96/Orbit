@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_title">Welcome to Orbit</string>
+    <string name="onboarding_step_format">Step %1$d of %2$d</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_back">Back</string>
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_finish">Start Using Orbit</string>
+    <string name="onboarding_preset_title">Choose your starting layout</string>
+    <string name="onboarding_preset_subtitle">Pick a preset to match your style — you can customize everything later.</string>
+    <string name="onboarding_search_title">Search &amp; assistant</string>
+    <string name="onboarding_search_subtitle">Choose your default dock search provider and quick assistant shortcut.</string>
+    <string name="onboarding_home_title">Finish setup</string>
+    <string name="onboarding_home_subtitle">Set Orbit as your default Home app and optionally enable live Smartspace permissions.</string>
+    <string name="onboarding_set_default_home">Set Default Home</string>
+    <string name="onboarding_default_home_active">Default Home active</string>
+    <string name="onboarding_run_setup_guide">Run Setup Guide</string>
+    <string name="onboarding_run_setup_subtitle">Re-open the 3-step starter wizard anytime</string>
+</resources>

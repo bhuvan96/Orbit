@@ -68,19 +68,12 @@ object SettingsPresetsEngine {
         )
     )
 
-    fun isProPreset(presetId: StarterPresetId): Boolean =
-        presetId == StarterPresetId.FOCUS_CALM || presetId == StarterPresetId.POWER_COCKPIT
-
     fun apply(
         presetId: StarterPresetId,
         current: OrbitPrefs,
         hasOverlayPermission: Boolean = true,
-        hasLocationPermission: Boolean = true,
-        hasProAccess: Boolean = true
+        hasLocationPermission: Boolean = true
     ): OrbitPrefs {
-        if (!hasProAccess && isProPreset(presetId)) {
-            return current
-        }
         return when (presetId) {
             StarterPresetId.CLEAN_ORBIT -> current.copy(
                 gridColumns = 4,
@@ -116,7 +109,7 @@ object SettingsPresetsEngine {
                 blurEnabled = true,
                 focusMode = FocusMode.WORK,
                 contextWindDownEnabled = true,
-                catchUpCapsuleEnabled = if (hasProAccess) true else current.catchUpCapsuleEnabled
+                catchUpCapsuleEnabled = true
             )
 
             StarterPresetId.POWER_COCKPIT -> current.copy(
@@ -124,12 +117,12 @@ object SettingsPresetsEngine {
                 gridRows = 5,
                 showHomeLabels = true,
                 blurEnabled = true,
-                edgeFlickEnabled = if (hasOverlayPermission && hasProAccess) true else current.edgeFlickEnabled,
+                edgeFlickEnabled = if (hasOverlayPermission) true else current.edgeFlickEnabled,
                 clipboardIntentChipEnabled = true,
                 instantPlaceCardsEnabled = if (hasLocationPermission) true else current.instantPlaceCardsEnabled,
-                pickupRadarEnabled = if (hasProAccess) true else current.pickupRadarEnabled,
-                departureCardEnabled = if (hasProAccess) true else current.departureCardEnabled,
-                ghostActionsEnabled = if (hasProAccess) true else current.ghostActionsEnabled
+                pickupRadarEnabled = true,
+                departureCardEnabled = true,
+                ghostActionsEnabled = true
             )
         }
     }
@@ -138,15 +131,13 @@ object SettingsPresetsEngine {
         presetId: StarterPresetId,
         current: OrbitPrefs,
         hasOverlayPermission: Boolean = true,
-        hasLocationPermission: Boolean = true,
-        hasProAccess: Boolean = true
+        hasLocationPermission: Boolean = true
     ): List<PresetChange> {
         val next = apply(
             presetId = presetId,
             current = current,
             hasOverlayPermission = hasOverlayPermission,
-            hasLocationPermission = hasLocationPermission,
-            hasProAccess = hasProAccess
+            hasLocationPermission = hasLocationPermission
         )
         val changes = ArrayList<PresetChange>()
 

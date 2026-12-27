@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Orbit</string>
     <string name="settings_title">Orbit Settings</string>
-    <string name="accessibility_service_label">Orbit Screen Lock</string>
+    <string name="accessibility_service_label">Orbit Power Actions</string>
     <string name="accessibility_service_desc">Used strictly for optional Home gestures and commands (screen lock, notification shade, quick settings, recents, screenshot). Reads zero screen content.</string>
     <string name="search_hint">Apps, /commands, math, dates, notes…</string>
     <string name="dock_search_hint">Search apps &amp; web</string>
@@ -58,4 +58,11 @@
     <string name="cd_voice_search">Voice search</string>
     <string name="cd_google_lens">Visual search</string>
     <string name="cd_audio_output">Switch audio output</string>
+
+    <!-- Shared UI Controls & Feedback -->
+    <string name="common_unable_to_open_shortcut">Unable to open shortcut</string>
+    <string name="common_search_settings">Search settings</string>
+    <string name="common_search_settings_grid_blur_edge_place">Search settings (grid, blur, edge, place…)</string>
+    <string name="common_optional_system_permission_you_stay_in_full">Optional system permission — you stay in full control</string>
+    <string name="common_not_now">Not Now</string>
 </resources>

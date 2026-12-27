@@ -1,5 +1,6 @@
 package com.orbit.launcher.search
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.text.Editable
 import android.text.TextWatcher
@@ -31,7 +32,7 @@ import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.workspace.IconTileView
@@ -132,7 +133,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             visibility = GONE
         }
         recentHeader.apply {
-            text = "Recent Apps"
+            text = context.getString(R.string.palette_recent_apps)
             textSize = 12f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
@@ -168,12 +169,12 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             gravity = Gravity.CENTER_VERTICAL
         }
         clipsHeader.apply {
-            text = "Clipboard Vault"
+            text = context.getString(R.string.palette_clipboard_vault)
             textSize = 12f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
         clipsClearBtn.apply {
-            text = "Clear"
+            text = context.getString(R.string.ws_clear)
             textSize = 11.5f
             gravity = Gravity.CENTER
             isDuplicateParentStateEnabled = true
@@ -184,7 +185,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             isFocusable = true
             minimumWidth = dp(48)
             minimumHeight = dp(48)
-            contentDescription = "Clear clipboard vault"
+            contentDescription = context.getString(R.string.palette_clear_clipboard_vault)
             setOnClickListener {
                 clipboardVault?.clear()
                 renderClipsStrip(visible = false)
@@ -258,7 +259,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         }
         clearBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
-            contentDescription = "Clear search query"
+            contentDescription = context.getString(R.string.palette_clear_search_query)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -416,14 +417,14 @@ class CommandPaletteOverlay @JvmOverloads constructor(
             val recentApps = results.filterIsInstance<SearchResult.AppResult>().take(4)
             searchSession.adapter.submit(emptyList())
             resultsList.visibility = INVISIBLE
-            bindAppsStripCard(title = "Recent Apps", apps = recentApps, pipeline = pipeline)
+            bindAppsStripCard(title = context.getString(R.string.palette_recent_apps), apps = recentApps, pipeline = pipeline)
             renderClipsStrip(visible = true)
         } else {
             searchSession.applyInlineCompletion(results)
             renderClipsStrip(visible = false)
             val appHits = results.filterIsInstance<SearchResult.AppResult>().take(4)
             val otherHits = results.filterNot { it is SearchResult.AppResult }
-            bindAppsStripCard(title = "Apps", apps = appHits, pipeline = pipeline)
+            bindAppsStripCard(title = context.getString(R.string.palette_apps), apps = appHits, pipeline = pipeline)
             if (otherHits.isEmpty()) {
                 searchSession.adapter.submit(emptyList())
                 resultsList.visibility = INVISIBLE
@@ -503,7 +504,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
                 setOnClickListener { searchSession.handleClipTap(clip) }
                 setOnLongClickListener {
                     onSaveClipToNote?.invoke(clip.text)
-                    Toast.makeText(context, "Saved clip to Quick Notes", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, R.string.palette_saved_clip_to_quick_notes, Toast.LENGTH_SHORT).show()
                     true
                 }
             }
@@ -616,5 +617,4 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         )
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 }

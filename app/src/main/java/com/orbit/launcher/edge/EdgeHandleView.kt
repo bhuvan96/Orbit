@@ -1,5 +1,6 @@
 package com.orbit.launcher.edge
 
+import com.orbit.launcher.ui.dp
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
@@ -16,7 +17,7 @@ import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.PhoneMetricsEngine
 import com.orbit.launcher.core.SpringPhysics
 import kotlin.math.abs
@@ -337,7 +338,6 @@ class EdgeFlickHandleView(
         )
     }
 
-    private fun dp(v: Int): Int = (v * density).roundToInt()
 
     private fun blendColors(a: Int, b: Int, ratio: Float): Int {
         val inv = 1f - ratio

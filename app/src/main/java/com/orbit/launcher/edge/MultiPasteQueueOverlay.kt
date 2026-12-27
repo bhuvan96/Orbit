@@ -28,7 +28,7 @@ import com.google.android.material.color.DynamicColors
 import com.orbit.launcher.R
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
+import com.orbit.launcher.ui.OrbitUi
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -149,14 +149,14 @@ class MultiPasteQueueOverlay(
         val nextIcon = ImageView(themedCtx).apply {
             setImageDrawable(ContextCompat.getDrawable(themedCtx, R.drawable.ic_next))
             setColorFilter(palette.primary)
-            contentDescription = "Copy next item"
+            contentDescription = context.getString(R.string.ws_copy_next_item)
         }
         nextIconView = nextIcon
 
         val closeBtn = ImageView(themedCtx).apply {
             setImageDrawable(ContextCompat.getDrawable(themedCtx, R.drawable.ic_close))
             setColorFilter(palette.onSurfaceVariant)
-            contentDescription = "Close queue"
+            contentDescription = context.getString(R.string.ws_close_queue)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(5), dp(5), dp(5), dp(5))
             background = OrbitUi.rippleCard(0x00000000, dp(10).toFloat(), palette)

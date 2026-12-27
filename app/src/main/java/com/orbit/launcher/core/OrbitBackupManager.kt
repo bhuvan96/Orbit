@@ -1,9 +1,11 @@
 package com.orbit.launcher.core
 
 import com.orbit.launcher.edge.EdgeFlickPolicy
+import com.orbit.launcher.search.AppBangRegistry
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.Locale
 import java.util.UUID
 
 @Serializable
@@ -32,12 +34,49 @@ object OrbitBackupManager {
     private const val MAX_PREF_COLLECTION_ITEMS = 500
     private const val MAX_ALIAS_CHARS = 120
     private const val MAX_PLACE_CARDS = 30
+    private const val MAX_BANG_PREFIX_CHARS = 16
+    private const val MAX_BANG_LABEL_CHARS = 48
 
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
         encodeDefaults = true
         prettyPrint = true
+    }
+
+    fun isEncryptedBackup(rawJson: String): Boolean = BackupCrypto.isEncryptedEnvelope(rawJson)
+
+    fun encodeEncryptedBackup(
+        prefs: OrbitPrefs,
+        layout: OrbitLayout,
+        notes: List<QuickNote>,
+        snippets: List<TextSnippet> = emptyList(),
+        passphrase: CharArray,
+        nowMs: Long = System.currentTimeMillis(),
+        includePrivateVault: Boolean = false,
+        placeCards: List<InstantPlaceCard> = emptyList(),
+        iterations: Int = BackupCrypto.DEFAULT_ITERATIONS
+    ): String {
+        val plainJson = encodeBackup(
+            prefs = prefs,
+            layout = layout,
+            notes = notes,
+            snippets = snippets,
+            nowMs = nowMs,
+            includePrivateVault = includePrivateVault,
+            placeCards = placeCards
+        )
+        return BackupCrypto.encrypt(plainJson, passphrase, nowMs = nowMs, iterations = iterations)
+    }
+
+    fun decodeEncryptedBackup(
+        rawEnvelope: String,
+        passphrase: CharArray,
+        existingAttachmentNames: Set<String>? = null
+    ): OrbitBackupPayload? {
+        if (rawEnvelope.isBlank() || rawEnvelope.length > MAX_BACKUP_BYTES * 2) return null
+        val plainJson = BackupCrypto.decrypt(rawEnvelope, passphrase) ?: return null
+        return decodeBackup(plainJson, existingAttachmentNames = existingAttachmentNames)
     }
 
     /**
@@ -97,8 +136,9 @@ object OrbitBackupManager {
         existingAttachmentNames: Set<String>? = null
     ): OrbitBackupPayload? {
         if (rawJson.isBlank() || rawJson.length > MAX_BACKUP_BYTES) return null
-        val decoded = runCatching { json.decodeFromString<OrbitBackupPayload>(rawJson) }.getOrNull()
-            ?: return null
+        val decoded = OrbitLog.runLogged("OrbitBackup", "decodeBackup") {
+            json.decodeFromString<OrbitBackupPayload>(rawJson)
+        }.getOrNull() ?: return null
         if (decoded.version !in 1..CURRENT_VERSION) return null
 
         val safeAliases = LinkedHashMap<String, String>()
@@ -162,7 +202,8 @@ object OrbitBackupManager {
             preferredAssistantPackage = decoded.prefs.preferredAssistantPackage.trim().take(120),
             parkedCarDeviceName = decoded.prefs.parkedCarDeviceName.trim().take(80),
             compulsiveCheckThreshold = decoded.prefs.compulsiveCheckThreshold.coerceIn(3, 6),
-            autoMindfulDailyLimitMinutes = decoded.prefs.autoMindfulDailyLimitMinutes.coerceIn(15, 60)
+            autoMindfulDailyLimitMinutes = decoded.prefs.autoMindfulDailyLimitMinutes.coerceIn(15, 60),
+            customAppBangs = sanitizeCustomBangs(decoded.prefs.customAppBangs)
         )
 
         val sanitizedPages = decoded.layout.effectivePages().take(MAX_PAGES).map { page ->
@@ -275,5 +316,33 @@ object OrbitBackupManager {
             snippets = safeSnippets,
             placeCards = safePlaceCards
         )
+    }
+
+    private fun sanitizeCustomBangs(raw: List<CustomAppBang>): List<CustomAppBang> {
+        if (raw.isEmpty()) return emptyList()
+        val seenPrefixes = HashSet<String>()
+        val seenIds = HashSet<String>()
+        val out = ArrayList<CustomAppBang>(raw.size.coerceAtMost(AppBangRegistry.MAX_CUSTOM_BANGS))
+        for (item in raw) {
+            if (out.size >= AppBangRegistry.MAX_CUSTOM_BANGS) break
+            val prefix = item.prefix.trim().removePrefix("!").lowercase(Locale.US)
+            if (prefix.length !in 1..MAX_BANG_PREFIX_CHARS) continue
+            if (!prefix.all { it in 'a'..'z' || it in '0'..'9' }) continue
+            val url = item.urlTemplate.trim()
+            if (!AppBangRegistry.isSafeBangUrlTemplate(url)) continue
+            if (!seenPrefixes.add(prefix)) continue
+            val id = item.id.trim().takeIf { it.isNotEmpty() && seenIds.add(it) }
+                ?: UUID.randomUUID().toString().also { seenIds.add(it) }
+            val label = item.label.trim().take(MAX_BANG_LABEL_CHARS).ifEmpty { prefix }
+            val pkg = item.preferredPackage?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+            out += CustomAppBang(
+                id = id,
+                prefix = prefix,
+                label = label,
+                urlTemplate = url,
+                preferredPackage = pkg
+            )
+        }
+        return out
     }
 }

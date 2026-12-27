@@ -4,36 +4,25 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.LauncherApps
-import android.content.pm.ShortcutInfo
-import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.os.Process
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
-import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -47,27 +36,21 @@ import com.orbit.launcher.AppGraph
 import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
 import com.orbit.launcher.SettingsActivity
-import com.orbit.launcher.apps.IconRenderStyle
 import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
-import com.orbit.launcher.core.OrbitUi
-import com.orbit.launcher.core.ShareHelper
-import com.orbit.launcher.core.SmartAppPredictor
 import com.orbit.launcher.core.SpringPhysics
-import com.orbit.launcher.search.ClipKind
 import com.orbit.launcher.search.ClipboardItem
 import com.orbit.launcher.search.InlineGhostEditText
 import com.orbit.launcher.search.SearchCommandActions
 import com.orbit.launcher.search.SearchResult
 import com.orbit.launcher.search.SharedSearchSession
 import com.orbit.launcher.smartspace.AudioOutputController
-import com.orbit.launcher.smartspace.InstantPlaceCardEngine
 import com.orbit.launcher.smartspace.OrbitNotificationListener
-import com.orbit.launcher.smartspace.SmartspacePrioritizer
-import com.orbit.launcher.smartspace.hasExternalMediaAudioConnected
+import com.orbit.launcher.ui.OrbitUi
+import com.orbit.launcher.ui.dp
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -135,16 +118,34 @@ class EdgePanelOverlay(
     private var qrContainerView: LinearLayout? = null
     private var savePlaceContainerView: LinearLayout? = null
     private var activeForegroundPackage: String? = null
-    private var clipboardItemsContainer: LinearLayout? = null
-    private var clipboardQueueBtn: TextView? = null
-    private var clipboardClearBtn: TextView? = null
-    private var clipboardQueueFooter: LinearLayout? = null
-    private var clipboardStartQueueBtn: TextView? = null
     private var searchSession: SharedSearchSession? = null
     private var activeSide: EdgeSide = EdgeSide.RIGHT
     private var activePalette: OrbitPalette? = null
-    private var queueSelectionMode: Boolean = false
-    private val selectedQueueIds = ArrayList<String>(MultiPasteQueueState.MAX_ITEMS)
+
+    private val clipboardQueueView: EdgeClipboardQueueView by lazy {
+        EdgeClipboardQueueView(
+            appContext = appContext,
+            graph = graph,
+            host = object : EdgeClipboardQueueView.Host {
+                override fun dismiss(immediate: Boolean) = this@EdgePanelOverlay.dismiss(immediate = immediate)
+                override fun onPinText(title: String, text: String) = this@EdgePanelOverlay.onPinText(title, text)
+                override fun onStartMultiPasteQueue(items: List<ClipboardItem>) =
+                    this@EdgePanelOverlay.onStartMultiPasteQueue(items)
+                override fun onShowQr(
+                    rawText: String,
+                    title: String,
+                    clipboardItemId: String?,
+                    ctx: Context,
+                    palette: OrbitPalette
+                ) {
+                    placeAndQrController.showQrView(rawText, title, clipboardItemId, ctx, palette) { ctx.dp(it) }
+                }
+                override fun onHandleClipTap(item: ClipboardItem) {
+                    searchSession?.executor?.handleClipTap(item)
+                }
+            }
+        )
+    }
 
     private val placeAndQrController: EdgePlaceAndQrController by lazy {
         EdgePlaceAndQrController(object : EdgePlaceAndQrController.Host {
@@ -173,10 +174,7 @@ class EdgePanelOverlay(
                 }
                 if (refreshClipboard) {
                     activePalette?.let { pal ->
-                        rootView?.let { r ->
-                            val d = r.resources.displayMetrics.density
-                            refreshClipboardSection(r.context, pal) { v -> (v * d).roundToInt() }
-                        }
+                        rootView?.let { r -> clipboardQueueView.refresh(r.context, pal) }
                     }
                 }
             }
@@ -218,8 +216,6 @@ class EdgePanelOverlay(
         )
         val palette = OrbitTheme.resolve(themedCtx)
         activePalette = palette
-        val density = themedCtx.resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).roundToInt()
 
         val supportsCrossWindowBlur = prefs.blurEnabled &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -230,7 +226,7 @@ class EdgePanelOverlay(
             onWindowFocusGained = {
                 if (isAttached && !isDismissing) {
                     graph.clipboardVault.captureFromClipboard(appContext)
-                    refreshClipboardSection(themedCtx, palette, ::dp)
+                    clipboardQueueView.refresh(themedCtx, palette)
                 }
             },
             onBackPressed = {
@@ -267,12 +263,12 @@ class EdgePanelOverlay(
             orientation = LinearLayout.VERTICAL
             isClickable = true
             isFocusable = false
-            setPadding(dp(14), dp(10), dp(14), dp(14))
-            elevation = dp(18).toFloat()
+            setPadding(themedCtx.dp(14), themedCtx.dp(10), themedCtx.dp(14), themedCtx.dp(14))
+            elevation = themedCtx.dp(18).toFloat()
             background = OrbitUi.frostedPanelDrawable(
                 palette = palette,
-                radiusPx = dp(28).toFloat(),
-                strokePx = dp(1),
+                radiusPx = themedCtx.dp(28).toFloat(),
+                strokePx = themedCtx.dp(1),
                 elevated = true,
                 blurActive = supportsCrossWindowBlur
             )
@@ -280,27 +276,24 @@ class EdgePanelOverlay(
             clipToOutline = true
         }
 
-        // Top handle grabber + swipe-outward-to-dismiss + compact badge + close button
-        val headerRow = buildHeaderRow(themedCtx, palette, activeSide, ::dp)
+        val headerRow = EdgeQuickPinFooterView.buildHeaderRow(
+            ctx = themedCtx,
+            palette = palette,
+            side = activeSide,
+            onDismiss = { dismiss(immediate = false) }
+        )
         card.addView(
             headerRow,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(8)
+                bottomMargin = themedCtx.dp(8)
             }
         )
 
-        // Inline Search / Calculator / Quick-Note Bar
-        lateinit var searchBar: LinearLayout
-        lateinit var searchInput: InlineGhostEditText
-        lateinit var clearBtn: ImageView
-        lateinit var resultsRecycler: RecyclerView
-        lateinit var dashboardScroll: ScrollView
-
-        searchInput = InlineGhostEditText(themedCtx).apply {
-            hint = "Search, math, ;snippets, n note..."
+        val searchInput = InlineGhostEditText(themedCtx).apply {
+            hint = appContext.getString(R.string.ws_search_math_snippets_n_note)
             background = null
             textSize = 14.5f
             maxLines = 1
@@ -313,12 +306,12 @@ class EdgePanelOverlay(
         }
         searchInputView = searchInput
 
-        clearBtn = ImageView(themedCtx).apply {
+        val clearBtn = ImageView(themedCtx).apply {
             setImageDrawable(ContextCompat.getDrawable(themedCtx, R.drawable.ic_close))
             setColorFilter(palette.onSurfaceVariant)
-            contentDescription = "Clear search"
+            contentDescription = appContext.getString(R.string.ws_clear_search)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(themedCtx.dp(8), themedCtx.dp(8), themedCtx.dp(8), themedCtx.dp(8))
             visibility = View.GONE
             setOnClickListener { searchInput.setText("") }
         }
@@ -330,20 +323,20 @@ class EdgePanelOverlay(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
-        searchBar = LinearLayout(themedCtx).apply {
+        val searchBar = LinearLayout(themedCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(6), dp(6), dp(6))
+            setPadding(themedCtx.dp(12), themedCtx.dp(6), themedCtx.dp(6), themedCtx.dp(6))
             background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = themedCtx.dp(18).toFloat()
                 setColor(palette.surfaceContainerHighest)
-                setStroke(dp(1), OrbitUi.frostedStrokeColor(palette, subtle = true))
+                setStroke(themedCtx.dp(1), OrbitUi.frostedStrokeColor(palette, subtle = true))
             }
-            addView(searchIcon, LinearLayout.LayoutParams(dp(18), dp(18)).apply {
-                marginEnd = dp(8)
+            addView(searchIcon, LinearLayout.LayoutParams(themedCtx.dp(18), themedCtx.dp(18)).apply {
+                marginEnd = themedCtx.dp(8)
             })
             addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(clearBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+            addView(clearBtn, LinearLayout.LayoutParams(themedCtx.dp(36), themedCtx.dp(36)))
         }
         searchBarView = searchBar
         card.addView(
@@ -352,11 +345,11 @@ class EdgePanelOverlay(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(10)
+                bottomMargin = themedCtx.dp(10)
             }
         )
 
-        resultsRecycler = RecyclerView(themedCtx).apply {
+        val resultsRecycler = RecyclerView(themedCtx).apply {
             layoutManager = LinearLayoutManager(themedCtx)
             overScrollMode = View.OVER_SCROLL_NEVER
             itemAnimator = null
@@ -364,67 +357,7 @@ class EdgePanelOverlay(
         }
         resultsRecyclerView = resultsRecycler
 
-        val session = SharedSearchSession(
-            context = themedCtx,
-            paletteProvider = { activePalette ?: palette },
-            inputProvider = { searchInput },
-            resultsListProvider = { resultsRecycler },
-            onCloseSurface = { dismiss(immediate = true) }
-        ).apply {
-            attach(
-                engine = graph.commandPaletteEngine,
-                appLauncher = graph.appLauncher,
-                iconPipeline = graph.iconPipeline,
-                quickCaptureStore = graph.quickCapture,
-                appCatalog = graph.catalog
-            )
-            setActions(
-                SearchCommandActions(
-                    onOpenAudioOutput = {
-                        dismiss(immediate = true)
-                        AudioOutputController.openSystemOutputSwitcher(appContext)
-                    },
-                    onSelectFocusMode = { mode ->
-                        graph.store.updatePrefs { it.copy(focusMode = mode) }
-                        Toast.makeText(appContext, "Focus: ${FocusModeFilter.label(mode)}", Toast.LENGTH_SHORT).show()
-                    },
-                    onCycleFocusMode = {
-                        val modes = FocusMode.values()
-                        val cur = graph.store.prefs.value.focusMode
-                        val next = modes[(cur.ordinal + 1) % modes.size]
-                        graph.store.updatePrefs { it.copy(focusMode = next) }
-                        Toast.makeText(appContext, "Focus: ${FocusModeFilter.label(next)}", Toast.LENGTH_SHORT).show()
-                    },
-                    onToggleEditMode = { openOrbitHome() },
-                    onJumpToPage = { _ -> openOrbitHome() },
-                    onOpenFeed = { openOrbitHome() },
-                    onOpenDrawer = { openOrbitHome() },
-                    onOpenPrivateVault = {
-                        Toast.makeText(appContext, "Open Private Vault from Orbit Home", Toast.LENGTH_SHORT).show()
-                    },
-                    onManageSnippets = {
-                        Toast.makeText(appContext, "Manage snippets from Orbit Home search", Toast.LENGTH_SHORT).show()
-                    },
-                    onPinShortcut = { shortcut ->
-                        val pinned = graph.appLauncher.pinDynamicShortcut(shortcut)
-                        Toast.makeText(
-                            appContext,
-                            if (pinned) "Pinned ${shortcut.shortLabel}" else "Pin shortcuts from Orbit Home",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    },
-                    onLaunchApp = { entry, _ ->
-                        dismiss(immediate = true)
-                        graph.appLauncher.launch(entry, sourceView = null)
-                    },
-                    onExecuteTimerCommand = { cmd ->
-                        val msg = graph.focusTimer.execute(cmd)
-                        Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
-                        msg
-                    }
-                )
-            )
-        }
+        val session = createSearchSession(themedCtx, palette, searchInput, resultsRecycler)
         searchSession = session
         resultsRecycler.adapter = session.adapter
 
@@ -440,95 +373,8 @@ class EdgePanelOverlay(
             }
         }
 
-        // Dashboard Scroll Body
-        val dashboardCol = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-
-        // 1. Fresh OTP Card (when available & non-hidden)
-        val freshOtp = EdgeFlickPolicy.selectFreshOtp(
-            snapshot = OrbitNotificationListener.snapshot.value,
-            hiddenApps = prefs.hiddenApps,
-            nowMs = System.currentTimeMillis()
-        )
-        if (freshOtp != null && !freshOtp.otpCode.isNullOrBlank()) {
-            dashboardCol.addView(
-                buildOtpCard(themedCtx, palette, freshOtp.otpCode, freshOtp.appLabel, ::dp),
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(10)
-                }
-            )
-        }
-
-        // 1b. Smart Bounce Split-Screen Nudge (when alternating between 2 apps rapidly)
-        if (splitSuggestion != null) {
-            buildSplitNudgeBanner(themedCtx, palette, splitSuggestion, prefs.hiddenApps, ::dp)?.let { banner ->
-                dashboardCol.addView(
-                    banner,
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        bottomMargin = dp(10)
-                    }
-                )
-            }
-        }
-
-        // 2. Quick Apps Section (Pinned + Contextual Predicted)
-        dashboardCol.addView(
-            buildQuickAppsSection(themedCtx, palette, currentForegroundPackage, ::dp),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(10)
-            }
-        )
-
-        // 3. Clipboard Vault Section
-        val clipSection = buildClipboardSection(themedCtx, palette, ::dp)
-        dashboardCol.addView(
-            clipSection,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(10)
-            }
-        )
-
-        // 3b. Quick Pin Strip (Non-private Notes & Latest Screenshot)
-        buildQuickPinSection(themedCtx, palette, ::dp)?.let { quickPinSection ->
-            dashboardCol.addView(
-                quickPinSection,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(10)
-                }
-            )
-        }
-
-        // 4. Utility Footer Row
-        dashboardCol.addView(
-            buildUtilityFooter(
-                ctx = themedCtx,
-                palette = palette,
-                searchInput = searchInput,
-                dp = ::dp
-            ),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        dashboardScroll = object : ScrollView(themedCtx) {
+        val dashboardCol = buildDashboardColumn(themedCtx, palette, prefs, currentForegroundPackage, searchInput)
+        val dashboardScroll = object : ScrollView(themedCtx) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val maxH = (themedCtx.resources.displayMetrics.heightPixels * 0.58f).roundToInt()
                 val mode = MeasureSpec.getMode(heightMeasureSpec)
@@ -552,10 +398,9 @@ class EdgePanelOverlay(
         }
         dashboardScrollView = dashboardScroll
 
-        // Bounded RecyclerView height for inline search results
         val resultsWrap = object : FrameLayout(themedCtx) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val maxH = dp(272)
+                val maxH = themedCtx.dp(272)
                 val mode = MeasureSpec.getMode(heightMeasureSpec)
                 val size = MeasureSpec.getSize(heightMeasureSpec)
                 val cappedH = if (mode == MeasureSpec.UNSPECIFIED) maxH else min(size, maxH)
@@ -573,8 +418,8 @@ class EdgePanelOverlay(
                 )
             )
         }
-
         resultsWrapView = resultsWrap
+
         val qrContainer = LinearLayout(themedCtx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -588,34 +433,10 @@ class EdgePanelOverlay(
         }
         savePlaceContainerView = savePlaceContainer
 
-        card.addView(
-            resultsWrap,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-        card.addView(
-            dashboardScroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-        card.addView(
-            qrContainer,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-        card.addView(
-            savePlaceContainer,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
+        card.addView(resultsWrap, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        card.addView(dashboardScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        card.addView(qrContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        card.addView(savePlaceContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -645,16 +466,16 @@ class EdgePanelOverlay(
         })
 
         val screenW = themedCtx.resources.displayMetrics.widthPixels
-        val cardWidth = min(dp(348), (screenW - dp(28)).coerceAtLeast(dp(260)))
+        val cardWidth = min(themedCtx.dp(348), (screenW - themedCtx.dp(28)).coerceAtLeast(themedCtx.dp(260)))
         val cardGravity = Gravity.CENTER_VERTICAL or
             if (activeSide == EdgeSide.RIGHT) Gravity.END else Gravity.START
         root.addView(
             card,
             FrameLayout.LayoutParams(cardWidth, FrameLayout.LayoutParams.WRAP_CONTENT, cardGravity).apply {
-                marginStart = dp(14)
-                marginEnd = dp(14)
-                topMargin = dp(24)
-                bottomMargin = dp(24)
+                marginStart = themedCtx.dp(14)
+                marginEnd = themedCtx.dp(14)
+                topMargin = themedCtx.dp(24)
+                bottomMargin = themedCtx.dp(24)
             }
         )
 
@@ -667,40 +488,8 @@ class EdgePanelOverlay(
             insets
         }
 
-        var windowFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_DIM_BEHIND
-        if (supportsCrossWindowBlur) {
-            windowFlags = windowFlags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-        }
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            windowFlags,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
-            dimAmount = if (supportsCrossWindowBlur) {
-                if (palette.isNightMode) 0.24f else 0.14f
-            } else {
-                0.42f
-            }
-            if (supportsCrossWindowBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                blurBehindRadius = dp(24)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-
-        val enterShiftX = dp(if (activeSide == EdgeSide.RIGHT) 26 else -26).toFloat()
+        val params = buildOverlayLayoutParams(themedCtx, palette, supportsCrossWindowBlur)
+        val enterShiftX = themedCtx.dp(if (activeSide == EdgeSide.RIGHT) 26 else -26).toFloat()
         root.alpha = 0f
         card.scaleX = 0.90f
         card.scaleY = 0.90f
@@ -717,34 +506,236 @@ class EdgePanelOverlay(
         isAttached = true
         isDismissing = false
 
-        // Capture clipboard as soon as our overlay window receives focus
         graph.clipboardVault.captureFromClipboard(appContext)
-        refreshClipboardSection(themedCtx, palette, ::dp)
+        clipboardQueueView.refresh(themedCtx, palette)
 
         ViewCompat.requestApplyInsets(root)
         SpringPhysics.animate(root, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
-        SpringPhysics.animate(
-            card,
-            DynamicAnimation.SCALE_X,
-            1f,
-            dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY,
-            stiffness = SpringForce.STIFFNESS_MEDIUM
-        )
-        SpringPhysics.animate(
-            card,
-            DynamicAnimation.SCALE_Y,
-            1f,
-            dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY,
-            stiffness = SpringForce.STIFFNESS_MEDIUM
-        )
-        SpringPhysics.animate(
-            card,
-            DynamicAnimation.TRANSLATION_X,
-            0f,
-            dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-            stiffness = SpringForce.STIFFNESS_MEDIUM
-        )
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 1f, dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        SpringPhysics.animate(card, DynamicAnimation.TRANSLATION_X, 0f, dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY, stiffness = SpringForce.STIFFNESS_MEDIUM)
         return true
+    }
+
+    private fun createSearchSession(
+        themedCtx: Context,
+        palette: OrbitPalette,
+        searchInput: InlineGhostEditText,
+        resultsRecycler: RecyclerView
+    ): SharedSearchSession = SharedSearchSession(
+        context = themedCtx,
+        paletteProvider = { activePalette ?: palette },
+        inputProvider = { searchInput },
+        resultsListProvider = { resultsRecycler },
+        onCloseSurface = { dismiss(immediate = true) }
+    ).apply {
+        attach(
+            engine = graph.commandPaletteEngine,
+            appLauncher = graph.appLauncher,
+            iconPipeline = graph.iconPipeline,
+            quickCaptureStore = graph.quickCapture,
+            appCatalog = graph.catalog
+        )
+        setActions(
+            SearchCommandActions(
+                onOpenAudioOutput = {
+                    dismiss(immediate = true)
+                    AudioOutputController.openSystemOutputSwitcher(appContext)
+                },
+                onSelectFocusMode = { mode ->
+                    graph.store.updatePrefs { it.copy(focusMode = mode) }
+                    Toast.makeText(appContext, "Focus: ${FocusModeFilter.label(mode)}", Toast.LENGTH_SHORT).show()
+                },
+                onCycleFocusMode = {
+                    val modes = FocusMode.values()
+                    val cur = graph.store.prefs.value.focusMode
+                    val next = modes[(cur.ordinal + 1) % modes.size]
+                    graph.store.updatePrefs { it.copy(focusMode = next) }
+                    Toast.makeText(appContext, "Focus: ${FocusModeFilter.label(next)}", Toast.LENGTH_SHORT).show()
+                },
+                onToggleEditMode = { openOrbitHome() },
+                onJumpToPage = { _ -> openOrbitHome() },
+                onOpenFeed = { openOrbitHome() },
+                onOpenDrawer = { openOrbitHome() },
+                onOpenPrivateVault = {
+                    Toast.makeText(appContext, R.string.ws_open_private_vault_from_orbit_home, Toast.LENGTH_SHORT).show()
+                },
+                onManageSnippets = {
+                    Toast.makeText(appContext, R.string.ws_manage_snippets_from_orbit_home_search, Toast.LENGTH_SHORT).show()
+                },
+                onPinShortcut = { shortcut ->
+                    val pinned = graph.appLauncher.pinDynamicShortcut(shortcut)
+                    Toast.makeText(
+                        appContext,
+                        if (pinned) "Pinned ${shortcut.shortLabel}" else "Pin shortcuts from Orbit Home",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onLaunchApp = { entry, _ ->
+                    dismiss(immediate = true)
+                    graph.appLauncher.launch(entry, sourceView = null)
+                },
+                onExecuteTimerCommand = { cmd ->
+                    val msg = graph.focusTimer.execute(cmd)
+                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                    msg
+                },
+                onManageBangs = {
+                    Toast.makeText(
+                        appContext,
+                        "Manage custom bangs from Orbit Home or Settings > Backup",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onToggleSetting = { item, checked ->
+                    item.quickToggle?.let { qt ->
+                        graph.store.updatePrefs { qt.write(it, checked) }
+                    }
+                }
+            )
+        )
+    }
+
+    private fun buildDashboardColumn(
+        themedCtx: Context,
+        palette: OrbitPalette,
+        prefs: com.orbit.launcher.core.OrbitPrefs,
+        currentForegroundPackage: String?,
+        searchInput: InlineGhostEditText
+    ): LinearLayout {
+        val dashboardCol = LinearLayout(themedCtx).apply { orientation = LinearLayout.VERTICAL }
+        val bottomGapLp = {
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = themedCtx.dp(10) }
+        }
+
+        val freshOtp = EdgeFlickPolicy.selectFreshOtp(
+            snapshot = OrbitNotificationListener.snapshot.value,
+            hiddenApps = prefs.hiddenApps,
+            nowMs = System.currentTimeMillis()
+        )
+        if (freshOtp != null && !freshOtp.otpCode.isNullOrBlank()) {
+            dashboardCol.addView(
+                EdgeAppsStripView.buildOtpCard(
+                    ctx = themedCtx,
+                    palette = palette,
+                    code = freshOtp.otpCode,
+                    appLabel = freshOtp.appLabel,
+                    onCopyOtp = ::copyOtpAndDismiss
+                ),
+                bottomGapLp()
+            )
+        }
+
+        if (splitSuggestion != null) {
+            EdgeAppsStripView.buildSplitNudgeBanner(
+                ctx = themedCtx,
+                graph = graph,
+                palette = palette,
+                suggestion = splitSuggestion,
+                hiddenApps = prefs.hiddenApps,
+                onLaunchSplitPair = { a, b ->
+                    dismiss(immediate = true)
+                    onLaunchSplitPair(a, b)
+                },
+                onDismissSplitPair = onDismissSplitPair
+            )?.let { banner -> dashboardCol.addView(banner, bottomGapLp()) }
+        }
+
+        dashboardCol.addView(
+            EdgeAppsStripView.buildQuickAppsSection(
+                ctx = themedCtx,
+                graph = graph,
+                palette = palette,
+                currentForegroundPackage = currentForegroundPackage,
+                onLaunchApp = { app ->
+                    dismiss(immediate = true)
+                    graph.appLauncher.launch(app, sourceView = null)
+                }
+            ),
+            bottomGapLp()
+        )
+
+        dashboardCol.addView(clipboardQueueView.buildSection(themedCtx, palette), bottomGapLp())
+
+        EdgeQuickPinFooterView.buildQuickPinSection(
+            ctx = themedCtx,
+            graph = graph,
+            palette = palette,
+            canPinScreenshot = canPinScreenshot,
+            onPinLatestScreenshot = onPinLatestScreenshot,
+            onPinText = onPinText,
+            onShowQr = { rawText, title, ctx, pal ->
+                placeAndQrController.showQrView(rawText, title, null, ctx, pal) { ctx.dp(it) }
+            },
+            onDismissImmediate = { dismiss(immediate = true) }
+        )?.let { quickPinSection -> dashboardCol.addView(quickPinSection, bottomGapLp()) }
+
+        dashboardCol.addView(
+            EdgeQuickPinFooterView.buildUtilityFooter(
+                ctx = themedCtx,
+                palette = palette,
+                searchInput = searchInput,
+                onFocusAndShowKeyboard = ::focusAndShowKeyboard,
+                onOpenPlace = { ctx, pal ->
+                    placeAndQrController.showSavePlaceView(activeForegroundPackage, ctx, pal) { ctx.dp(it) }
+                },
+                onOpenHome = ::openOrbitHome,
+                onOpenSettings = {
+                    dismiss(immediate = true)
+                    graph.appLauncher.safeStartIntent(
+                        Intent(appContext, SettingsActivity::class.java)
+                            .putExtra(SettingsActivity.EXTRA_INITIAL_PAGE, "gestures")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            ),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        return dashboardCol
+    }
+
+    private fun buildOverlayLayoutParams(
+        themedCtx: Context,
+        palette: OrbitPalette,
+        supportsCrossWindowBlur: Boolean
+    ): WindowManager.LayoutParams {
+        var windowFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_DIM_BEHIND
+        if (supportsCrossWindowBlur) {
+            windowFlags = windowFlags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+        }
+        return WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            windowFlags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+            dimAmount = if (supportsCrossWindowBlur) {
+                if (palette.isNightMode) 0.24f else 0.14f
+            } else {
+                0.42f
+            }
+            if (supportsCrossWindowBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                blurBehindRadius = themedCtx.dp(24)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
     }
 
     fun dismiss(immediate: Boolean = false) {
@@ -769,23 +760,15 @@ class EdgePanelOverlay(
         val dpShift = (24 * root.resources.displayMetrics.density) *
             if (activeSide == EdgeSide.RIGHT) 1f else -1f
 
-        root.animate()
-            .alpha(0f)
-            .setDuration(130L)
-            .withEndAction { finishRemove() }
-            .start()
-        card.animate()
-            .translationX(dpShift)
-            .scaleX(0.94f)
-            .scaleY(0.94f)
-            .setDuration(130L)
-            .start()
+        root.animate().alpha(0f).setDuration(130L).withEndAction { finishRemove() }.start()
+        card.animate().translationX(dpShift).scaleX(0.94f).scaleY(0.94f).setDuration(130L).start()
     }
 
     private fun finishRemove() {
         graph.commandPaletteEngine.cancel()
         searchInputView?.let { hideKeyboard(it) }
         placeAndQrController.clear()
+        clipboardQueueView.clear()
         val root = rootView
         rootView = null
         cardView = null
@@ -799,13 +782,6 @@ class EdgePanelOverlay(
         savePlaceContainerView?.removeAllViews()
         savePlaceContainerView = null
         activeForegroundPackage = null
-        clipboardItemsContainer = null
-        clipboardQueueBtn = null
-        clipboardClearBtn = null
-        clipboardQueueFooter = null
-        clipboardStartQueueBtn = null
-        queueSelectionMode = false
-        selectedQueueIds.clear()
         searchSession = null
         isAttached = false
         isDismissing = false
@@ -815,1000 +791,17 @@ class EdgePanelOverlay(
         onDismissed()
     }
 
-    private fun buildHeaderRow(
-        ctx: Context,
-        palette: OrbitPalette,
-        side: EdgeSide,
-        dp: (Int) -> Int
-    ): View {
-        var swipeStartX = 0f
-        var swipeActive = false
-        val container = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            setOnTouchListener { _, ev ->
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        swipeStartX = ev.rawX
-                        swipeActive = true
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (!swipeActive) return@setOnTouchListener false
-                        val dx = ev.rawX - swipeStartX
-                        val outward = if (side == EdgeSide.RIGHT) dx else -dx
-                        if (outward > dp(36)) {
-                            swipeActive = false
-                            OrbitUi.haptic(this, HapticPreset.TICK)
-                            dismiss(immediate = false)
-                        }
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        swipeActive = false
-                        false
-                    }
-                    else -> false
-                }
-            }
-        }
-
-        val badge = TextView(ctx).apply {
-            text = "ORBIT EDGE"
-            textSize = 10.5f
-            letterSpacing = 0.08f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.primary)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor((0x20 shl 24) or (palette.primary and 0x00FFFFFF))
-            }
-        }
-
-        val pillWrap = FrameLayout(ctx)
-        val pill = View(ctx).apply {
-            background = GradientDrawable().apply {
-                cornerRadius = dp(999).toFloat()
-                setColor((0x55 shl 24) or (palette.onSurfaceVariant and 0x00FFFFFF))
-            }
-        }
-        pillWrap.addView(pill, FrameLayout.LayoutParams(dp(32), dp(4), Gravity.CENTER))
-
-        val closeBtn = ImageView(ctx).apply {
-            setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_close))
-            setColorFilter(palette.onSurfaceVariant)
-            contentDescription = "Close Edge Panel"
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = OrbitUi.rippleCard(0x00000000, dp(14).toFloat(), palette)
-            setOnClickListener {
-                OrbitUi.haptic(this, HapticPreset.TICK)
-                dismiss(immediate = false)
-            }
-        }
-
-        container.addView(badge, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        container.addView(pillWrap, LinearLayout.LayoutParams(0, dp(24), 1f))
-        container.addView(closeBtn, LinearLayout.LayoutParams(dp(30), dp(30)))
-        return container
-    }
-
-    private fun buildOtpCard(
-        ctx: Context,
-        palette: OrbitPalette,
-        code: String,
-        appLabel: String,
-        dp: (Int) -> Int
-    ): View {
-        val spaced = EdgeFlickPolicy.formatOtpCodeSpaced(code)
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = OrbitUi.rippleCard(palette.primaryContainer, dp(18).toFloat(), palette)
-            setOnClickListener {
-                copyOtpAndDismiss(this, code)
-            }
-        }
-
-        val icon = ImageView(ctx).apply {
-            setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_lock))
-            setColorFilter(palette.onPrimaryContainer)
-        }
-        card.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-            marginEnd = dp(10)
-        })
-
-        val textCol = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        textCol.addView(TextView(ctx).apply {
-            text = spaced
-            textSize = 16.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(palette.onPrimaryContainer)
-        })
-        if (appLabel.isNotBlank()) {
-            textCol.addView(TextView(ctx).apply {
-                text = "Code from $appLabel"
-                textSize = 11.5f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor((0xCC shl 24) or (palette.onPrimaryContainer and 0x00FFFFFF))
-            })
-        }
-        card.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        val copyChip = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor((0x24 shl 24) or (palette.onPrimaryContainer and 0x00FFFFFF))
-            }
-            addView(ImageView(ctx).apply {
-                setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_copy))
-                setColorFilter(palette.onPrimaryContainer)
-            }, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(4) })
-            addView(TextView(ctx).apply {
-                text = "Copy"
-                textSize = 12f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(palette.onPrimaryContainer)
-            })
-        }
-        card.addView(copyChip)
-        return card
-    }
-
     private fun copyOtpAndDismiss(anchor: View, rawCode: String) {
         OrbitUi.haptic(anchor, HapticPreset.CONFIRM)
         appContext.getSystemService(ClipboardManager::class.java)
             ?.setPrimaryClip(ClipData.newPlainText("Verification Code", rawCode.trim()))
-        Toast.makeText(appContext, "Copied OTP", Toast.LENGTH_SHORT).show()
+        Toast.makeText(appContext, R.string.ws_copied_otp, Toast.LENGTH_SHORT).show()
         dismiss(immediate = true)
-    }
-
-    private fun buildQuickAppsSection(
-        ctx: Context,
-        palette: OrbitPalette,
-        currentForegroundPackage: String?,
-        dp: (Int) -> Int
-    ): View {
-        val prefs = graph.store.prefs.value
-        val allApps = graph.catalog.snapshot.value.apps
-        val visibleApps = allApps.filter { it.key.storageKey !in prefs.hiddenApps }
-        val predCtx = SmartAppPredictor.resolveContext(
-            nowMs = System.currentTimeMillis(),
-            audioConnected = graph.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
-        )
-        val predResult = SmartAppPredictor.predict(
-            candidates = visibleApps,
-            launchCounts = graph.store.launchCounts.value,
-            recentLaunches = graph.store.recentLaunches.value,
-            routineStats = graph.store.routineStats.value,
-            context = predCtx,
-            limit = 8
-        )
-        val resolved = EdgeFlickPolicy.resolveQuickApps(
-            allApps = allApps,
-            pinnedKeys = prefs.edgeFlickPinnedApps,
-            predicted = predResult.apps,
-            hiddenApps = prefs.hiddenApps,
-            currentForegroundPackage = currentForegroundPackage,
-            limit = EdgeFlickPolicy.MAX_PINNED_APPS
-        )
-
-        val container = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val header = TextView(ctx).apply {
-            text = if (predResult.isContextual) "Apps • ${predResult.contextLabel}" else "Quick Apps"
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.onSurfaceVariant)
-            setPadding(dp(2), 0, dp(2), dp(6))
-        }
-        container.addView(header)
-
-        if (resolved.isEmpty()) {
-            container.addView(TextView(ctx).apply {
-                text = "Apps loading..."
-                textSize = 12f
-                setTextColor(palette.onSurfaceVariant)
-            })
-            return container
-        }
-
-        graph.iconPipeline.updateStyle(IconRenderStyle.from(prefs, palette))
-
-        val row = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        resolved.forEachIndexed { index, app ->
-            val tile = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(2), dp(6), dp(2), dp(6))
-                background = OrbitUi.rippleCard(0x00000000, dp(14).toFloat(), palette)
-                setOnClickListener {
-                    OrbitUi.haptic(this, HapticPreset.TAP)
-                    dismiss(immediate = true)
-                    graph.appLauncher.launch(app, sourceView = null)
-                }
-            }
-            val iconView = ImageView(ctx).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                contentDescription = app.label
-            }
-            graph.iconPipeline.bind(iconView, app, dp(44))
-            val labelView = TextView(ctx).apply {
-                text = app.label
-                textSize = 10.5f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER
-                setTextColor(palette.onSurface)
-                setPadding(0, dp(4), 0, 0)
-            }
-            tile.addView(iconView, LinearLayout.LayoutParams(dp(44), dp(44)))
-            tile.addView(labelView, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-            row.addView(
-                tile,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (index < resolved.lastIndex) marginEnd = dp(4)
-                }
-            )
-        }
-        container.addView(row)
-        return container
-    }
-
-    private fun buildSplitNudgeBanner(
-        ctx: Context,
-        palette: OrbitPalette,
-        suggestion: SplitPairSuggestion,
-        hiddenApps: Set<String>,
-        dp: (Int) -> Int
-    ): View? {
-        val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
-        if (suggestion.appAPackage in hiddenPkgs || suggestion.appBPackage in hiddenPkgs) {
-            return null
-        }
-        val apps = graph.catalog.snapshot.value.apps
-        val entryA = apps.firstOrNull {
-            it.key.packageName == suggestion.appAPackage && it.key.storageKey !in hiddenApps
-        } ?: return null
-        val entryB = apps.firstOrNull {
-            it.key.packageName == suggestion.appBPackage && it.key.storageKey !in hiddenApps
-        } ?: return null
-
-        graph.iconPipeline.updateStyle(IconRenderStyle.from(graph.store.prefs.value, palette))
-
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(8), dp(8))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor((0x20 shl 24) or (palette.primary and 0x00FFFFFF))
-                setStroke(dp(1), (0x44 shl 24) or (palette.primary and 0x00FFFFFF))
-            }
-        }
-
-        val iconA = ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        val iconB = ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        graph.iconPipeline.bind(iconA, entryA, dp(24))
-        graph.iconPipeline.bind(iconB, entryB, dp(24))
-
-        card.addView(iconA, LinearLayout.LayoutParams(dp(24), dp(24)))
-        card.addView(iconB, LinearLayout.LayoutParams(dp(24), dp(24)).apply {
-            marginStart = dp(4)
-            marginEnd = dp(8)
-        })
-
-        card.addView(TextView(ctx).apply {
-            text = "Split: ${entryA.label} + ${entryB.label}"
-            textSize = 12f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.onSurface)
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        card.addView(TextView(ctx).apply {
-            text = "Pair"
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.onPrimaryContainer)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = OrbitUi.rippleCard(palette.primaryContainer, dp(10).toFloat(), palette)
-            setOnClickListener {
-                OrbitUi.haptic(this, HapticPreset.CONFIRM)
-                dismiss(immediate = true)
-                onLaunchSplitPair(suggestion.appAPackage, suggestion.appBPackage)
-            }
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginStart = dp(6)
-        })
-
-        card.addView(ImageView(ctx).apply {
-            setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_close))
-            setColorFilter(palette.onSurfaceVariant)
-            contentDescription = "Dismiss split suggestion"
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(5), dp(5), dp(5), dp(5))
-            background = OrbitUi.rippleCard(0x00000000, dp(10).toFloat(), palette)
-            setOnClickListener {
-                OrbitUi.haptic(this, HapticPreset.TICK)
-                card.visibility = View.GONE
-                onDismissSplitPair(suggestion.appAPackage, suggestion.appBPackage)
-            }
-        }, LinearLayout.LayoutParams(dp(26), dp(26)).apply {
-            marginStart = dp(4)
-        })
-
-        return card
-    }
-
-    private fun buildClipboardSection(
-        ctx: Context,
-        palette: OrbitPalette,
-        dp: (Int) -> Int
-    ): View {
-        val section = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val topRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), 0, dp(2), dp(6))
-        }
-        val header = TextView(ctx).apply {
-            text = "Clipboard"
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.onSurfaceVariant)
-        }
-        val queueBtn = TextView(ctx).apply {
-            text = "Queue"
-            textSize = 11f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            setOnClickListener {
-                OrbitUi.haptic(this, HapticPreset.TICK)
-                queueSelectionMode = !queueSelectionMode
-                selectedQueueIds.clear()
-                refreshClipboardSection(ctx, palette, dp)
-            }
-        }
-        clipboardQueueBtn = queueBtn
-
-        val clearBtn = TextView(ctx).apply {
-            text = "Clear"
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.primary)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
-            background = OrbitUi.rippleCard(0x00000000, dp(10).toFloat(), palette)
-            setOnClickListener {
-                OrbitUi.haptic(this, HapticPreset.TICK)
-                queueSelectionMode = false
-                selectedQueueIds.clear()
-                graph.clipboardVault.clear()
-                refreshClipboardSection(ctx, palette, dp)
-            }
-        }
-        clipboardClearBtn = clearBtn
-
-        topRow.addView(header, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        topRow.addView(queueBtn, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginEnd = dp(4)
-        })
-        topRow.addView(clearBtn)
-        section.addView(topRow)
-
-        val itemsCol = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        clipboardItemsContainer = itemsCol
-        section.addView(itemsCol)
-
-        val queueFooter = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            setPadding(0, dp(6), 0, 0)
-        }
-        val startQueueBtn = TextView(ctx).apply {
-            textSize = 12f
-            gravity = Gravity.CENTER
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setOnClickListener {
-                val allById = graph.clipboardVault.items().associateBy { it.id }
-                val ordered = selectedQueueIds.mapNotNull { allById[it] }
-                if (ordered.size < 2) {
-                    Toast.makeText(appContext, "Select at least 2 items for queue", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                OrbitUi.haptic(this, HapticPreset.CONFIRM)
-                dismiss(immediate = true)
-                onStartMultiPasteQueue(ordered)
-            }
-        }
-        val cancelQueueBtn = TextView(ctx).apply {
-            text = "Cancel"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.onSurfaceVariant)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(12).toFloat(), palette)
-            setOnClickListener {
-                OrbitUi.haptic(this, HapticPreset.TICK)
-                queueSelectionMode = false
-                selectedQueueIds.clear()
-                refreshClipboardSection(ctx, palette, dp)
-            }
-        }
-        queueFooter.addView(startQueueBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(6)
-        })
-        queueFooter.addView(cancelQueueBtn)
-        clipboardQueueFooter = queueFooter
-        clipboardStartQueueBtn = startQueueBtn
-        section.addView(queueFooter)
-
-        refreshClipboardSection(ctx, palette, dp)
-        return section
-    }
-
-    private fun refreshClipboardSection(
-        ctx: Context,
-        palette: OrbitPalette,
-        dp: (Int) -> Int
-    ) {
-        val container = clipboardItemsContainer ?: return
-        container.removeAllViews()
-        val items = graph.clipboardVault.items().take(MultiPasteQueueState.MAX_ITEMS)
-        if (items.size < 2) {
-            queueSelectionMode = false
-            selectedQueueIds.clear()
-        } else {
-            val validIds = items.mapTo(HashSet(items.size)) { it.id }
-            selectedQueueIds.retainAll(validIds)
-        }
-
-        clipboardClearBtn?.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
-        clipboardQueueBtn?.apply {
-            visibility = if (items.size >= 2) View.VISIBLE else View.GONE
-            if (queueSelectionMode) {
-                setTextColor(palette.onPrimaryContainer)
-                background = OrbitUi.rippleCard(palette.primaryContainer, dp(10).toFloat(), palette)
-            } else {
-                setTextColor(palette.primary)
-                background = OrbitUi.rippleCard((0x1C shl 24) or (palette.primary and 0x00FFFFFF), dp(10).toFloat(), palette)
-            }
-        }
-
-        if (queueSelectionMode) {
-            clipboardQueueFooter?.visibility = View.VISIBLE
-            val ready = selectedQueueIds.size >= 2
-            clipboardStartQueueBtn?.apply {
-                text = if (ready) "Start Queue (${selectedQueueIds.size})" else "Select 2–5 items (${selectedQueueIds.size}/5)"
-                setTextColor(if (ready) palette.onPrimaryContainer else palette.onSurfaceVariant)
-                background = OrbitUi.rippleCard(
-                    if (ready) palette.primaryContainer else palette.surfaceContainerHighest,
-                    dp(12).toFloat(),
-                    palette
-                )
-            }
-        } else {
-            clipboardQueueFooter?.visibility = View.GONE
-        }
-
-        if (items.isEmpty()) {
-            container.addView(TextView(ctx).apply {
-                text = "Copy text in any app to see it here"
-                textSize = 12f
-                setTextColor(palette.onSurfaceVariant)
-                setPadding(dp(10), dp(10), dp(10), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(14).toFloat()
-                    setColor((0x66 shl 24) or (palette.surfaceContainerHighest and 0x00FFFFFF))
-                }
-            })
-            return
-        }
-
-        val resolvedIntent = if (!queueSelectionMode && graph.store.prefs.value.clipboardIntentChipEnabled) {
-            ClipboardIntentResolver.resolve(items.first(), graph.store.fxCache.value)
-        } else {
-            null
-        }
-        if (resolvedIntent != null) {
-            val latestItem = items.first()
-            val intentIconRes = when (resolvedIntent.action) {
-                is ClipboardIntentAction.CleanAndShare -> R.drawable.ic_share
-                is ClipboardIntentAction.InstantAnswer -> R.drawable.ic_sparkle
-                is ClipboardIntentAction.NavigateAddress -> R.drawable.ic_north_west
-                is ClipboardIntentAction.PinCode -> R.drawable.ic_pin
-                is ClipboardIntentAction.ShowQr -> R.drawable.ic_qr_code
-            }
-            val triggerIntentAction = {
-                when (val act = resolvedIntent.action) {
-                    is ClipboardIntentAction.CleanAndShare -> {
-                        OrbitUi.haptic(container, HapticPreset.CONFIRM)
-                        graph.clipboardVault.replaceItemText(latestItem.id, act.cleanedUrl)
-                        appContext.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText("Cleaned URL", act.cleanedUrl))
-                        dismiss(immediate = true)
-                        ShareHelper.shareText(appContext, act.cleanedUrl, "Share Clean Link")
-                    }
-                    is ClipboardIntentAction.InstantAnswer -> {
-                        OrbitUi.haptic(container, HapticPreset.CONFIRM)
-                        appContext.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText("Answer", act.answer))
-                        Toast.makeText(appContext, "Copied ${act.answer}", Toast.LENGTH_SHORT).show()
-                    }
-                    is ClipboardIntentAction.NavigateAddress -> {
-                        OrbitUi.haptic(container, HapticPreset.TAP)
-                        dismiss(immediate = true)
-                        if (!ClipboardIntentResolver.launchAddressNavigation(appContext, act.address)) {
-                            Toast.makeText(appContext, "No maps app available", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    is ClipboardIntentAction.PinCode -> {
-                        OrbitUi.haptic(container, HapticPreset.CONFIRM)
-                        dismiss(immediate = true)
-                        onPinText(act.label, act.code)
-                    }
-                    is ClipboardIntentAction.ShowQr -> {
-                        OrbitUi.haptic(container, HapticPreset.TAP)
-                        placeAndQrController.showQrView(
-                            rawText = act.content,
-                            title = if (act.isWifi) "Wi-Fi QR" else "Clipboard QR",
-                            clipboardItemId = latestItem.id,
-                            ctx = ctx,
-                            palette = palette,
-                            dp = dp
-                        )
-                    }
-                }
-            }
-            val intentBanner = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(8), dp(8))
-                background = OrbitUi.rippleCard(
-                    fillColor = (0x24 shl 24) or (palette.primary and 0x00FFFFFF),
-                    radiusPx = dp(14).toFloat(),
-                    palette = palette,
-                    strokeColor = (0x55 shl 24) or (palette.primary and 0x00FFFFFF),
-                    strokePx = dp(1)
-                )
-                setOnClickListener { triggerIntentAction() }
-            }
-            intentBanner.addView(ImageView(ctx).apply {
-                setImageDrawable(ContextCompat.getDrawable(ctx, intentIconRes))
-                setColorFilter(palette.primary)
-            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply {
-                marginEnd = dp(8)
-            })
-            val bannerTextCol = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-            }.apply {
-                addView(TextView(ctx).apply {
-                    text = resolvedIntent.title
-                    textSize = 13f
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(palette.onSurface)
-                })
-                addView(TextView(ctx).apply {
-                    text = resolvedIntent.subtitle
-                    textSize = 11f
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setTextColor(palette.onSurfaceVariant)
-                })
-            }
-            intentBanner.addView(bannerTextCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            })
-            intentBanner.addView(TextView(ctx).apply {
-                text = resolvedIntent.chipLabel
-                textSize = 11f
-                maxLines = 1
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(palette.onPrimaryContainer)
-                setPadding(dp(9), dp(5), dp(9), dp(5))
-                background = OrbitUi.rippleCard(palette.primaryContainer, dp(11).toFloat(), palette)
-                setOnClickListener { triggerIntentAction() }
-            })
-            container.addView(intentBanner, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(6)
-            })
-        }
-
-        items.forEachIndexed { index, item ->
-            val iconRes = when (item.kind) {
-                ClipKind.LINK -> R.drawable.ic_open_in_new
-                ClipKind.PHONE -> R.drawable.ic_phone
-                ClipKind.CODE -> R.drawable.ic_lock
-                ClipKind.TEXT -> R.drawable.ic_copy
-            }
-            val queueOrder = if (queueSelectionMode) selectedQueueIds.indexOf(item.id) else -1
-            val rowBgColor = if (queueOrder >= 0) {
-                (0x28 shl 24) or (palette.primary and 0x00FFFFFF)
-            } else {
-                palette.surfaceContainerHighest
-            }
-
-            val row = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(7), dp(8), dp(7))
-                background = OrbitUi.rippleCard(rowBgColor, dp(14).toFloat(), palette)
-                setOnClickListener {
-                    if (queueSelectionMode) {
-                        OrbitUi.haptic(this, HapticPreset.TICK)
-                        if (selectedQueueIds.contains(item.id)) {
-                            selectedQueueIds.remove(item.id)
-                        } else if (selectedQueueIds.size < MultiPasteQueueState.MAX_ITEMS) {
-                            selectedQueueIds.add(item.id)
-                        } else {
-                            Toast.makeText(
-                                appContext,
-                                "Queue limit is ${MultiPasteQueueState.MAX_ITEMS} items",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        refreshClipboardSection(ctx, palette, dp)
-                    } else {
-                        OrbitUi.haptic(this, HapticPreset.TAP)
-                        appContext.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText("Clip", item.text))
-                        Toast.makeText(appContext, "Copied", Toast.LENGTH_SHORT).show()
-                        dismiss(immediate = true)
-                    }
-                }
-            }
-
-            if (queueSelectionMode) {
-                val badge = TextView(ctx).apply {
-                    text = if (queueOrder >= 0) "${queueOrder + 1}" else ""
-                    textSize = 11f
-                    gravity = Gravity.CENTER
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(palette.onPrimaryContainer)
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        if (queueOrder >= 0) {
-                            setColor(palette.primaryContainer)
-                        } else {
-                            setColor(Color.TRANSPARENT)
-                            setStroke(dp(1), palette.outlineVariant)
-                        }
-                    }
-                }
-                row.addView(badge, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                    marginEnd = dp(8)
-                })
-            } else {
-                row.addView(ImageView(ctx).apply {
-                    setImageDrawable(ContextCompat.getDrawable(ctx, iconRes))
-                    setColorFilter(palette.primary)
-                }, LinearLayout.LayoutParams(dp(16), dp(16)).apply {
-                    marginEnd = dp(8)
-                })
-            }
-
-            row.addView(TextView(ctx).apply {
-                text = item.text.replace('\n', ' ')
-                textSize = 13f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor(palette.onSurface)
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-            if (!queueSelectionMode) {
-                val cleanResult = if (item.kind == ClipKind.LINK) LinkCleaner.clean(item.text) else null
-                if (cleanResult != null && cleanResult.isDirty) {
-                    row.addView(TextView(ctx).apply {
-                        text = "Clean"
-                        textSize = 11f
-                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                        setTextColor(palette.onPrimaryContainer)
-                        setPadding(dp(8), dp(4), dp(8), dp(4))
-                        background = OrbitUi.rippleCard(palette.primaryContainer, dp(10).toFloat(), palette)
-                        setOnClickListener {
-                            OrbitUi.haptic(this, HapticPreset.CONFIRM)
-                            graph.clipboardVault.replaceItemText(item.id, cleanResult.cleaned)
-                            appContext.getSystemService(ClipboardManager::class.java)
-                                ?.setPrimaryClip(ClipData.newPlainText("Cleaned URL", cleanResult.cleaned))
-                            Toast.makeText(
-                                appContext,
-                                "Cleaned ${cleanResult.removedCount} tracker(s) & copied",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            refreshClipboardSection(ctx, palette, dp)
-                        }
-                    }, LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        marginStart = dp(6)
-                    })
-                } else if (item.kind == ClipKind.LINK || item.kind == ClipKind.PHONE) {
-                    val pillLabel = if (item.kind == ClipKind.LINK) "Open" else "Call"
-                    row.addView(TextView(ctx).apply {
-                        text = pillLabel
-                        textSize = 11f
-                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                        setTextColor(palette.onPrimaryContainer)
-                        setPadding(dp(8), dp(4), dp(8), dp(4))
-                        background = OrbitUi.rippleCard(palette.primaryContainer, dp(10).toFloat(), palette)
-                        setOnClickListener {
-                            OrbitUi.haptic(this, HapticPreset.TAP)
-                            searchSession?.executor?.handleClipTap(item)
-                        }
-                    }, LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        marginStart = dp(6)
-                    })
-                }
-
-                row.addView(ImageView(ctx).apply {
-                    setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_qr_code))
-                    setColorFilter(palette.onSurfaceVariant)
-                    contentDescription = "Show QR code"
-                    scaleType = ImageView.ScaleType.CENTER_INSIDE
-                    setPadding(dp(5), dp(5), dp(5), dp(5))
-                    background = OrbitUi.rippleCard(0x00000000, dp(10).toFloat(), palette)
-                    setOnClickListener {
-                        OrbitUi.haptic(this, HapticPreset.TAP)
-                        placeAndQrController.showQrView(item.text, "Clipboard QR", item.id, ctx, palette, dp)
-                    }
-                }, LinearLayout.LayoutParams(dp(28), dp(28)).apply {
-                    marginStart = dp(4)
-                })
-
-                row.addView(ImageView(ctx).apply {
-                    setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_pin))
-                    setColorFilter(palette.onSurfaceVariant)
-                    contentDescription = "Pin floating card"
-                    scaleType = ImageView.ScaleType.CENTER_INSIDE
-                    setPadding(dp(5), dp(5), dp(5), dp(5))
-                    background = OrbitUi.rippleCard(0x00000000, dp(10).toFloat(), palette)
-                    setOnClickListener {
-                        OrbitUi.haptic(this, HapticPreset.CONFIRM)
-                        dismiss(immediate = true)
-                        onPinText("Pinned Clip", item.text)
-                    }
-                }, LinearLayout.LayoutParams(dp(28), dp(28)).apply {
-                    marginStart = dp(2)
-                })
-            }
-
-            container.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                if (index < items.lastIndex) bottomMargin = dp(5)
-            })
-        }
-    }
-
-    private fun buildQuickPinSection(
-        ctx: Context,
-        palette: OrbitPalette,
-        dp: (Int) -> Int
-    ): View? {
-        val publicNotes = graph.store.notes.value
-            .asSequence()
-            .filter { !it.isPrivate && it.text.isNotBlank() }
-            .take(3)
-            .toList()
-        if (!canPinScreenshot && publicNotes.isEmpty()) return null
-
-        val section = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        section.addView(TextView(ctx).apply {
-            text = "Pin Over Apps"
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.onSurfaceVariant)
-            setPadding(dp(2), 0, dp(2), dp(6))
-        })
-
-        val chipsRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        if (canPinScreenshot) {
-            val shotChip = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
-                setOnClickListener {
-                    OrbitUi.haptic(this, HapticPreset.CONFIRM)
-                    dismiss(immediate = true)
-                    onPinLatestScreenshot()
-                }
-            }
-            shotChip.addView(ImageView(ctx).apply {
-                setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_image))
-                setColorFilter(palette.primary)
-            }, LinearLayout.LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(6) })
-            shotChip.addView(TextView(ctx).apply {
-                text = "Latest Screenshot"
-                textSize = 12f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(palette.onSurface)
-            })
-            chipsRow.addView(shotChip, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                if (publicNotes.isNotEmpty()) marginEnd = dp(6)
-            })
-        }
-
-        publicNotes.forEachIndexed { idx, note ->
-            val noteChip = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(6), dp(6), dp(6))
-                background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
-                setOnClickListener {
-                    OrbitUi.haptic(this, HapticPreset.CONFIRM)
-                    dismiss(immediate = true)
-                    onPinText(if (note.isTask) "Pinned Task" else "Pinned Note", note.text)
-                }
-            }
-            noteChip.addView(ImageView(ctx).apply {
-                setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_pin))
-                setColorFilter(palette.primary)
-            }, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) })
-            noteChip.addView(TextView(ctx).apply {
-                text = note.text.replace('\n', ' ')
-                textSize = 12f
-                maxLines = 1
-                maxWidth = dp(148)
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor(palette.onSurface)
-            })
-            noteChip.addView(ImageView(ctx).apply {
-                setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_qr_code))
-                setColorFilter(palette.onSurfaceVariant)
-                contentDescription = "Note QR code"
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-                background = OrbitUi.rippleCard(0x00000000, dp(8).toFloat(), palette)
-                setOnClickListener {
-                    OrbitUi.haptic(this, HapticPreset.TAP)
-                    placeAndQrController.showQrView(note.text, "Note QR", null, ctx, palette, dp)
-                }
-            }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginStart = dp(4) })
-
-            chipsRow.addView(noteChip, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                if (idx < publicNotes.lastIndex) marginEnd = dp(6)
-            })
-        }
-
-        val hScroll = HorizontalScrollView(ctx).apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(chipsRow)
-        }
-        section.addView(hScroll)
-        return section
-    }
-
-    private fun buildUtilityFooter(
-        ctx: Context,
-        palette: OrbitPalette,
-        searchInput: InlineGhostEditText,
-        dp: (Int) -> Int
-    ): View {
-        val row = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val actions = listOf(
-            Triple(R.drawable.ic_note, "Note") {
-                searchInput.hint = "n Save a quick note or t task..."
-                searchInput.setText("n ")
-                searchInput.setSelection(searchInput.text?.length ?: 0)
-                focusAndShowKeyboard(searchInput)
-            },
-            Triple(R.drawable.ic_sparkle, "Calc") {
-                searchInput.hint = "Try 15% of 84 or 50 usd to eur"
-                searchInput.setText("")
-                focusAndShowKeyboard(searchInput)
-            },
-            Triple(R.drawable.ic_pin, "Place") {
-                placeAndQrController.showSavePlaceView(activeForegroundPackage, ctx, palette, dp)
-            },
-            Triple(R.drawable.ic_apps, "Home") {
-                openOrbitHome()
-            },
-            Triple(R.drawable.ic_settings, "Settings") {
-                dismiss(immediate = true)
-                graph.appLauncher.safeStartIntent(
-                    Intent(appContext, SettingsActivity::class.java)
-                        .putExtra(SettingsActivity.EXTRA_INITIAL_PAGE, "gestures")
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }
-        )
-
-        actions.forEachIndexed { idx, (iconRes, label, onClick) ->
-            val pill = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(4), dp(8), dp(4), dp(8))
-                background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
-                setOnClickListener {
-                    OrbitUi.haptic(this, HapticPreset.TAP)
-                    onClick()
-                }
-            }
-            pill.addView(ImageView(ctx).apply {
-                setImageDrawable(ContextCompat.getDrawable(ctx, iconRes))
-                setColorFilter(palette.primary)
-            }, LinearLayout.LayoutParams(dp(18), dp(18)))
-            pill.addView(TextView(ctx).apply {
-                text = label
-                textSize = 10.5f
-                maxLines = 1
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(palette.onSurface)
-                setPadding(0, dp(3), 0, 0)
-            })
-            row.addView(pill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx < actions.lastIndex) marginEnd = dp(5)
-            })
-        }
-        return row
     }
 
     private fun openOrbitHome() {
         dismiss(immediate = true)
-        if (!com.orbit.launcher.core.OrbitCapabilities.canUseAccessibility ||
-            !OrbitAccessibilityService.goHome()
-        ) {
+        if (!OrbitAccessibilityService.goHome()) {
             graph.appLauncher.safeStartIntent(
                 Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_HOME)
