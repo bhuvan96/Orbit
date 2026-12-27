@@ -21,6 +21,6 @@
     <string name="onboarding_import_button">Import</string>
     <string name="onboarding_backup_restored_title">Backup restored</string>
     <string name="onboarding_restore_widgets_title">Restore Widgets (%1$d)</string>
-    <string name="onboarding_restore_widgets_subtitle">Grant one-time widget permission to restore your backed-up widgets automatically.</string>
+    <string name="onboarding_restore_widgets_subtitle">Restore backed-up home, feed &amp; pop-up widgets (grants bind or setup permission).</string>
     <string name="onboarding_restore_widgets_done">Widgets restored</string>
 </resources>

@@ -152,7 +152,8 @@ internal class BackupSettingsSection(private val host: SettingsHost) {
             widgetManager = graph.widgetManager,
             layout = graph.store.layout.value
         )
-        val hasPendingRow = pendingWidgets.installableNeedingBind > 0
+        val restorableCount = pendingWidgets.totalRestorable
+        val hasPendingRow = restorableCount > 0
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
             title = ctx.getString(R.string.settings_restore_orbit_backup),
@@ -167,7 +168,7 @@ internal class BackupSettingsSection(private val host: SettingsHost) {
         if (hasPendingRow) {
             ui.addActionRow(
                 iconRes = R.drawable.ic_widgets,
-                title = ctx.getString(R.string.onboarding_restore_widgets_title, pendingWidgets.installableNeedingBind),
+                title = ctx.getString(R.string.onboarding_restore_widgets_title, restorableCount),
                 subtitle = ctx.getString(R.string.onboarding_restore_widgets_subtitle),
                 chipText = "Restore",
                 chipAccent = true,

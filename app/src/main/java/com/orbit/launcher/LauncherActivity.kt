@@ -32,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.core.AppKey
+import com.orbit.launcher.core.BackupPopupWidgetSpec
 import com.orbit.launcher.core.BlurEngine
 import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.HapticPreset
@@ -466,6 +467,11 @@ class LauncherActivity : AppCompatActivity() {
             onRestoreEditMode = { idx ->
                 val pageId = graph.store.layout.value.effectivePages().getOrNull(idx)?.id
                 if (pageId != null) editBatchController.setHomeEditMode(pageId, true)
+            },
+            onPopupWidgetRestored = { app, binding, originRect ->
+                if (!isFinishing && !isDestroyed) {
+                    popupWidgetOverlay.open(app.label, binding, originRect)
+                }
             }
         )
 
@@ -486,6 +492,9 @@ class LauncherActivity : AppCompatActivity() {
                     filterPackage = targetApp.key.packageName,
                     popupApp = targetApp
                 )
+            },
+            onRestorePopupWidget = { targetApp, spec ->
+                widgetCoordinator.restorePendingPopupWidget(targetApp, spec, null)
             },
             onOpenFolder = { folder, sourceView -> openFolderOverlay(folder, sourceView) },
             onOpenPalette = { initial -> paletteOverlay.open(initial) },
@@ -523,14 +532,7 @@ class LauncherActivity : AppCompatActivity() {
         )
 
         val swipeUpPopup: (AppEntry, View) -> Unit = { entry, view ->
-            val binding = graph.store.layout.value.popupWidgets[entry.key.storageKey]
-            if (binding != null) {
-                val rect = Rect()
-                view.getGlobalVisibleRect(rect)
-                popupWidgetOverlay.open(entry.label, binding, rect)
-            } else {
-                openDrawerSheet()
-            }
+            handleAppSwipeUp(entry, view, fallbackOpenDrawer = true)
         }
 
         dockCoordinator = DockSearchCoordinator(
@@ -573,7 +575,7 @@ class LauncherActivity : AppCompatActivity() {
             editBottomBar = editBottomBar,
             editAddPageCard = editAddPageCard,
             pageIndicatorView = pageIndicatorView,
-            popupWidgetOverlay = popupWidgetOverlay,
+            onAppSwipeUp = swipeUpPopup,
             anchoredQuickPopup = anchoredQuickPopup,
             widgetCoordinator = widgetCoordinator,
             workspaceActions = workspaceActions,
@@ -1045,6 +1047,7 @@ class LauncherActivity : AppCompatActivity() {
                     val currentLayout = graph.store.layout.value
                     if (currentLayout.hasPendingRestorableWidgets()) {
                         val pendingSig = buildString {
+                            append(SettingsSystemHelper.isDefaultHome(this@LauncherActivity)).append('|')
                             append(graph.catalog.snapshot.value.apps.size).append('|')
                             currentLayout.effectivePages().forEach { p ->
                                 p.widgets.forEach { w ->
@@ -1417,23 +1420,58 @@ class LauncherActivity : AppCompatActivity() {
         drawerSheet.setCommandActions(sharedSearchActions)
     }
 
+    private fun handleAppSwipeUp(entry: AppEntry, source: View, fallbackOpenDrawer: Boolean = true) {
+        val layout = graph.store.layout.value
+        val key = entry.key.storageKey
+        val live = layout.popupWidgets[key]
+        if (live != null) {
+            val rect = Rect()
+            val hasRect = source.getGlobalVisibleRect(rect)
+            if (popupWidgetOverlay.open(entry.label, live, if (hasRect) rect else null)) {
+                return
+            }
+            if (live.appWidgetId > 0) {
+                runCatching { graph.widgetHost.deleteAppWidgetId(live.appWidgetId) }
+            }
+            graph.store.updateLayout { cur ->
+                cur.copy(popupWidgets = cur.popupWidgets - key)
+            }
+            widgetCoordinator.restorePendingPopupWidget(
+                entry = entry,
+                spec = BackupPopupWidgetSpec(
+                    appStorageKey = key,
+                    providerComponent = live.providerComponent,
+                    label = "",
+                    heightDp = live.heightDp
+                ),
+                anchorView = source
+            )
+            return
+        }
+        val pending = layout.pendingPopupWidgetFor(key)
+        if (pending != null) {
+            widgetCoordinator.restorePendingPopupWidget(entry, pending, source)
+            return
+        }
+        if (fallbackOpenDrawer) {
+            openDrawerSheet()
+        }
+    }
+
     private fun wireDrawerAndFolderCallbacks() {
         val launchApp: (AppEntry, View) -> Unit = { entry, view ->
             mindfulLaunchGate.launchAppWithMindfulCheck(entry, view)
-        }
-        val swipeUpPopup: (AppEntry, View) -> Unit = { entry, view ->
-            val binding = graph.store.layout.value.popupWidgets[entry.key.storageKey]
-            if (binding != null) {
-                val rect = Rect()
-                view.getGlobalVisibleRect(rect)
-                popupWidgetOverlay.open(entry.label, binding, rect)
-            } else openDrawerSheet()
         }
         drawerSheet.onAppClick = { entry, v ->
             drawerSheet.close()
             launchApp(entry, v)
         }
-        drawerSheet.onAppSwipeUp = swipeUpPopup
+        drawerSheet.onAppSwipeUp = { entry, view ->
+            if (graph.store.layout.value.hasPopupWidgetOrPending(entry.key.storageKey)) {
+                drawerSheet.close()
+                handleAppSwipeUp(entry, view, fallbackOpenDrawer = false)
+            }
+        }
         drawerSheet.onAppLongPress = { entry, _ -> workspaceActions.showAppActionMenu(entry) }
         drawerSheet.onBeginDrawerDrag = { entry, tile, rawX, rawY, ox, oy ->
             val started = editBatchController.dragController?.beginDrawerDrag(
@@ -1459,6 +1497,9 @@ class LauncherActivity : AppCompatActivity() {
         drawerSheet.onTogglePrivateSpace = { unlock -> graph.catalog.lockOrUnlockPrivateSpace(unlock) }
 
         folderOverlay.onAppClick = launchApp
+        folderOverlay.onAppSwipeUp = { entry, view ->
+            handleAppSwipeUp(entry, view, fallbackOpenDrawer = false)
+        }
         folderOverlay.onAppInfo = { app -> graph.appLauncher.openAppInfo(app) }
         folderOverlay.onAddAppsToFolder = { folder -> workspaceActions.showAddAppsToFolderSheet(folder) }
         folderOverlay.onUngroupFolder = { folder -> workspaceActions.ungroupFolderById(folder.id) }

@@ -702,7 +702,7 @@ class DockView @JvmOverloads constructor(
                             val key = entry!!.key.storageKey
                             append("P:").append(item.id).append(':').append(key)
                                 .append(':').append(entry.isPaused)
-                                .append(':').append(layout.popupWidgets.containsKey(key)).append(';')
+                                .append(':').append(layout.hasPopupWidgetOrPending(key)).append(';')
                         }
                         is WorkspaceItem.Folder -> {
                             append("F:").append(item.id).append(':').append(item.title)
@@ -727,7 +727,7 @@ class DockView @JvmOverloads constructor(
                         val key = slot.entry.key.storageKey
                         append("R:").append(key).append(':').append(slot.isAudioContext)
                             .append(':').append(slot.entry.isPaused)
-                            .append(':').append(layout.popupWidgets.containsKey(key)).append(';')
+                            .append(':').append(layout.hasPopupWidgetOrPending(key)).append(';')
                     }
                 }
             }
@@ -780,7 +780,7 @@ class DockView @JvmOverloads constructor(
                     is WorkspaceItem.App -> {
                         val entry = resolvedApp ?: continue
                         val count = badges[entry.key.packageName] ?: 0
-                        val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
+                        val hasPopup = layout.hasPopupWidgetOrPending(entry.key.storageKey)
                         tile.enableLongPressDrag = true
                         tile.useAnchoredPopupOnArm = (onItemLongPressArmed != null)
                         tile.onLongPressArmed = {
@@ -881,7 +881,7 @@ class DockView @JvmOverloads constructor(
                 is ResolvedDockSlot.RecentSuggestion -> {
                     val entry = slot.entry
                     val count = badges[entry.key.packageName] ?: 0
-                    val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
+                    val hasPopup = layout.hasPopupWidgetOrPending(entry.key.storageKey)
                     tile.enableLongPressDrag = false
                     tile.onLongPressArmed = null
                     tile.bindApp(

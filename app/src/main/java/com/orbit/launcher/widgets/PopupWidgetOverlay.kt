@@ -166,13 +166,13 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         }
     }
 
-    fun open(appLabel: String, binding: PopupWidgetBinding, originRect: Rect?) {
-        val host = widgetHost ?: return
-        val mgr = appWidgetManager ?: return
-        val info = runCatching { mgr.getAppWidgetInfo(binding.appWidgetId) }.getOrNull() ?: return
+    fun open(appLabel: String, binding: PopupWidgetBinding, originRect: Rect?): Boolean {
+        val host = widgetHost ?: return false
+        val mgr = appWidgetManager ?: return false
+        val info = runCatching { mgr.getAppWidgetInfo(binding.appWidgetId) }.getOrNull() ?: return false
         val hostView = runCatching {
             host.createView(context.applicationContext, binding.appWidgetId, info) as OrbitWidgetHostView
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return false
 
         activeBinding = binding
         titleView.text = "$appLabel Widget"
@@ -230,6 +230,7 @@ class PopupWidgetOverlay @JvmOverloads constructor(
             stiffness = SpringForce.STIFFNESS_MEDIUM,
             onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
         )
+        return true
     }
 
     fun close() {

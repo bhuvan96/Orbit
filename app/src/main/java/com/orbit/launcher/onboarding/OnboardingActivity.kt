@@ -1,7 +1,6 @@
 package com.orbit.launcher.onboarding
 
 import android.Manifest
-import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
@@ -37,6 +36,7 @@ import com.orbit.launcher.ui.OrbitRadii
 import com.orbit.launcher.ui.OrbitSpacing
 import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.ui.dp
+import com.orbit.launcher.widgets.PendingWidgetRestoreFlow
 import com.orbit.launcher.widgets.WidgetBackupRestorer
 
 /**
@@ -53,6 +53,7 @@ class OnboardingActivity : AppCompatActivity() {
     private lateinit var contentContainer: LinearLayout
     private lateinit var backBtn: TextView
     private lateinit var nextBtn: TextView
+    private lateinit var pendingWidgetRestoreFlow: PendingWidgetRestoreFlow
 
     private var stepIndex: Int = 0
     private var selectedPreset: StarterPresetId = StarterPresetId.CLEAN_ORBIT
@@ -62,14 +63,12 @@ class OnboardingActivity : AppCompatActivity() {
     private var restoredBackupSummary: String? = null
     private var launchedFromSettings: Boolean = false
 
-    private var pendingBindCandidate: WidgetBackupRestorer.FirstBindCandidate? = null
-    private var pendingBindWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
-
     private val roleLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (SettingsSystemHelper.isDefaultHome(this) || result.resultCode == RESULT_OK) {
             OnboardingSessionState.narrowDefaultHomeReturnWindow()
+            maybeAutoSweepWidgetsOnDefaultHome()
         } else {
             OnboardingSessionState.clearAwaitingDefaultHomeReturn()
         }
@@ -114,18 +113,14 @@ class OnboardingActivity : AppCompatActivity() {
     private val widgetBindLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val candidate = pendingBindCandidate
-        val widgetId = pendingBindWidgetId
-        pendingBindCandidate = null
-        pendingBindWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
-        if (result.resultCode == RESULT_OK &&
-            candidate != null &&
-            widgetId != AppWidgetManager.INVALID_APPWIDGET_ID
-        ) {
-            completePendingWidgetBind(candidate, widgetId)
-        } else if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
-            renderStep()
+        pendingWidgetRestoreFlow.onBindResult(result.resultCode)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PendingWidgetRestoreFlow.REQUEST_CONFIGURE_PENDING_WIDGET) {
+            pendingWidgetRestoreFlow.onConfigureResult(resultCode)
         }
     }
 
@@ -134,6 +129,16 @@ class OnboardingActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         graph = (application as OrbitApp).graph
         palette = OrbitTheme.resolve(this)
+        pendingWidgetRestoreFlow = PendingWidgetRestoreFlow(
+            activity = this,
+            graph = graph,
+            launchBindIntent = { bindIntent -> widgetBindLauncher.launch(bindIntent) },
+            onRestored = { total, report ->
+                updateRestoredWidgetSummary(total, report)
+                renderStep()
+            },
+            onCanceledOrEmpty = { renderStep() }
+        )
 
         restoreWizardState(savedInstanceState, intent)
 
@@ -294,7 +299,19 @@ class OnboardingActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (stepIndex == TOTAL_STEPS - 1) renderStep()
+        if (stepIndex == TOTAL_STEPS - 1) {
+            if (SettingsSystemHelper.isDefaultHome(this)) {
+                maybeAutoSweepWidgetsOnDefaultHome()
+            }
+            renderStep()
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && ::pendingWidgetRestoreFlow.isInitialized) {
+            pendingWidgetRestoreFlow.cleanup()
+        }
+        super.onDestroy()
     }
 
     internal fun currentStepIndexForTests(): Int = stepIndex
@@ -414,7 +431,7 @@ class OnboardingActivity : AppCompatActivity() {
                     palette = palette,
                     useRestoredBackup = useRestoredBackup,
                     restoredBackupSummary = restoredBackupSummary,
-                    pendingWidgetsNeedingBind = pendingSummary.installableNeedingBind,
+                    pendingRestorableWidgets = pendingSummary.totalRestorable,
                     missingWidgetAppCount = pendingSummary.missingAppCount,
                     onRestorePendingWidgets = { launchRestorePendingWidgets() },
                     onRequestDefaultHome = {
@@ -444,57 +461,19 @@ class OnboardingActivity : AppCompatActivity() {
     }
 
     private fun launchRestorePendingWidgets() {
-        val candidate = WidgetBackupRestorer.findFirstBindCandidate(
-            context = this,
-            widgetManager = graph.widgetManager,
-            layout = graph.store.layout.value
-        ) ?: run {
-            renderStep()
-            return
-        }
-        val widgetId = graph.widgetHost.allocateAppWidgetId()
-        val bound = runCatching {
-            graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, candidate.info.profile, candidate.info.provider, null)
-        }.getOrDefault(false)
-        if (bound) {
-            completePendingWidgetBind(candidate, widgetId)
-        } else {
-            pendingBindCandidate = candidate
-            pendingBindWidgetId = widgetId
-            val bindIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, candidate.info.provider)
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, candidate.info.profile)
-            }
-            runCatching { widgetBindLauncher.launch(bindIntent) }.onFailure {
-                pendingBindCandidate = null
-                pendingBindWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
-                runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
-                Toast.makeText(this, "Could not open widget permission prompt", Toast.LENGTH_SHORT).show()
-            }
-        }
+        pendingWidgetRestoreFlow.startRestoreNext()
     }
 
-    private fun completePendingWidgetBind(
-        candidate: WidgetBackupRestorer.FirstBindCandidate,
-        widgetId: Int
+    private fun maybeAutoSweepWidgetsOnDefaultHome() {
+        if (!::pendingWidgetRestoreFlow.isInitialized) return
+        val report = pendingWidgetRestoreFlow.attemptSilentSweepOnly() ?: return
+        updateRestoredWidgetSummary(report.restoredCount, report)
+    }
+
+    private fun updateRestoredWidgetSummary(
+        total: Int,
+        report: WidgetBackupRestorer.WidgetRestoreReport
     ) {
-        val prefs = graph.store.prefs.value
-        val afterFirst = WidgetBackupRestorer.commitSingleRestoredWidget(
-            layout = graph.store.layout.value,
-            candidate = candidate,
-            widgetId = widgetId,
-            cols = prefs.gridColumns,
-            gridRows = prefs.gridRows
-        )
-        val report = WidgetBackupRestorer.attemptSilentRestore(
-            context = this,
-            widgetManager = graph.widgetManager,
-            widgetHost = graph.widgetHost,
-            layout = afterFirst
-        )
-        graph.store.updateLayout { report.layout }
-        val total = 1 + report.restoredCount
         val pages = report.layout.effectivePages()
         val appCount = pages.sumOf { it.items.size } + report.layout.dock.size
         restoredBackupSummary = BackupRestoreCoordinator.formatSummary(
@@ -508,7 +487,6 @@ class OnboardingActivity : AppCompatActivity() {
             "Restored $total ${if (total == 1) "widget" else "widgets"}",
             Toast.LENGTH_SHORT
         ).show()
-        renderStep()
     }
 
     private fun skipOnboarding() {

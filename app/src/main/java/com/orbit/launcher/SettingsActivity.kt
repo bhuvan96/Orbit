@@ -92,8 +92,7 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     private var pendingPlacePassImageCallback: ((Uri) -> Unit)? = null
     private var pendingExportPassphrase: CharArray? = null
     private var pendingExportIncludeVault: Boolean = false
-    private var pendingBindCandidate: com.orbit.launcher.widgets.WidgetBackupRestorer.FirstBindCandidate? = null
-    private var pendingBindWidgetId: Int = android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID
+    private lateinit var pendingWidgetRestoreFlow: com.orbit.launcher.widgets.PendingWidgetRestoreFlow
 
     private val hubSection = SettingsHubSection(this)
     private val appearanceSection = AppearanceSettingsSection(this)
@@ -164,14 +163,14 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     private val widgetBindLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val candidate = pendingBindCandidate
-        val widgetId = pendingBindWidgetId
-        pendingBindCandidate = null
-        pendingBindWidgetId = android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID
-        if (result.resultCode == RESULT_OK && candidate != null && widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
-            completePendingWidgetBind(candidate, widgetId)
-        } else if (widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
-            runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
+        pendingWidgetRestoreFlow.onBindResult(result.resultCode)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == com.orbit.launcher.widgets.PendingWidgetRestoreFlow.REQUEST_CONFIGURE_PENDING_WIDGET) {
+            pendingWidgetRestoreFlow.onConfigureResult(resultCode)
         }
     }
 
@@ -249,38 +248,24 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
         rebuildUi()
     }
 
-    private fun completePendingWidgetBind(
-        candidate: com.orbit.launcher.widgets.WidgetBackupRestorer.FirstBindCandidate,
-        widgetId: Int
-    ) {
-        val prefs = graph.store.prefs.value
-        val afterFirst = com.orbit.launcher.widgets.WidgetBackupRestorer.commitSingleRestoredWidget(
-            layout = graph.store.layout.value,
-            candidate = candidate,
-            widgetId = widgetId,
-            cols = prefs.gridColumns,
-            gridRows = prefs.gridRows
-        )
-        val report = com.orbit.launcher.widgets.WidgetBackupRestorer.attemptSilentRestore(
-            context = this,
-            widgetManager = graph.widgetManager,
-            widgetHost = graph.widgetHost,
-            layout = afterFirst
-        )
-        graph.store.updateLayout { report.layout }
-        val total = 1 + report.restoredCount
-        Toast.makeText(
-            this,
-            "Restored $total ${if (total == 1) "widget" else "widgets"}",
-            Toast.LENGTH_SHORT
-        ).show()
-        rebuildUi()
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         graph = (application as OrbitApp).graph
+        pendingWidgetRestoreFlow = com.orbit.launcher.widgets.PendingWidgetRestoreFlow(
+            activity = this,
+            graph = graph,
+            launchBindIntent = { bindIntent -> widgetBindLauncher.launch(bindIntent) },
+            onRestored = { total, _ ->
+                Toast.makeText(
+                    this,
+                    "Restored $total ${if (total == 1) "widget" else "widgets"}",
+                    Toast.LENGTH_SHORT
+                ).show()
+                rebuildUi()
+            },
+            onCanceledOrEmpty = { rebuildUi() }
+        )
 
         rootContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         headerContainer = LinearLayout(this).apply {
@@ -531,6 +516,9 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     }
 
     override fun onDestroy() {
+        if (isFinishing && ::pendingWidgetRestoreFlow.isInitialized) {
+            pendingWidgetRestoreFlow.cleanup()
+        }
         pendingExportPassphrase?.fill('\u0000')
         pendingExportPassphrase = null
         pendingExportIncludeVault = false
@@ -564,35 +552,9 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     }
 
     override fun launchRestorePendingWidgets() {
-        val candidate = com.orbit.launcher.widgets.WidgetBackupRestorer.findFirstBindCandidate(
-            context = this,
-            widgetManager = graph.widgetManager,
-            layout = graph.store.layout.value
-        ) ?: run {
+        val started = pendingWidgetRestoreFlow.startRestoreNext()
+        if (!started) {
             Toast.makeText(this, "No installed pending widgets to restore", Toast.LENGTH_SHORT).show()
-            rebuildUi()
-            return
-        }
-        val widgetId = graph.widgetHost.allocateAppWidgetId()
-        val bound = runCatching {
-            graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, candidate.info.profile, candidate.info.provider, null)
-        }.getOrDefault(false)
-        if (bound) {
-            completePendingWidgetBind(candidate, widgetId)
-        } else {
-            pendingBindCandidate = candidate
-            pendingBindWidgetId = widgetId
-            val intent = Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
-                putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, candidate.info.provider)
-                putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, candidate.info.profile)
-            }
-            runCatching { widgetBindLauncher.launch(intent) }.onFailure {
-                pendingBindCandidate = null
-                pendingBindWidgetId = android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID
-                runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
-                Toast.makeText(this, "Could not open widget permission prompt", Toast.LENGTH_SHORT).show()
-            }
         }
     }
 

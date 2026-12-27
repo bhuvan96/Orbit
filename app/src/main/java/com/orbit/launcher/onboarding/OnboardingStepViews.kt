@@ -188,7 +188,7 @@ internal object OnboardingStepViews {
         palette: OrbitPalette,
         useRestoredBackup: Boolean = false,
         restoredBackupSummary: String? = null,
-        pendingWidgetsNeedingBind: Int = 0,
+        pendingRestorableWidgets: Int = 0,
         missingWidgetAppCount: Int = 0,
         onRestorePendingWidgets: () -> Unit = {},
         onRequestDefaultHome: () -> Unit,
@@ -225,7 +225,7 @@ internal object OnboardingStepViews {
         }
 
         val isDefault = SettingsSystemHelper.isDefaultHome(ctx)
-        val hasWidgetRestoreCard = pendingWidgetsNeedingBind > 0
+        val hasWidgetRestoreCard = pendingRestorableWidgets > 0
         addActionCard(
             ctx = ctx,
             palette = palette,
@@ -251,7 +251,7 @@ internal object OnboardingStepViews {
                 ctx = ctx,
                 palette = palette,
                 iconRes = R.drawable.ic_widgets,
-                title = ctx.getString(R.string.onboarding_restore_widgets_title, pendingWidgetsNeedingBind),
+                title = ctx.getString(R.string.onboarding_restore_widgets_title, pendingRestorableWidgets),
                 subtitle = ctx.getString(R.string.onboarding_restore_widgets_subtitle),
                 chipText = "Restore",
                 chipAccent = true,

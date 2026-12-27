@@ -415,6 +415,12 @@ data class OrbitLayout(
             (feedWidgetId <= 0 && pendingFeedWidget != null) ||
             effectivePages().any { page -> page.widgets.any { it.pendingRestoreProviders.isNotEmpty() } }
 
+    fun pendingPopupWidgetFor(appStorageKey: String): BackupPopupWidgetSpec? =
+        pendingPopupWidgets.firstOrNull { it.appStorageKey == appStorageKey }
+
+    fun hasPopupWidgetOrPending(appStorageKey: String): Boolean =
+        popupWidgets.containsKey(appStorageKey) || pendingPopupWidgets.any { it.appStorageKey == appStorageKey }
+
     fun effectivePages(): List<HomePage> =
         if (pages.isNotEmpty()) pages else listOf(HomePage("page_0", homeItems, widgetStack))
 

@@ -131,7 +131,7 @@ internal class AppDrawerListAdapter(
                     palette = palette,
                     prefs = prefs,
                     badgeCount = badgeCounts[entry.key.packageName] ?: 0,
-                    hasPopupWidget = layout.popupWidgets.containsKey(entry.key.storageKey),
+                    hasPopupWidget = layout.hasPopupWidgetOrPending(entry.key.storageKey),
                     showLabel = true,
                     iconSizeDp = iconSizeDp,
                     onSurfaceLabel = true

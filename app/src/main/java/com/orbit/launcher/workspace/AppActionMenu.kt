@@ -20,6 +20,7 @@ import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.AppLauncher
 import com.orbit.launcher.apps.IconPipeline
 import com.orbit.launcher.apps.ProfileKind
+import com.orbit.launcher.core.BackupPopupWidgetSpec
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
@@ -72,7 +73,8 @@ object AppActionMenu {
         isMindful: Boolean = false,
         onToggleMindful: ((AppEntry) -> Unit)? = null,
         onPinShortcut: ((ShortcutInfo) -> Unit)? = null,
-        onKeepActive: ((AppEntry) -> Unit)? = null
+        onKeepActive: ((AppEntry) -> Unit)? = null,
+        onRestorePopupWidget: ((AppEntry, BackupPopupWidgetSpec) -> Unit)? = null
     ) {
         val palette = OrbitTheme.resolve(context)
         fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
@@ -165,6 +167,7 @@ object AppActionMenu {
                         currentPageIndex = currentPageIndex,
                         isMindful = isMindful,
                         onBindPopupWidget = onBindPopupWidget,
+                        onRestorePopupWidget = onRestorePopupWidget,
                         onRemovePopupWidget = onRemovePopupWidget,
                         onToggleMindful = onToggleMindful,
                         onAddToDock = onAddToDock,
@@ -314,7 +317,8 @@ object AppActionMenu {
         onAddToDock: (AppEntry) -> Unit,
         onRemoveFromDock: ((AppEntry) -> Unit)?,
         onMoveToPage: ((AppEntry, Int) -> Unit)?,
-        onHideApp: (AppEntry) -> Unit
+        onHideApp: (AppEntry) -> Unit,
+        onRestorePopupWidget: ((AppEntry, BackupPopupWidgetSpec) -> Unit)? = null
     ) {
         OrbitUi.createBottomSheet(
             context = context,
@@ -323,17 +327,30 @@ object AppActionMenu {
             subtitle = context.getString(R.string.ws_focus_widgets_placement)
         ) { sheet, root ->
             val actions = ArrayList<ActionSpec>()
-            val hasPopup = layout.popupWidgets.containsKey(entry.key.storageKey)
+            val hasLivePopup = layout.popupWidgets.containsKey(entry.key.storageKey)
+            val pendingPopup = layout.pendingPopupWidgetFor(entry.key.storageKey)
+            val hasAnyPopup = hasLivePopup || pendingPopup != null
+            if (!hasLivePopup && pendingPopup != null && onRestorePopupWidget != null) {
+                actions += ActionSpec(
+                    iconRes = R.drawable.ic_widgets,
+                    title = "Restore Pop-up Widget",
+                    subtitle = pendingPopup.label.ifBlank { "Tap to restore backed-up swipe-up widget" },
+                    tintPrimary = true
+                ) {
+                    sheet.dismiss()
+                    onRestorePopupWidget(entry, pendingPopup)
+                }
+            }
             actions += ActionSpec(
                 iconRes = R.drawable.ic_widgets,
-                title = if (hasPopup) "Change Pop-up Widget" else "Bind Swipe-Up Pop-up Widget",
+                title = if (hasAnyPopup) "Change Pop-up Widget" else "Bind Swipe-Up Pop-up Widget",
                 subtitle = context.getString(R.string.ws_swipe_up_on_icon_to_peek_widget),
-                tintPrimary = !hasPopup
+                tintPrimary = !hasAnyPopup
             ) {
                 sheet.dismiss()
                 onBindPopupWidget(entry)
             }
-            if (hasPopup) {
+            if (hasAnyPopup) {
                 actions += ActionSpec(
                     iconRes = R.drawable.ic_close,
                     title = context.getString(R.string.ws_remove_pop_up_widget),

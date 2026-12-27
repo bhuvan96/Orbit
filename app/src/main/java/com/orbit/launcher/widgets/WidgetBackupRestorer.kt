@@ -8,6 +8,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import android.os.UserManager
+import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.PopupWidgetBinding
 import com.orbit.launcher.core.WidgetProviderBackup
@@ -35,7 +36,10 @@ object WidgetBackupRestorer {
         val installableNeedingBind: Int,
         val installableNeedingConfig: Int,
         val missingAppCount: Int
-    )
+    ) {
+        val totalRestorable: Int
+            get() = installableNeedingBind + installableNeedingConfig
+    }
 
     data class FirstBindCandidate(
         val kind: Kind,
@@ -116,6 +120,31 @@ object WidgetBackupRestorer {
     ): AppWidgetProviderInfo? {
         val normalized = normalizeComponentKey(providerComponent) ?: return null
         return index[normalized] ?: index[providerComponent.trim()]
+    }
+
+    fun findProviderInfoForProfile(
+        context: Context,
+        widgetManager: AppWidgetManager,
+        providerComponent: String,
+        preferredUserSerial: Long = 0L,
+        fallbackIndex: Map<String, AppWidgetProviderInfo>? = null
+    ): AppWidgetProviderInfo? {
+        val normalized = normalizeComponentKey(providerComponent) ?: return null
+        if (preferredUserSerial != 0L) {
+            val userMgr = context.getSystemService(UserManager::class.java)
+            val targetUser = runCatching { userMgr?.getUserForSerialNumber(preferredUserSerial) }.getOrNull()
+            if (targetUser != null) {
+                val profileProviders = runCatching {
+                    widgetManager.getInstalledProvidersForProfile(targetUser)
+                }.getOrDefault(emptyList())
+                val matched = profileProviders.firstOrNull { info ->
+                    val key = info.provider?.flattenToString() ?: return@firstOrNull false
+                    key == normalized || key == providerComponent.trim()
+                }
+                if (matched != null) return matched
+            }
+        }
+        return findProviderInfo(fallbackIndex ?: buildInstalledProviderIndex(context, widgetManager), providerComponent)
     }
 
     fun needsMandatoryConfiguration(info: AppWidgetProviderInfo): Boolean {
@@ -201,7 +230,14 @@ object WidgetBackupRestorer {
         val nextPopupBindings = LinkedHashMap(layout.popupWidgets)
         val remainingPopups = ArrayList<com.orbit.launcher.core.BackupPopupWidgetSpec>()
         for (spec in layout.pendingPopupWidgets) {
-            val info = findProviderInfo(providerIndex, spec.providerComponent)
+            val preferredSerial = AppKey.parse(spec.appStorageKey)?.userSerial ?: 0L
+            val info = findProviderInfoForProfile(
+                context = context,
+                widgetManager = widgetManager,
+                providerComponent = spec.providerComponent,
+                preferredUserSerial = preferredSerial,
+                fallbackIndex = providerIndex
+            )
             when {
                 info == null -> {
                     missing++
@@ -281,9 +317,15 @@ object WidgetBackupRestorer {
         var needsConfig = 0
         var missing = 0
 
-        fun classify(comp: String) {
+        fun classify(comp: String, preferredUserSerial: Long = 0L) {
             total++
-            val info = findProviderInfo(providerIndex, comp)
+            val info = findProviderInfoForProfile(
+                context = context,
+                widgetManager = widgetManager,
+                providerComponent = comp,
+                preferredUserSerial = preferredUserSerial,
+                fallbackIndex = providerIndex
+            )
             when {
                 info == null -> missing++
                 needsMandatoryConfiguration(info) -> needsConfig++
@@ -299,7 +341,8 @@ object WidgetBackupRestorer {
             }
         }
         for (spec in layout.pendingPopupWidgets) {
-            classify(spec.providerComponent)
+            val preferredSerial = AppKey.parse(spec.appStorageKey)?.userSerial ?: 0L
+            classify(spec.providerComponent, preferredSerial)
         }
         if (layout.feedWidgetId <= 0 && layout.pendingFeedWidget != null) {
             classify(layout.pendingFeedWidget.providerComponent)
@@ -340,7 +383,14 @@ object WidgetBackupRestorer {
             }
         }
         for (spec in layout.pendingPopupWidgets) {
-            val info = findProviderInfo(providerIndex, spec.providerComponent) ?: continue
+            val preferredSerial = AppKey.parse(spec.appStorageKey)?.userSerial ?: 0L
+            val info = findProviderInfoForProfile(
+                context = context,
+                widgetManager = widgetManager,
+                providerComponent = spec.providerComponent,
+                preferredUserSerial = preferredSerial,
+                fallbackIndex = providerIndex
+            ) ?: continue
             val found = inspect(
                 FirstBindCandidate(
                     kind = FirstBindCandidate.Kind.POPUP,

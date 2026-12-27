@@ -138,7 +138,8 @@ internal object BackupRestoreCoordinator {
             payload = finalPayload,
             preserveOnboardingInProgress = preserveOnboardingInProgress
         )
-        for (widgetId in oldWidgetIds) {
+        val retainedWidgetIds = OrbitBackupManager.collectBoundAppWidgetIds(finalPayload.layout)
+        for (widgetId in oldWidgetIds - retainedWidgetIds) {
             runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
         }
         graph.edgeFlickController.syncState(previewPulse = false)

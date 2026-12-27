@@ -67,7 +67,7 @@ internal class HomePagerController(
     private val editBottomBar: EditModeBottomBar,
     private val editAddPageCard: EditAddPageCardView,
     private val pageIndicatorView: PageIndicatorView,
-    private val popupWidgetOverlay: PopupWidgetOverlay,
+    private val onAppSwipeUp: (com.orbit.launcher.apps.AppEntry, View) -> Unit,
     private val anchoredQuickPopup: AnchoredQuickPopup,
     private val widgetCoordinator: LauncherWidgetCoordinator,
     private val workspaceActions: WorkspaceActionsCoordinator,
@@ -557,16 +557,7 @@ internal class HomePagerController(
             widgetCoordinator.restorePendingWidgetItem(pageIndexOrCurrent(), widgetItem)
         }
         view.onAppClick = { entry, source -> mindfulLaunchGate.launchAppWithMindfulCheck(entry, source) }
-        view.onAppSwipeUp = { entry, source ->
-            val binding = graph.store.layout.value.popupWidgets[entry.key.storageKey]
-            if (binding != null) {
-                val rect = Rect()
-                source.getGlobalVisibleRect(rect)
-                popupWidgetOverlay.open(entry.label, binding, rect)
-            } else {
-                openDrawerSheet()
-            }
-        }
+        view.onAppSwipeUp = onAppSwipeUp
         view.onAppLongPress = { entry, _, _ -> workspaceActions.showAppActionMenu(entry) }
         view.onFolderClick = openFolderOverlay
         view.onFolderLongPress = { folder, _ -> workspaceActions.showFolderMenu(folder) }

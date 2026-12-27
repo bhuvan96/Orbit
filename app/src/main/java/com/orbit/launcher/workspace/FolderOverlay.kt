@@ -71,6 +71,7 @@ class FolderOverlay @JvmOverloads constructor(
     var onRenameFolder: ((String, String) -> Unit)? = null
     var onToggleCoverMode: ((WorkspaceItem.Folder) -> Unit)? = null
     var onAppClick: ((AppEntry, View) -> Unit)? = null
+    var onAppSwipeUp: ((AppEntry, View) -> Unit)? = null
     var onAddAppsToFolder: ((WorkspaceItem.Folder) -> Unit)? = null
     var onUngroupFolder: ((WorkspaceItem.Folder) -> Unit)? = null
     var onMoveOutOfFolder: ((String, AppEntry) -> Unit)? = null
@@ -324,13 +325,14 @@ class FolderOverlay @JvmOverloads constructor(
                     armedTile = tile
                     requestDisallowInterceptTouchEvent(true)
                 }
+                val hasPopup = layout.hasPopupWidgetOrPending(entry.key.storageKey)
                 tile.bindApp(
                     entry = entry,
                     iconPipeline = iconPipeline,
                     palette = palette,
                     prefs = prefs,
                     badgeCount = badges[entry.key.packageName] ?: 0,
-                    hasPopupWidget = layout.popupWidgets.containsKey(entry.key.storageKey),
+                    hasPopupWidget = hasPopup,
                     showLabel = true,
                     iconSizeDp = 56,
                     onSurfaceLabel = true
@@ -339,6 +341,12 @@ class FolderOverlay @JvmOverloads constructor(
                     close()
                     onAppClick?.invoke(entry, tile)
                 }
+                tile.onSwipeUp = if (hasPopup) {
+                    {
+                        close()
+                        onAppSwipeUp?.invoke(entry, tile)
+                    }
+                } else null
                 tile.onLongPress = {
                     armedEntry = null
                     armedTile = null

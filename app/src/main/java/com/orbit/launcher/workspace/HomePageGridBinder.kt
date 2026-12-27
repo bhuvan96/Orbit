@@ -298,7 +298,7 @@ internal class HomePageGridBinder(
             when (item) {
                 is WorkspaceItem.App -> {
                     val entry = resolvedApp ?: continue
-                    tile.bindApp(entry, iconPipeline, palette, prefs, badges[entry.key.packageName] ?: 0, layout.popupWidgets.containsKey(entry.key.storageKey), prefs.showHomeLabels, tileIconSizeDp)
+                    tile.bindApp(entry, iconPipeline, palette, prefs, badges[entry.key.packageName] ?: 0, layout.hasPopupWidgetOrPending(entry.key.storageKey), prefs.showHomeLabels, tileIconSizeDp)
                     tile.onClick = { onAppClick(entry, tile) }
                     tile.onLongPress = { onAppLongPress(entry, item, tile) }
                     tile.onSwipeUp = { onAppSwipeUp(entry, tile) }
@@ -386,7 +386,7 @@ internal class HomePageGridBinder(
         for ((slotIdx, item, _) in slotEntries) {
             append(slotIdx).append('@')
             when (item) {
-                is WorkspaceItem.App -> append(item.id).append(':').append(item.key.storageKey).append(':').append(layout.popupWidgets.containsKey(item.key.storageKey)).append(';')
+                is WorkspaceItem.App -> append(item.id).append(':').append(item.key.storageKey).append(':').append(layout.hasPopupWidgetOrPending(item.key.storageKey)).append(';')
                 is WorkspaceItem.Folder -> {
                     append(item.id).append(':').append(item.title).append(':').append(item.isCoverFolder).append(':').append(item.spanCols).append('x').append(item.spanRows).append(':').append(item.smartMode?.name.orEmpty()).append(':')
                     val smartRes = smartResByFolderId[item.id]

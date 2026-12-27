@@ -825,7 +825,7 @@ class AppDrawerSheet @JvmOverloads constructor(
                 id = "all_${app.key.storageKey}",
                 entry = app,
                 badgeCount = badgeCounts[app.key.packageName] ?: 0,
-                hasPopupWidget = layout.popupWidgets.containsKey(app.key.storageKey)
+                hasPopupWidget = layout.hasPopupWidgetOrPending(app.key.storageKey)
             )
         }
         adapter.submitList(rows)

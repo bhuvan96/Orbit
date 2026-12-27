@@ -19,6 +19,7 @@ import com.orbit.launcher.OrbitAccessibilityService
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.core.AppKey
+import com.orbit.launcher.core.BackupPopupWidgetSpec
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.ui.OrbitUi
@@ -43,6 +44,7 @@ internal class WorkspaceActionsCoordinator(
     private val onSetHomeEditMode: (pageId: String, enabled: Boolean) -> Unit,
     private val onNavigateToHomePage: (destIndex: Int) -> Unit,
     private val onBindPopupWidget: (AppEntry) -> Unit,
+    private val onRestorePopupWidget: ((AppEntry, BackupPopupWidgetSpec) -> Unit)? = null,
     private val onOpenFolder: (WorkspaceItem.Folder, View) -> Unit,
     private val onOpenPalette: (initialQuery: String) -> Unit,
     private val onLaunchAppWithMindfulCheck: (AppEntry, View?) -> Unit,
@@ -81,11 +83,19 @@ internal class WorkspaceActionsCoordinator(
             homePageCount = pages.size,
             currentPageIndex = pageIdx,
             onBindPopupWidget = { targetApp -> onBindPopupWidget(targetApp) },
+            onRestorePopupWidget = onRestorePopupWidget,
             onRemovePopupWidget = { targetApp ->
-                val old = layout.popupWidgets[targetApp.key.storageKey]
-                if (old != null) runCatching { graph.widgetHost.deleteAppWidgetId(old.appWidgetId) }
+                val old = graph.store.layout.value.popupWidgets[targetApp.key.storageKey]
+                if (old != null && old.appWidgetId > 0) {
+                    runCatching { graph.widgetHost.deleteAppWidgetId(old.appWidgetId) }
+                }
                 graph.store.updateLayout { cur ->
-                    cur.copy(popupWidgets = cur.popupWidgets - targetApp.key.storageKey)
+                    cur.copy(
+                        popupWidgets = cur.popupWidgets - targetApp.key.storageKey,
+                        pendingPopupWidgets = cur.pendingPopupWidgets.filterNot {
+                            it.appStorageKey == targetApp.key.storageKey
+                        }
+                    )
                 }
             },
             onToggleHome = { targetApp, remove ->

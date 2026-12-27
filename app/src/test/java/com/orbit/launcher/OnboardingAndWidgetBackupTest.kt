@@ -1,6 +1,8 @@
 package com.orbit.launcher
 
 import android.app.Application
+import android.appwidget.AppWidgetProviderInfo
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -21,6 +23,7 @@ import com.orbit.launcher.core.WidgetProviderBackup
 import com.orbit.launcher.onboarding.OnboardingActivity
 import com.orbit.launcher.onboarding.OnboardingSessionState
 import com.orbit.launcher.settings.StarterPresetId
+import com.orbit.launcher.widgets.WidgetBackupRestorer
 import com.orbit.launcher.widgets.WidgetStackView
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -335,6 +338,131 @@ class OnboardingAndWidgetBackupTest {
         // Binding empty live config hides the placeholder
         view.bindConfig(com.orbit.launcher.core.WidgetStackConfig(widgetIds = emptyList()))
         assertEquals(View.GONE, view.visibility)
+    }
+
+    @Test
+    fun decodeBackupMigratesLegacyPopupWidgetsDropsMalformedAndPrefersPending() {
+        val legacyJson = """
+            {
+              "version": 1,
+              "exportedAtMs": 1700000000000,
+              "prefs": { "gridColumns": 4, "gridRows": 4 },
+              "layout": {
+                "popupWidgets": {
+                  "com.example.notes/.Main@0": {
+                    "appStorageKey": "com.example.notes/.Main@0",
+                    "appWidgetId": 42,
+                    "providerComponent": "com.example.notes/.LegacyWidget",
+                    "heightDp": 260
+                  },
+                  "com.example.dup/.Main@0": {
+                    "appStorageKey": "com.example.dup/.Main@0",
+                    "appWidgetId": 43,
+                    "providerComponent": "com.example.dup/.OldWidget",
+                    "heightDp": 180
+                  },
+                  "com.example.bad/.Main@0": {
+                    "appStorageKey": "com.example.bad/.Main@0",
+                    "appWidgetId": 44,
+                    "providerComponent": "comp",
+                    "heightDp": 220
+                  },
+                  "com.example.mapkey/.Main@0": {
+                    "appStorageKey": "",
+                    "appWidgetId": 45,
+                    "providerComponent": "com.example.mapkey/.MapKeyWidget",
+                    "heightDp": 500
+                  }
+                },
+                "pendingPopupWidgets": [
+                  {
+                    "appStorageKey": "com.example.dup/.Main@0",
+                    "providerComponent": "com.example.dup/.PreferredWidget",
+                    "label": "Dup",
+                    "heightDp": 300
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val decoded = OrbitBackupManager.decodeBackup(legacyJson)
+        assertNotNull(decoded)
+        val layout = decoded!!.layout
+        assertTrue(layout.popupWidgets.isEmpty())
+        assertTrue(OrbitBackupManager.collectBoundAppWidgetIds(layout).isEmpty())
+        assertEquals(
+            listOf(
+                BackupPopupWidgetSpec("com.example.dup/.Main@0", "com.example.dup/.PreferredWidget", "Dup", 300),
+                BackupPopupWidgetSpec("com.example.notes/.Main@0", "com.example.notes/.LegacyWidget", "", 260),
+                BackupPopupWidgetSpec("com.example.mapkey/.Main@0", "com.example.mapkey/.MapKeyWidget", "", 420)
+            ),
+            layout.pendingPopupWidgets
+        )
+    }
+
+    @Test
+    fun popupLookupHelpersAndTotalRestorableAndPopupCommitWork() {
+        val pendingSpec = BackupPopupWidgetSpec(
+            appStorageKey = "com.example.notes/.Main@0",
+            providerComponent = "com.example.notes/.QuickNoteWidget",
+            label = "Notes",
+            heightDp = 285
+        )
+        val liveBinding = PopupWidgetBinding(
+            appStorageKey = "com.example.clock/.Main@0",
+            appWidgetId = 12,
+            providerComponent = "com.example.clock/.ClockWidget",
+            heightDp = 200
+        )
+        val layout = OrbitLayout(
+            popupWidgets = mapOf(liveBinding.appStorageKey to liveBinding),
+            pendingPopupWidgets = listOf(pendingSpec)
+        )
+
+        assertTrue(layout.hasPopupWidgetOrPending("com.example.notes/.Main@0"))
+        assertTrue(layout.hasPopupWidgetOrPending("com.example.clock/.Main@0"))
+        assertFalse(layout.hasPopupWidgetOrPending("com.example.other/.Main@0"))
+        assertEquals(pendingSpec, layout.pendingPopupWidgetFor("com.example.notes/.Main@0"))
+        assertNull(layout.pendingPopupWidgetFor("com.example.clock/.Main@0"))
+
+        val summary = WidgetBackupRestorer.PendingWidgetSummary(
+            totalPending = 5,
+            installableNeedingBind = 2,
+            installableNeedingConfig = 1,
+            missingAppCount = 2
+        )
+        assertEquals(3, summary.totalRestorable)
+
+        val info = AppWidgetProviderInfo().apply {
+            provider = ComponentName("com.example.notes", "com.example.notes.QuickNoteWidget")
+        }
+        val candidate = WidgetBackupRestorer.FirstBindCandidate(
+            kind = WidgetBackupRestorer.FirstBindCandidate.Kind.POPUP,
+            pageId = null,
+            widgetItemId = null,
+            appStorageKey = pendingSpec.appStorageKey,
+            backup = WidgetProviderBackup(pendingSpec.providerComponent, pendingSpec.label, "com.example.notes"),
+            info = info
+        )
+        val afterCommit = WidgetBackupRestorer.commitSingleRestoredWidget(
+            layout = layout,
+            candidate = candidate,
+            widgetId = 99,
+            cols = 4,
+            gridRows = 4
+        )
+        assertTrue(afterCommit.pendingPopupWidgets.isEmpty())
+        assertEquals(
+            PopupWidgetBinding(
+                appStorageKey = pendingSpec.appStorageKey,
+                appWidgetId = 99,
+                providerComponent = "com.example.notes/com.example.notes.QuickNoteWidget",
+                heightDp = 285
+            ),
+            afterCommit.popupWidgets[pendingSpec.appStorageKey]
+        )
+        assertEquals(liveBinding, afterCommit.popupWidgets[liveBinding.appStorageKey])
     }
 
     private fun findVisibleTextView(root: View, target: String): TextView? {

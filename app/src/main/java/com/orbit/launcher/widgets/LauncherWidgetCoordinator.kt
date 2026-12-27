@@ -6,9 +6,11 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Build
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -18,6 +20,7 @@ import androidx.core.content.ContextCompat
 import com.orbit.launcher.AppGraph
 import com.orbit.launcher.R
 import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.core.BackupPopupWidgetSpec
 import com.orbit.launcher.core.HomePage
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.OrbitTheme
@@ -32,7 +35,8 @@ internal enum class WidgetTarget {
     FEED,
     POPUP_APP,
     RESTORE_ITEM,
-    RESTORE_FEED
+    RESTORE_FEED,
+    RESTORE_POPUP
 }
 
 /**
@@ -85,7 +89,8 @@ internal class LauncherWidgetCoordinator(
     private val onSmartRotateToggled: ((widgetItemId: String, enabled: Boolean) -> Unit)? = null,
     private val onStackWidgetAdded: ((widgetItemId: String) -> Unit)? = null,
     private val isEditModeActiveProvider: () -> Boolean = { false },
-    private val onRestoreEditMode: ((pageIndex: Int) -> Unit)? = null
+    private val onRestoreEditMode: ((pageIndex: Int) -> Unit)? = null,
+    private val onPopupWidgetRestored: ((AppEntry, PopupWidgetBinding, Rect?) -> Unit)? = null
 ) {
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingWidgetProvider: AppWidgetProviderInfo? = null
@@ -95,6 +100,8 @@ internal class LauncherWidgetCoordinator(
     private var pendingStackTargetWidgetId: String? = null
     private var pendingRestoreWidgetItemId: String? = null
     private var pendingRestoreProviderComponent: String? = null
+    private var pendingRestorePopupSpec: BackupPopupWidgetSpec? = null
+    private var pendingPopupOriginRect: Rect? = null
     private var pendingReplaceWidgetItemId: String? = null
     private var pendingPopupApp: AppEntry? = null
     private var pendingDropPosition: PendingDropPosition? = null
@@ -271,6 +278,85 @@ internal class LauncherWidgetCoordinator(
         )
     }
 
+    fun restorePendingPopupWidget(
+        entry: AppEntry,
+        spec: BackupPopupWidgetSpec,
+        anchorView: View? = null
+    ) {
+        val originRect = anchorView?.let { Rect().also { r -> it.getGlobalVisibleRect(r) } }
+        val info = WidgetBackupRestorer.findProviderInfoForProfile(
+            context = activity,
+            widgetManager = graph.widgetManager,
+            providerComponent = spec.providerComponent,
+            preferredUserSerial = entry.key.userSerial
+        )
+        if (info == null) {
+            val palette = OrbitTheme.resolve(activity)
+            val title = spec.label.ifBlank { "${entry.label} Pop-up Widget" }
+            OrbitUi.createBottomSheet(
+                context = activity,
+                palette = palette,
+                title = title,
+                subtitle = "The original widget isn't installed on this device. Choose a replacement pop-up widget or remove it."
+            ) { sheet, col ->
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = activity,
+                        palette = palette,
+                        iconRes = R.drawable.ic_widgets,
+                        title = "Choose Replacement Widget",
+                        subtitle = "Bind a new swipe-up pop-up widget for ${entry.label}",
+                        pos = OrbitUi.SegmentPos.TOP,
+                        tintPrimary = true
+                    ) {
+                        sheet.dismiss()
+                        beginPickWidget(
+                            target = WidgetTarget.POPUP_APP,
+                            filterPackage = entry.key.packageName,
+                            popupApp = entry
+                        )
+                    }
+                )
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = activity,
+                        palette = palette,
+                        iconRes = R.drawable.ic_delete,
+                        title = "Remove Pop-up Widget",
+                        pos = OrbitUi.SegmentPos.BOTTOM,
+                        bottomMarginDp = 0
+                    ) {
+                        sheet.dismiss()
+                        val staleId = graph.store.layout.value.popupWidgets[entry.key.storageKey]?.appWidgetId
+                        if (staleId != null && staleId > 0) {
+                            runCatching { graph.widgetHost.deleteAppWidgetId(staleId) }
+                        }
+                        graph.store.updateLayout { cur ->
+                            cur.copy(
+                                popupWidgets = cur.popupWidgets - entry.key.storageKey,
+                                pendingPopupWidgets = cur.pendingPopupWidgets.filterNot {
+                                    it.appStorageKey == entry.key.storageKey
+                                }
+                            )
+                        }
+                    }
+                )
+            }.show()
+            return
+        }
+        allocateAndBind(
+            info = info,
+            target = WidgetTarget.RESTORE_POPUP,
+            pageIndex = 0,
+            stackTargetWidgetId = null,
+            dropPosition = null,
+            popupApp = entry,
+            restoreProviderComponent = spec.providerComponent,
+            restorePopupSpec = spec,
+            popupOriginRect = originRect
+        )
+    }
+
     fun sweepSilentPendingRestores(alreadyRestoredCount: Int = 0) {
         val currentLayout = graph.store.layout.value
         if (!currentLayout.hasPendingRestorableWidgets()) {
@@ -313,7 +399,9 @@ internal class LauncherWidgetCoordinator(
         popupApp: AppEntry? = null,
         restoreWidgetItemId: String? = null,
         restoreProviderComponent: String? = null,
-        replaceWidgetItemId: String? = null
+        replaceWidgetItemId: String? = null,
+        restorePopupSpec: BackupPopupWidgetSpec? = null,
+        popupOriginRect: Rect? = null
     ) {
         cleanupPendingWidget()
 
@@ -335,6 +423,8 @@ internal class LauncherWidgetCoordinator(
         pendingStackTargetWidgetId = stackTargetWidgetId
         pendingRestoreWidgetItemId = restoreWidgetItemId
         pendingRestoreProviderComponent = restoreProviderComponent
+        pendingRestorePopupSpec = restorePopupSpec
+        pendingPopupOriginRect = popupOriginRect
         pendingReplaceWidgetItemId = replaceWidgetItemId
         pendingPopupApp = popupApp
         pendingDropPosition = dropPosition
@@ -361,7 +451,8 @@ internal class LauncherWidgetCoordinator(
         val id = pendingWidgetId
         val info = pendingWidgetProvider
         val wasRestoreTarget = pendingWidgetTarget == WidgetTarget.RESTORE_ITEM ||
-            pendingWidgetTarget == WidgetTarget.RESTORE_FEED
+            pendingWidgetTarget == WidgetTarget.RESTORE_FEED ||
+            pendingWidgetTarget == WidgetTarget.RESTORE_POPUP
         if (resultCode == Activity.RESULT_OK && id != AppWidgetManager.INVALID_APPWIDGET_ID && info != null) {
             maybeConfigureOrCommitWidget(id, info)
             if (!wasRestoreTarget && graph.store.layout.value.hasPendingRestorableWidgets()) {
@@ -384,7 +475,8 @@ internal class LauncherWidgetCoordinator(
 
     private fun maybeConfigureOrCommitWidget(widgetId: Int, info: AppWidgetProviderInfo) {
         val isRestoreTarget = pendingWidgetTarget == WidgetTarget.RESTORE_ITEM ||
-            pendingWidgetTarget == WidgetTarget.RESTORE_FEED
+            pendingWidgetTarget == WidgetTarget.RESTORE_FEED ||
+            pendingWidgetTarget == WidgetTarget.RESTORE_POPUP
         val shouldConfigure = if (isRestoreTarget) {
             WidgetBackupRestorer.needsMandatoryConfiguration(info)
         } else {
@@ -412,6 +504,7 @@ internal class LauncherWidgetCoordinator(
         val restoreItemId = pendingRestoreWidgetItemId
         val restoreProviderComp = pendingRestoreProviderComponent ?: info.provider.flattenToString()
         val replaceItemId = pendingReplaceWidgetItemId
+        var restoredPopupResult: Triple<AppEntry, PopupWidgetBinding, Rect?>? = null
         when (savedTarget) {
             WidgetTarget.STACK -> {
                 val pIdx = pendingWidgetPageIndex
@@ -538,6 +631,34 @@ internal class LauncherWidgetCoordinator(
                     Toast.makeText(activity, "Swipe up on ${app.label} to open widget", Toast.LENGTH_SHORT).show()
                 }
             }
+            WidgetTarget.RESTORE_POPUP -> {
+                val app = pendingPopupApp
+                val spec = pendingRestorePopupSpec
+                val originRect = pendingPopupOriginRect
+                if (app == null) {
+                    runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
+                } else {
+                    val old = graph.store.layout.value.popupWidgets[app.key.storageKey]
+                    if (old != null && old.appWidgetId > 0 && old.appWidgetId != widgetId) {
+                        runCatching { graph.widgetHost.deleteAppWidgetId(old.appWidgetId) }
+                    }
+                    val binding = PopupWidgetBinding(
+                        appStorageKey = app.key.storageKey,
+                        appWidgetId = widgetId,
+                        providerComponent = info.provider.flattenToString(),
+                        heightDp = spec?.heightDp?.coerceIn(120, 420) ?: 220
+                    )
+                    graph.store.updateLayout { cur ->
+                        cur.copy(
+                            popupWidgets = cur.popupWidgets + (app.key.storageKey to binding),
+                            pendingPopupWidgets = cur.pendingPopupWidgets.filterNot {
+                                it.appStorageKey == app.key.storageKey
+                            }
+                        )
+                    }
+                    restoredPopupResult = Triple(app, binding, originRect)
+                }
+            }
         }
         pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
         pendingWidgetProvider = null
@@ -545,6 +666,8 @@ internal class LauncherWidgetCoordinator(
         pendingStackTargetWidgetId = null
         pendingRestoreWidgetItemId = null
         pendingRestoreProviderComponent = null
+        pendingRestorePopupSpec = null
+        pendingPopupOriginRect = null
         pendingReplaceWidgetItemId = null
         pendingPopupApp = null
         pendingDropPosition = null
@@ -552,8 +675,14 @@ internal class LauncherWidgetCoordinator(
         if (savedPageId != null) {
             graph.store.releaseProtectedEmptyPages(setOf(savedPageId), owner = OWNER_PENDING_WIDGET)
         }
-        if (savedTarget == WidgetTarget.RESTORE_ITEM || savedTarget == WidgetTarget.RESTORE_FEED) {
+        if (savedTarget == WidgetTarget.RESTORE_ITEM ||
+            savedTarget == WidgetTarget.RESTORE_FEED ||
+            savedTarget == WidgetTarget.RESTORE_POPUP
+        ) {
             sweepSilentPendingRestores(alreadyRestoredCount = 1)
+        }
+        restoredPopupResult?.let { (app, binding, originRect) ->
+            onPopupWidgetRestored?.invoke(app, binding, originRect)
         }
     }
 
@@ -585,6 +714,8 @@ internal class LauncherWidgetCoordinator(
         pendingStackTargetWidgetId = null
         pendingRestoreWidgetItemId = null
         pendingRestoreProviderComponent = null
+        pendingRestorePopupSpec = null
+        pendingPopupOriginRect = null
         pendingReplaceWidgetItemId = null
         pendingPopupApp = null
         pendingDropPosition = null

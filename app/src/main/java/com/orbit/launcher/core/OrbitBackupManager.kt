@@ -189,15 +189,18 @@ object OrbitBackupManager {
         }
 
         val popupByApp = LinkedHashMap<String, BackupPopupWidgetSpec>()
-        for (binding in layout.popupWidgets.values) {
-            val cleanKey = binding.appStorageKey.trim()
-            if (cleanKey.isEmpty() || !isValidProviderComponent(binding.providerComponent)) continue
-            val resolvedLabel = if (binding.appWidgetId > 0) {
-                widgetProviderResolver?.invoke(binding.appWidgetId)?.label?.trim().orEmpty()
-            } else ""
+        for ((mapKey, binding) in layout.popupWidgets) {
+            val cleanKey = binding.appStorageKey.trim().ifEmpty { mapKey.trim() }
+            val resolved = if (binding.appWidgetId > 0) {
+                widgetProviderResolver?.invoke(binding.appWidgetId)
+            } else null
+            val rawComp = binding.providerComponent.trim()
+                .ifEmpty { resolved?.providerComponent?.trim().orEmpty() }
+            if (cleanKey.isEmpty() || !isValidProviderComponent(rawComp)) continue
+            val resolvedLabel = resolved?.label?.trim().orEmpty()
             popupByApp[cleanKey] = BackupPopupWidgetSpec(
                 appStorageKey = cleanKey,
-                providerComponent = binding.providerComponent.trim(),
+                providerComponent = rawComp,
                 label = resolvedLabel.take(MAX_WIDGET_LABEL_CHARS),
                 heightDp = binding.heightDp.coerceIn(120, 420)
             )
@@ -371,6 +374,20 @@ object OrbitBackupManager {
                 providerComponent = cleanComp,
                 label = spec.label.trim().take(MAX_WIDGET_LABEL_CHARS),
                 heightDp = spec.heightDp.coerceIn(120, 420)
+            )
+        }
+        // Migrate pre-v1.0.2 backups that stored pop-up widgets only in layout.popupWidgets.
+        for ((mapKey, binding) in decoded.layout.popupWidgets) {
+            if (safePendingPopups.size >= MAX_PENDING_POPUP_WIDGETS) break
+            val cleanKey = binding.appStorageKey.trim().ifEmpty { mapKey.trim() }
+            val cleanComp = binding.providerComponent.trim()
+            if (cleanKey.isEmpty() || !isValidProviderComponent(cleanComp)) continue
+            if (!seenPopupKeys.add(cleanKey)) continue
+            safePendingPopups += BackupPopupWidgetSpec(
+                appStorageKey = cleanKey,
+                providerComponent = cleanComp,
+                label = "",
+                heightDp = binding.heightDp.coerceIn(120, 420)
             )
         }
 
