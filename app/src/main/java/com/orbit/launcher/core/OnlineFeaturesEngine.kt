@@ -8,6 +8,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
 import com.orbit.launcher.search.AsyncSearchProvider
 import com.orbit.launcher.search.ExpressionEngine
@@ -15,9 +16,12 @@ import com.orbit.launcher.search.ExpressionMatch
 import com.orbit.launcher.search.SearchResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -43,9 +47,27 @@ object OnlineCachePolicy {
     const val SUGGEST_FAILURE_BACKOFF_MS: Long = 45L * 1000L // 45 seconds after consecutive failures
     const val SUGGEST_FAILURE_THRESHOLD: Int = 2
     const val PASSIVE_LOCATION_MAX_AGE_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
+    const val STALE_LOCATION_FALLBACK_MAX_AGE_MS: Long = 72L * 60L * 60L * 1000L // 72 hours fallback for coarse weather
 
     /** Rounds latitude/longitude to 2 decimals (~1.1 km neighborhood grid) before leaving device. */
     fun roundCoarseCoordinate(value: Double): Double = (value * 100.0).roundToInt() / 100.0
+
+    fun selectBestCachedLocation(
+        candidates: List<Pair<Long, Pair<Double, Double>>>,
+        nowMs: Long,
+        maxAgeMs: Long
+    ): Pair<Double, Double>? {
+        return candidates
+            .asSequence()
+            .filter { (timeMs, coords) ->
+                timeMs > 0L &&
+                    (nowMs - timeMs) in 0L..maxAgeMs &&
+                    coords.first.isFinite() &&
+                    coords.second.isFinite()
+            }
+            .maxByOrNull { it.first }
+            ?.second
+    }
 
     fun isWeatherStale(cache: CachedWeatherSnapshot?, nowMs: Long): Boolean {
         if (cache == null) return true
@@ -252,10 +274,15 @@ class OnlineFeaturesEngine(
     private var consecutiveSuggestFailures: Int = 0
 
     fun hasCoarseLocationPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(
+        val coarse = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
+        val fine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return coarse || fine
     }
 
     fun isNetworkAvailable(): Boolean {
@@ -264,38 +291,74 @@ class OnlineFeaturesEngine(
             val active = cm.activeNetwork ?: return false
             val caps = cm.getNetworkCapabilities(active) ?: return false
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
         }.getOrDefault(false)
     }
 
     /**
-     * Resolves coordinates strictly passively (last-known passive/network fix only — zero GPS wake),
-     * falling back cleanly to the user's saved manual city coordinates.
+     * Resolves coordinates strictly using coarse/fused providers (zero GPS wake):
+     * 1) Fresh (<6h) cached fix from FUSED, NETWORK, PASSIVE, or GPS last-known location
+     * 2) Single-shot coarse `getCurrentLocation` on FUSED then NETWORK (4s timeout, zero polling)
+     * 3) Stale (<=72h) cached fix fallback for ~1.1 km neighborhood weather
+     * 4) User's saved manual weather city coordinates
      */
     @SuppressLint("MissingPermission")
-    private fun resolveCoordinates(prefs: OrbitPrefs): Triple<Double, Double, String>? {
+    internal suspend fun resolveCoordinates(prefs: OrbitPrefs): Triple<Double, Double, String>? {
         if (prefs.passiveLocationEnabled && hasCoarseLocationPermission()) {
             val lm = context.getSystemService(LocationManager::class.java)
             if (lm != null) {
                 val now = System.currentTimeMillis()
-                val candidates = listOf(LocationManager.PASSIVE_PROVIDER, LocationManager.NETWORK_PROVIDER)
-                    .mapNotNull { provider ->
-                        runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
-                    }
-                    .filter { loc -> loc.time > 0L && (now - loc.time) <= OnlineCachePolicy.PASSIVE_LOCATION_MAX_AGE_MS }
-                    .sortedByDescending { it.time }
+                val providers = listOf(
+                    LocationManager.FUSED_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.PASSIVE_PROVIDER,
+                    LocationManager.GPS_PROVIDER
+                )
+                val cachedCandidates = providers.mapNotNull { provider ->
+                    runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
+                        ?.let { loc -> loc.time to (loc.latitude to loc.longitude) }
+                }
+                val fresh = OnlineCachePolicy.selectBestCachedLocation(
+                    candidates = cachedCandidates,
+                    nowMs = now,
+                    maxAgeMs = OnlineCachePolicy.PASSIVE_LOCATION_MAX_AGE_MS
+                )
+                if (fresh != null) {
+                    return Triple(
+                        OnlineCachePolicy.roundCoarseCoordinate(fresh.first),
+                        OnlineCachePolicy.roundCoarseCoordinate(fresh.second),
+                        ""
+                    )
+                }
 
-                val best: Location? = candidates.firstOrNull()
-                if (best != null) {
-                    val lat = OnlineCachePolicy.roundCoarseCoordinate(best.latitude)
-                    val lon = OnlineCachePolicy.roundCoarseCoordinate(best.longitude)
-                    return Triple(lat, lon, "")
+                // Single-shot coarse-only lookup (never GPS_PROVIDER)
+                val current = fetchSingleShotCoarseLocation(lm, LocationManager.FUSED_PROVIDER)
+                    ?: fetchSingleShotCoarseLocation(lm, LocationManager.NETWORK_PROVIDER)
+                if (current != null && current.latitude.isFinite() && current.longitude.isFinite()) {
+                    return Triple(
+                        OnlineCachePolicy.roundCoarseCoordinate(current.latitude),
+                        OnlineCachePolicy.roundCoarseCoordinate(current.longitude),
+                        ""
+                    )
+                }
+
+                val staleFallback = OnlineCachePolicy.selectBestCachedLocation(
+                    candidates = cachedCandidates,
+                    nowMs = System.currentTimeMillis(),
+                    maxAgeMs = OnlineCachePolicy.STALE_LOCATION_FALLBACK_MAX_AGE_MS
+                )
+                if (staleFallback != null) {
+                    return Triple(
+                        OnlineCachePolicy.roundCoarseCoordinate(staleFallback.first),
+                        OnlineCachePolicy.roundCoarseCoordinate(staleFallback.second),
+                        ""
+                    )
                 }
             }
         }
         val manualLat = prefs.manualWeatherLat
         val manualLon = prefs.manualWeatherLon
-        if (manualLat != null && manualLon != null) {
+        if (manualLat != null && manualLon != null && manualLat.isFinite() && manualLon.isFinite()) {
             return Triple(
                 OnlineCachePolicy.roundCoarseCoordinate(manualLat),
                 OnlineCachePolicy.roundCoarseCoordinate(manualLon),
@@ -305,6 +368,31 @@ class OnlineFeaturesEngine(
         return null
     }
 
+    @SuppressLint("MissingPermission")
+    private suspend fun fetchSingleShotCoarseLocation(
+        lm: LocationManager,
+        provider: String
+    ): Location? {
+        if (runCatching { !lm.isProviderEnabled(provider) }.getOrDefault(false)) return null
+        return withTimeoutOrNull(CURRENT_LOCATION_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                val signal = CancellationSignal()
+                cont.invokeOnCancellation { runCatching { signal.cancel() } }
+                runCatching {
+                    lm.getCurrentLocation(
+                        provider,
+                        signal,
+                        context.mainExecutor
+                    ) { loc ->
+                        if (cont.isActive) cont.resume(loc)
+                    }
+                }.onFailure {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        }
+    }
+
     /**
      * Refreshes weather snapshot if opt-in weather is enabled and cache is stale (or [force] is true).
      * Returns true if a fresh snapshot was saved.
@@ -312,7 +400,11 @@ class OnlineFeaturesEngine(
     suspend fun refreshWeatherIfNeeded(force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val prefs = store.prefs.value
         val now = System.currentTimeMillis()
-        if (!OnlineCachePolicy.canPerformNetworkCall(prefs, isNetworkAvailable(), prefs.onlineWeatherEnabled)) {
+        val netAvailable = isNetworkAvailable()
+        if (!OnlineCachePolicy.canPerformNetworkCall(prefs, netAvailable, prefs.onlineWeatherEnabled)) {
+            if (prefs.onlineFeaturesEnabled && prefs.onlineWeatherEnabled && !netAvailable) {
+                OrbitLog.w(TAG, "Weather refresh skipped: network unavailable")
+            }
             return@withContext false
         }
         if (!force && !OnlineCachePolicy.isWeatherStale(store.weatherCache.value, now)) {
@@ -330,7 +422,11 @@ class OnlineFeaturesEngine(
             if (!force && OnlineCachePolicy.isInBackoff(lastWeatherFailureMs, innerNow)) {
                 return@withLock false
             }
-            val coords = resolveCoordinates(store.prefs.value) ?: return@withLock false
+            val coords = resolveCoordinates(store.prefs.value)
+            if (coords == null) {
+                OrbitLog.w(TAG, "Weather refresh skipped: no location fix or manual city")
+                return@withLock false
+            }
             val (lat, lon, locationLabel) = coords
 
             val weatherUrl = String.format(
@@ -342,6 +438,7 @@ class OnlineFeaturesEngine(
             val body = httpGet(weatherUrl)
             if (body == null) {
                 lastWeatherFailureMs = System.currentTimeMillis()
+                OrbitLog.w(TAG, "Weather refresh failed: HTTP request returned null")
                 return@withLock false
             }
 
@@ -387,6 +484,7 @@ class OnlineFeaturesEngine(
                 true
             } else {
                 lastWeatherFailureMs = System.currentTimeMillis()
+                OrbitLog.w(TAG, "Weather refresh failed: could not parse response")
                 false
             }
         }
@@ -538,13 +636,17 @@ class OnlineFeaturesEngine(
         return try {
             conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "OrbitLauncher/1.0 (Android; privacy-first)")
                 setRequestProperty("Accept", "application/json, text/javascript, */*;q=0.8")
             }
-            if (conn.responseCode !in 200..299) return null
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                OrbitLog.w(TAG, "HTTP GET non-2xx: $code")
+                return null
+            }
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                 val sb = StringBuilder(1024)
                 var total = 0
@@ -558,7 +660,8 @@ class OnlineFeaturesEngine(
                 }
                 sb.toString()
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            OrbitLog.w(TAG, "HTTP GET failed: ${t.javaClass.simpleName}")
             null
         } finally {
             conn?.disconnect()
@@ -566,7 +669,10 @@ class OnlineFeaturesEngine(
     }
 
     companion object {
-        private const val TIMEOUT_MS = 3_500
+        private const val TAG = "OnlineFeatures"
+        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val READ_TIMEOUT_MS = 6_000
+        private const val CURRENT_LOCATION_TIMEOUT_MS = 4_000L
         private const val MAX_RESPONSE_CHARS = 128_000
         private const val MAX_GOOGLE_SUGGESTIONS = 5
         private const val SUGGEST_CACHE_MAX_ENTRIES = 24

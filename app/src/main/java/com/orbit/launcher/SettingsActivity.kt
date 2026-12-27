@@ -141,6 +141,15 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     ) {
         graph.smartspace.refreshPermissions()
         graph.screenshotWatcher.start()
+        val prefs = graph.store.prefs.value
+        val hasLocation = SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ||
+            SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+        if (hasLocation && (prefs.passiveLocationEnabled || (prefs.onlineFeaturesEnabled && prefs.onlineWeatherEnabled))) {
+            lifecycleScope.launch {
+                graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
+                rebuildUi()
+            }
+        }
         rebuildUi()
     }
 

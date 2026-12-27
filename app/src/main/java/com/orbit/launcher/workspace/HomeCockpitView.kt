@@ -231,8 +231,8 @@ class HomeCockpitView @JvmOverloads constructor(
             } else {
                 syncSmartspaceVisibility()
                 syncContentPaddingAndGrid(forceRelayoutGrid = !isPrimaryPage)
-                onWidgetPlacementChanged?.invoke(false)
                 if (returnToEditMode) setEditMode(true)
+                onWidgetPlacementChanged?.invoke(false)
                 if (forceRelayoutGrid) syncContentPaddingAndGrid(forceRelayoutGrid = true)
             }
         },
@@ -457,7 +457,8 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     fun beginWidgetPlacement(initialWidget: HomeWidgetItem, isNew: Boolean, returnToEditMode: Boolean = false, startDragRawX: Float? = null, startDragRawY: Float? = null, previewBitmap: Bitmap? = null) {
-        placementOverlay.begin(initialWidget, lastRenderedPage, isNew, returnToEditMode, startDragRawX, startDragRawY, previewBitmap)
+        val effectiveReturnToEditMode = returnToEditMode || editMode
+        placementOverlay.begin(initialWidget, lastRenderedPage, isNew, effectiveReturnToEditMode, startDragRawX, startDragRawY, previewBitmap)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

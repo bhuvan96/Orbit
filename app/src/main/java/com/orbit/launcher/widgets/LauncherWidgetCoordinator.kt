@@ -81,7 +81,9 @@ internal class LauncherWidgetCoordinator(
     private val onWidgetDeletedPermanently: ((deletedWidgetId: Int) -> Unit)? = null,
     private val onManualCycleStack: ((widgetItemId: String, nextIndex: Int) -> Unit)? = null,
     private val onSmartRotateToggled: ((widgetItemId: String, enabled: Boolean) -> Unit)? = null,
-    private val onStackWidgetAdded: ((widgetItemId: String) -> Unit)? = null
+    private val onStackWidgetAdded: ((widgetItemId: String) -> Unit)? = null,
+    private val isEditModeActiveProvider: () -> Boolean = { false },
+    private val onRestoreEditMode: ((pageIndex: Int) -> Unit)? = null
 ) {
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingWidgetProvider: AppWidgetProviderInfo? = null
@@ -91,6 +93,7 @@ internal class LauncherWidgetCoordinator(
     private var pendingStackTargetWidgetId: String? = null
     private var pendingPopupApp: AppEntry? = null
     private var pendingDropPosition: PendingDropPosition? = null
+    private var pendingWidgetReturnToEditMode: Boolean = false
 
     private data class PendingDropPosition(
         val row: Int,
@@ -186,6 +189,7 @@ internal class LauncherWidgetCoordinator(
         pendingStackTargetWidgetId = stackTargetWidgetId
         pendingPopupApp = popupApp
         pendingDropPosition = dropPosition
+        pendingWidgetReturnToEditMode = target == WidgetTarget.STACK && isEditModeActiveProvider()
 
         val bound = runCatching {
             graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, info.profile, info.provider, null)
@@ -241,6 +245,7 @@ internal class LauncherWidgetCoordinator(
 
     private fun commitWidget(widgetId: Int, info: AppWidgetProviderInfo) {
         val savedPageId = pendingWidgetPageId
+        val wasEditMode = pendingWidgetReturnToEditMode
         when (pendingWidgetTarget) {
             WidgetTarget.STACK -> {
                 val pIdx = pendingWidgetPageIndex
@@ -263,6 +268,9 @@ internal class LauncherWidgetCoordinator(
                             }
                         }
                         onStackWidgetAdded?.invoke(stackTargetId)
+                        if (wasEditMode && !isEditModeActiveProvider()) {
+                            onRestoreEditMode?.invoke(resolvedIdx)
+                        }
                     } else if (explicitDrop != null) {
                         val cs = explicitDrop.colSpan.coerceIn(1, cols)
                         val rs = explicitDrop.rowSpan.coerceIn(1, rows)
@@ -282,6 +290,9 @@ internal class LauncherWidgetCoordinator(
                                 "page_${UUID.randomUUID()}"
                             }
                         }
+                        if (wasEditMode && !isEditModeActiveProvider()) {
+                            onRestoreEditMode?.invoke(resolvedIdx)
+                        }
                     } else {
                         val (colSpan, rowSpan) = computeNaturalWidgetSpan(info, cols, rows)
                         val (bestCol, bestRow) = page.findBestWidgetPlacement(colSpan, rowSpan, cols, rows)
@@ -296,9 +307,11 @@ internal class LauncherWidgetCoordinator(
                         )
                         val previewBmp = WidgetPickerSheet.renderPreviewBitmap(activity, info)
                         onNavigateToHomePage(resolvedIdx) {
-                            obtainHomePageView(page, resolvedIdx).beginWidgetPlacement(
+                            val pageView = obtainHomePageView(page, resolvedIdx)
+                            pageView.beginWidgetPlacement(
                                 initialWidget = newWidget,
                                 isNew = true,
+                                returnToEditMode = wasEditMode || pageView.isEditMode(),
                                 previewBitmap = previewBmp
                             )
                         }
@@ -335,6 +348,7 @@ internal class LauncherWidgetCoordinator(
         pendingStackTargetWidgetId = null
         pendingPopupApp = null
         pendingDropPosition = null
+        pendingWidgetReturnToEditMode = false
         if (savedPageId != null) {
             graph.store.releaseProtectedEmptyPages(setOf(savedPageId), owner = OWNER_PENDING_WIDGET)
         }
@@ -368,6 +382,7 @@ internal class LauncherWidgetCoordinator(
         pendingStackTargetWidgetId = null
         pendingPopupApp = null
         pendingDropPosition = null
+        pendingWidgetReturnToEditMode = false
         if (savedPageId != null) {
             graph.store.releaseProtectedEmptyPages(setOf(savedPageId), owner = OWNER_PENDING_WIDGET)
         }

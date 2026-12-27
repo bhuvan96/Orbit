@@ -511,9 +511,15 @@ internal class HomePagerController(
         view.onWidgetPlacementChanged = { placing ->
             pager.isUserInputEnabled = !placing && dragControllerProvider()?.isDragging != true
             val carouselActive = !placing && homePageViews.values.any { it.isEditMode() }
+            if (carouselActive) {
+                homePageViews.values.forEach { other ->
+                    if (!other.isEditMode()) other.setEditMode(true)
+                }
+            }
             applyEditCarouselMode(carouselActive)
             if (carouselActive) {
                 setupPager(feedPageEnabled, graph.store.layout.value.effectivePages(), false)
+                syncEditCardMetadata()
             }
             updateBottomChromeForEditMode()
             updateHomeGestureExclusion()

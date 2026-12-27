@@ -458,6 +458,11 @@ class LauncherActivity : AppCompatActivity() {
             },
             onStackWidgetAdded = { widgetItemId ->
                 smartStackController.recordManualOverride(widgetItemId)
+            },
+            isEditModeActiveProvider = { editBatchController.hasActiveEditMode() },
+            onRestoreEditMode = { idx ->
+                val pageId = graph.store.layout.value.effectivePages().getOrNull(idx)?.id
+                if (pageId != null) editBatchController.setHomeEditMode(pageId, true)
             }
         )
 
@@ -1015,9 +1020,12 @@ class LauncherActivity : AppCompatActivity() {
                 if (pagerController.isFeedVisibleNow()) {
                     graph.smartspace.audioOutputSource.acquireUiDiscovery("feed")
                 }
-                val currentPrefs = graph.store.prefs.value
-                if (currentPrefs.onlineFeaturesEnabled && currentPrefs.onlineWeatherEnabled) {
-                    lifecycleScope.launch { graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false) }
+                lifecycleScope.launch {
+                    graph.store.awaitLoaded()
+                    val currentPrefs = graph.store.prefs.value
+                    if (currentPrefs.onlineFeaturesEnabled && currentPrefs.onlineWeatherEnabled) {
+                        graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false)
+                    }
                 }
                 usageRecents.refreshUsageAccessRecents(lifecycleScope) {
                     stateBinder.rerenderDockAndFlagDrawerDirty()
@@ -1228,10 +1236,7 @@ class LauncherActivity : AppCompatActivity() {
             if (graceMinutes > 0) {
                 graph.mindfulTimer.startSession(entry.key.packageName, entry.label, graceMinutes)
             } else {
-                graph.mindfulTimer.grantUntimedPass(entry.key.packageName)
-                if (graph.store.prefs.value.compulsiveCheckGuardEnabled) {
-                    graph.compulsiveCheckDetector.snoozeForOneHour(entry.key.packageName)
-                }
+                graph.mindfulTimer.grantOneTimePass(entry.key.packageName, alreadyInForeground = false)
             }
             graph.appLauncher.launch(entry, anchor)
         }

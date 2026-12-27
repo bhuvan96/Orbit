@@ -495,6 +495,7 @@ object InstantPlaceCardEngine {
         if (!hasCoarseLocationPermission(context)) return null
         val lm = context.getSystemService(LocationManager::class.java) ?: return null
         val candidates = listOf(
+            LocationManager.FUSED_PROVIDER,
             LocationManager.PASSIVE_PROVIDER,
             LocationManager.NETWORK_PROVIDER
         )

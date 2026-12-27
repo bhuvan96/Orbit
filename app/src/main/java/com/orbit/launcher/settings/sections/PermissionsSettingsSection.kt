@@ -89,6 +89,25 @@ internal class PermissionsSettingsSection(private val host: SettingsHost) {
 
         // ---- Opt-In Online Features & Passive Coarse Location (Default OFF) ----
         ui.addSectionHeader(ctx.getString(R.string.settings_online_features_passive_location_opt_in))
+        val locationGranted = SettingsSystemHelper.hasPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ||
+            SettingsSystemHelper.hasPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION)
+        val cachedWeather = graph.store.weatherCache.value
+        val weatherSubtitle = when {
+            !prefs.onlineFeaturesEnabled -> "Enable Online Features above to fetch Open-Meteo weather"
+            !prefs.onlineWeatherEnabled -> ctx.getString(R.string.settings_open_meteo_45m_cache_shown_directly_above_th)
+            cachedWeather != null -> {
+                val tempStr = if (prefs.weatherUseFahrenheit) {
+                    "${kotlin.math.round(cachedWeather.temperatureC * 9.0 / 5.0 + 32.0).toInt()}°F"
+                } else {
+                    "${kotlin.math.round(cachedWeather.temperatureC).toInt()}°C"
+                }
+                val citySuffix = cachedWeather.locationLabel.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+                "Showing $tempStr$citySuffix (45m cache)"
+            }
+            prefs.manualWeatherLat == null && (!prefs.passiveLocationEnabled || !locationGranted) ->
+                "Enable Passive Location or set a Manual Weather City below"
+            else -> ctx.getString(R.string.settings_open_meteo_45m_cache_shown_directly_above_th)
+        }
         ui.addSwitch(
             iconRes = R.drawable.ic_weather,
             title = ctx.getString(R.string.settings_enable_online_features),
@@ -97,24 +116,50 @@ internal class PermissionsSettingsSection(private val host: SettingsHost) {
             pos = OrbitUi.SegmentPos.TOP,
             itemId = "perm_online_master"
         ) { on ->
-            graph.store.updatePrefs { it.copy(onlineFeaturesEnabled = on) }
+            graph.store.updatePrefs { current ->
+                current.copy(
+                    onlineFeaturesEnabled = on,
+                    passiveLocationEnabled = if (on && locationGranted && current.manualWeatherLat == null && !current.passiveLocationEnabled) {
+                        true
+                    } else {
+                        current.passiveLocationEnabled
+                    }
+                )
+            }
             if (on && graph.store.prefs.value.onlineWeatherEnabled) {
-                ctx.lifecycleScope.launch { graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false) }
+                ctx.lifecycleScope.launch {
+                    graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
+                    host.rebuildUi()
+                }
             }
             host.rebuildUi()
         }
         ui.addSwitch(
             iconRes = R.drawable.ic_weather,
             title = ctx.getString(R.string.settings_weather_above_day_date),
-            subtitle = ctx.getString(R.string.settings_open_meteo_45m_cache_shown_directly_above_th),
+            subtitle = weatherSubtitle,
             checked = prefs.onlineWeatherEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE,
             itemId = "perm_online_weather"
         ) { on ->
-            graph.store.updatePrefs { it.copy(onlineWeatherEnabled = on) }
-            if (on && graph.store.prefs.value.onlineFeaturesEnabled) {
-                ctx.lifecycleScope.launch { graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false) }
+            graph.store.updatePrefs { current ->
+                current.copy(
+                    onlineWeatherEnabled = on,
+                    onlineFeaturesEnabled = if (on) true else current.onlineFeaturesEnabled,
+                    passiveLocationEnabled = if (on && locationGranted && current.manualWeatherLat == null) {
+                        true
+                    } else {
+                        current.passiveLocationEnabled
+                    }
+                )
             }
+            if (on) {
+                ctx.lifecycleScope.launch {
+                    graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
+                    host.rebuildUi()
+                }
+            }
+            host.rebuildUi()
         }
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
@@ -127,20 +172,25 @@ internal class PermissionsSettingsSection(private val host: SettingsHost) {
             graph.store.updatePrefs { it.copy(weatherUseFahrenheit = !it.weatherUseFahrenheit) }
             host.rebuildUi()
         }
-        val coarseGranted = SettingsSystemHelper.hasPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
         ui.addSwitch(
             iconRes = R.drawable.ic_weather,
             title = ctx.getString(R.string.settings_passive_coarse_location),
-            subtitle = if (coarseGranted) {
-                "Reads last-known cell/Wi-Fi only (~1 km rounded, zero GPS radio wake)"
+            subtitle = if (locationGranted) {
+                "Uses fused/network coarse location only (~1 km rounded, zero GPS wake)"
             } else {
                 "Optional: allow coarse location for automatic local weather (never uses GPS)"
             },
             checked = prefs.passiveLocationEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE
         ) { on ->
-            graph.store.updatePrefs { it.copy(passiveLocationEnabled = on) }
-            if (on && !coarseGranted) {
+            graph.store.updatePrefs { current ->
+                current.copy(
+                    passiveLocationEnabled = on,
+                    onlineFeaturesEnabled = if (on) true else current.onlineFeaturesEnabled,
+                    onlineWeatherEnabled = if (on) true else current.onlineWeatherEnabled
+                )
+            }
+            if (on && !locationGranted) {
                 host.openWithDisclosureIfNeeded(
                     alreadyGranted = false,
                     spec = PermissionDisclosureSpec(
@@ -153,9 +203,13 @@ internal class PermissionsSettingsSection(private val host: SettingsHost) {
                 ) {
                     host.requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
                 }
-            } else if (on && graph.store.prefs.value.onlineFeaturesEnabled) {
-                ctx.lifecycleScope.launch { graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true) }
+            } else if (on) {
+                ctx.lifecycleScope.launch {
+                    graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
+                    host.rebuildUi()
+                }
             }
+            host.rebuildUi()
         }
         ui.addActionRow(
             iconRes = R.drawable.ic_search,

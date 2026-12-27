@@ -115,13 +115,15 @@ object MindfulTimerPolicy {
         untimedPassLeftAtMs: Long,
         keepActivePackage: String?,
         canDrawOverlays: Boolean,
-        nowMs: Long
+        nowMs: Long,
+        oneTimePassPackage: String? = null
     ): Boolean {
         if (!canDrawOverlays) return false
         if (foregroundPackage.isBlank() || foregroundPackage == orbitPackage) return false
         if (foregroundPackage in OrbitAccessibilityService.SYSTEM_LAUNCHER_RECENTS_PACKAGES) return false
         if (foregroundPackage !in mindfulPackages) return false
         if (foregroundPackage == keepActivePackage) return false
+        if (oneTimePassPackage == foregroundPackage) return false
         if (activeSession != null &&
             activeSession.packageName == foregroundPackage &&
             activeSession.expiresAtMs > nowMs &&
@@ -179,6 +181,12 @@ class MindfulTimerManager(
     @Volatile
     private var untimedPassLeftAtMs: Long = 0L
 
+    @Volatile
+    private var oneTimePassPackage: String? = null
+
+    @Volatile
+    private var oneTimePassEnteredApp: Boolean = false
+
     private val foregroundObserver: (String) -> Unit = { fgPkg ->
         handleForegroundPackageChanged(fgPkg)
     }
@@ -221,6 +229,14 @@ class MindfulTimerManager(
             if (untimedPassPackage != null && untimedPassLeftAtMs == 0L) {
                 untimedPassLeftAtMs = now
             }
+            if (oneTimePassPackage != null && oneTimePassEnteredApp) {
+                oneTimePassPackage = null
+                oneTimePassEnteredApp = false
+            }
+        } else {
+            if (oneTimePassPackage != null) {
+                oneTimePassEnteredApp = true
+            }
         }
     }
 
@@ -235,16 +251,38 @@ class MindfulTimerManager(
     }
 
     /**
-     * Grants an untimed session pass when the user explicitly selects "Just once" or "Keep using".
+     * Grants a single-launch pass when the user explicitly selects "Just once".
+     * Valid strictly until leaving [packageName] or returning to Home.
+     */
+    fun grantOneTimePass(packageName: String, alreadyInForeground: Boolean = false) {
+        if (packageName.isBlank()) return
+        if (untimedPassPackage == packageName) {
+            untimedPassPackage = null
+            untimedPassLeftAtMs = 0L
+        }
+        oneTimePassPackage = packageName
+        oneTimePassEnteredApp = alreadyInForeground
+    }
+
+    internal fun isOneTimePassActiveFor(packageName: String): Boolean = oneTimePassPackage == packageName
+
+    /**
+     * Grants an untimed session pass when the user explicitly selects "Keep using".
      * Stays valid while inside [packageName] and across <60s task switches, then resets automatically.
      */
     fun grantUntimedPass(packageName: String) {
         if (packageName.isBlank()) return
+        oneTimePassPackage = null
+        oneTimePassEnteredApp = false
         untimedPassPackage = packageName
         untimedPassLeftAtMs = 0L
     }
 
     fun hasActiveGraceFor(packageName: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (oneTimePassPackage == packageName) {
+            oneTimePassPackage = null
+            oneTimePassEnteredApp = false
+        }
         val cur = _activeSession.value
         if (cur != null && cur.packageName == packageName) {
             if (cur.expiresAtMs <= nowMs || MindfulTimerPolicy.isAwayGraceExpired(sessionLeftAtMs, nowMs)) {
@@ -281,6 +319,8 @@ class MindfulTimerManager(
         sessionLeftAtMs = 0L
         untimedPassPackage = null
         untimedPassLeftAtMs = 0L
+        oneTimePassPackage = null
+        oneTimePassEnteredApp = false
 
         val durationMs = durationMinutes * 60_000L
         val session = MindfulTimerSession(
@@ -298,6 +338,10 @@ class MindfulTimerManager(
     }
 
     fun cancelSession(packageName: String? = null) {
+        if (packageName == null || oneTimePassPackage == packageName) {
+            oneTimePassPackage = null
+            oneTimePassEnteredApp = false
+        }
         val cur = _activeSession.value
         if (packageName != null && cur != null && cur.packageName != packageName) return
         cancelScheduledAlarm()
@@ -343,7 +387,7 @@ class MindfulTimerManager(
             }
         }
 
-        // 2. Track away cooldown for any untimed ("Just once" / "Keep using") pass
+        // 2. Track away cooldown for any untimed ("Keep using") pass
         val passPkg = untimedPassPackage
         if (passPkg != null) {
             if (fgPkg == passPkg) {
@@ -363,6 +407,17 @@ class MindfulTimerManager(
             }
         }
 
+        // 2b. Expire single-launch ("Just once") pass as soon as the user leaves that app
+        val oneTimePkg = oneTimePassPackage
+        if (oneTimePkg != null) {
+            if (fgPkg == oneTimePkg) {
+                oneTimePassEnteredApp = true
+            } else if (oneTimePassEnteredApp) {
+                oneTimePassPackage = null
+                oneTimePassEnteredApp = false
+            }
+        }
+
         // 3. Intercept Mindful apps opened directly via deep links (e.g. Threads from Instagram),
         // notifications, or Recents when Display Over Apps is granted
         if (timeUpOverlay.isShowingFor(fgPkg)) return
@@ -376,7 +431,8 @@ class MindfulTimerManager(
             untimedPassLeftAtMs = untimedPassLeftAtMs,
             keepActivePackage = KeepActiveRegistry.session.value?.packageName,
             canDrawOverlays = Settings.canDrawOverlays(appContext),
-            nowMs = now
+            nowMs = now,
+            oneTimePassPackage = oneTimePassPackage
         )
         if (!shouldIntercept) return
 
@@ -393,7 +449,7 @@ class MindfulTimerManager(
                 appLabel = label,
                 onStayFocused = { navigateHome() },
                 onOpenTimed = { mins -> startSession(fgPkg, label, mins) },
-                onOpenOnce = { grantUntimedPass(fgPkg) }
+                onOpenOnce = { grantOneTimePass(fgPkg, alreadyInForeground = true) }
             )
         }
     }
