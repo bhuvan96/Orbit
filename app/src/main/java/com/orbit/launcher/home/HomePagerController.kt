@@ -553,6 +553,9 @@ internal class HomePagerController(
             OrbitUi.haptic(view, HapticFeedbackConstants.LONG_PRESS)
             editBatch()?.setHomeEditMode(page.id, true)
         }
+        view.onRestorePendingWidget = { widgetItem ->
+            widgetCoordinator.restorePendingWidgetItem(pageIndexOrCurrent(), widgetItem)
+        }
         view.onAppClick = { entry, source -> mindfulLaunchGate.launchAppWithMindfulCheck(entry, source) }
         view.onAppSwipeUp = { entry, source ->
             val binding = graph.store.layout.value.popupWidgets[entry.key.storageKey]

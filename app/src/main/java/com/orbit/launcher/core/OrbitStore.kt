@@ -74,7 +74,8 @@ class OrbitStore internal constructor(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val onDeleteAttachments: ((List<String>) -> Unit)? = null,
     private val vaultCipher: VaultCipher = VaultCrypto.defaultCipher(),
-    private val legacySmartStackOverridesMigration: (() -> String?)? = null
+    private val legacySmartStackOverridesMigration: (() -> String?)? = null,
+    private val defaultWidgetProviderResolver: ((Int) -> WidgetProviderBackup?)? = null
 ) {
 
     constructor(context: Context) : this(
@@ -95,6 +96,11 @@ class OrbitStore internal constructor(
                 prefs.edit().remove(LEGACY_SMART_STACK_KEY).apply()
             }
             existing
+        },
+        defaultWidgetProviderResolver = { appWidgetId ->
+            val appCtx = context.applicationContext
+            val mgr = android.appwidget.AppWidgetManager.getInstance(appCtx)
+            com.orbit.launcher.widgets.WidgetBackupRestorer.resolveProviderBackup(appCtx, mgr, appWidgetId)
         }
     )
 
@@ -704,7 +710,10 @@ class OrbitStore internal constructor(
         }
     }
 
-    fun exportBackupJson(includePrivateVault: Boolean = false): String {
+    fun exportBackupJson(
+        includePrivateVault: Boolean = false,
+        widgetProviderResolver: ((Int) -> WidgetProviderBackup?)? = defaultWidgetProviderResolver
+    ): String {
         return synchronized(stateLock) {
             OrbitBackupManager.encodeBackup(
                 prefs = _prefs.value,
@@ -712,7 +721,8 @@ class OrbitStore internal constructor(
                 notes = _notes.value,
                 snippets = _snippets.value,
                 includePrivateVault = includePrivateVault,
-                placeCards = _placeCards.value
+                placeCards = _placeCards.value,
+                widgetProviderResolver = widgetProviderResolver
             )
         }
     }
@@ -720,7 +730,8 @@ class OrbitStore internal constructor(
     fun exportEncryptedBackupJson(
         passphrase: CharArray,
         includePrivateVault: Boolean = false,
-        iterations: Int = BackupCrypto.DEFAULT_ITERATIONS
+        iterations: Int = BackupCrypto.DEFAULT_ITERATIONS,
+        widgetProviderResolver: ((Int) -> WidgetProviderBackup?)? = defaultWidgetProviderResolver
     ): String {
         return synchronized(stateLock) {
             OrbitBackupManager.encodeEncryptedBackup(
@@ -731,7 +742,8 @@ class OrbitStore internal constructor(
                 passphrase = passphrase,
                 includePrivateVault = includePrivateVault,
                 placeCards = _placeCards.value,
-                iterations = iterations
+                iterations = iterations,
+                widgetProviderResolver = widgetProviderResolver
             )
         }
     }
@@ -905,7 +917,10 @@ class OrbitStore internal constructor(
         }
     }
 
-    fun restoreFromBackup(payload: OrbitBackupPayload) {
+    fun restoreFromBackup(
+        payload: OrbitBackupPayload,
+        preserveOnboardingInProgress: Boolean = false
+    ) {
         mutateAndPersist {
             protectedPageOwners.clear()
             val sanitizedLayout = payload.layout.pruneEmptyPages()
@@ -915,7 +930,11 @@ class OrbitStore internal constructor(
                 payload.prefs
             }
             val mergedPrefs = basePrefs.copy(
-                onboardingCompleted = payload.prefs.onboardingCompleted || _prefs.value.onboardingCompleted
+                onboardingCompleted = if (preserveOnboardingInProgress) {
+                    _prefs.value.onboardingCompleted
+                } else {
+                    payload.prefs.onboardingCompleted || _prefs.value.onboardingCompleted
+                }
             )
             val existingPrivateNotes = _notes.value.filter { it.isPrivate }
             val mergedNotes = if (payload.notes.none { it.isPrivate } && existingPrivateNotes.isNotEmpty()) {

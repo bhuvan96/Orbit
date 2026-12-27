@@ -777,6 +777,60 @@ internal object HomePageEngine {
         )
     }
 
+    fun applyRestoredWidgetToItem(
+        page: HomePage,
+        widgetItemId: String,
+        newAppWidgetId: Int,
+        restoredProviderComponent: String,
+        cols: Int,
+        rows: Int
+    ): HomePage {
+        val targetNorm = normalizeProviderComponent(restoredProviderComponent)
+        val current = effectiveWidgets(page, cols, rows).map { w ->
+            if (w.id != widgetItemId) return@map w
+            val nextIds = if (newAppWidgetId > 0 && newAppWidgetId !in w.widgetIds) {
+                w.widgetIds + newAppWidgetId
+            } else {
+                w.widgetIds
+            }
+            var removedOne = false
+            val nextPending = w.pendingRestoreProviders.filter { entry ->
+                if (!removedOne && (entry.providerComponent == restoredProviderComponent ||
+                        (targetNorm != null && normalizeProviderComponent(entry.providerComponent) == targetNorm))
+                ) {
+                    removedOne = true
+                    false
+                } else {
+                    true
+                }
+            }
+            val safeActive = if (nextIds.isNotEmpty()) {
+                w.activeIndex.coerceIn(0, nextIds.lastIndex)
+            } else {
+                0
+            }
+            w.copy(
+                widgetIds = nextIds,
+                activeIndex = safeActive,
+                pendingRestoreProviders = nextPending
+            )
+        }
+        return page.copy(
+            widgets = current,
+            widgetStack = page.widgetStack.copy(widgetIds = emptyList(), activeIndex = 0, dismissedEmpty = true)
+        )
+    }
+
+    private fun normalizeProviderComponent(raw: String): String? {
+        val trimmed = raw.trim()
+        val slash = trimmed.indexOf('/')
+        if (slash <= 0 || slash >= trimmed.lastIndex) return null
+        val pkg = trimmed.substring(0, slash)
+        val cls = trimmed.substring(slash + 1)
+        val fqCls = if (cls.startsWith('.')) pkg + cls else cls
+        return "$pkg/$fqCls"
+    }
+
     fun removeWidgetFromItem(
         page: HomePage,
         widgetItemId: String,
@@ -796,7 +850,11 @@ internal object HomePageEngine {
         val removedId = target.widgetIds[safeIdx]
         val remaining = target.widgetIds.toMutableList().apply { removeAt(safeIdx) }
         if (remaining.isEmpty()) {
-            current.removeAt(idx)
+            if (target.pendingRestoreProviders.isNotEmpty()) {
+                current[idx] = target.copy(widgetIds = emptyList(), activeIndex = 0)
+            } else {
+                current.removeAt(idx)
+            }
         } else {
             current[idx] = target.copy(
                 widgetIds = remaining,

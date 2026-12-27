@@ -87,7 +87,8 @@ internal class HomePageGridBinder(
         onRemoveItem: (WorkspaceItem) -> Unit,
         hasAnchoredPopupHandler: Boolean,
         onTileLongPressArmed: (Int, WorkspaceItem, AppEntry?, IconTileView) -> Unit,
-        onTileLongPressRelease: () -> Unit
+        onTileLongPressRelease: () -> Unit,
+        onRestorePendingWidget: (HomeWidgetItem) -> Unit = {}
     ): GridRenderOutput? {
         val cols = prefs.gridColumns.coerceIn(3, 6)
         val rows = page.gridRows(isPrimaryPage, prefs.gridRows)
@@ -159,7 +160,9 @@ internal class HomePageGridBinder(
         if (sig == lastGridSignature) {
             for (w in effectiveWidgets) {
                 boundWidgetsById[w.id] = w
-                widgetViews[w.id]?.syncActiveIndexFromStore(w.activeIndex, smartRotateAnimatedIds.remove(w.id))
+                if (w.widgetIds.isNotEmpty()) {
+                    widgetViews[w.id]?.syncActiveIndexFromStore(w.activeIndex, smartRotateAnimatedIds.remove(w.id))
+                }
             }
             if (!editMode) {
                 for (i in renderedTiles.indices) {
@@ -181,6 +184,13 @@ internal class HomePageGridBinder(
         val widgetIns = unifiedGrid.widgetInsets(colWForWidgets, cellHeightPx)
         val showWidgetLabels = prefs.showHomeLabels
         val widgetLabelBand = if (showWidgetLabels) unifiedGrid.widgetLabelBandPx(colWForWidgets, cellHeightPx) else 0
+        val pendingProviderIndex = if (appWidgetManager != null &&
+            effectiveWidgets.any { it.widgetIds.isEmpty() && it.pendingRestoreProviders.isNotEmpty() }
+        ) {
+            com.orbit.launcher.widgets.WidgetBackupRestorer.buildInstalledProviderIndex(context, appWidgetManager)
+        } else {
+            null
+        }
 
         for (w in effectiveWidgets) {
             boundWidgetsById[w.id] = w
@@ -193,11 +203,39 @@ internal class HomePageGridBinder(
             val snappedH = (w.rowSpan * cellHeightPx - widgetIns.top - widgetIns.bottom).coerceAtLeast(context.dp(56))
             wv.setWidgetLabelConfig(showWidgetLabels, widgetLabelBand)
             wv.setSnappedHeightPx(snappedH)
-            wv.bindConfig(
-                WidgetStackConfig(w.widgetIds, w.activeIndex, (snappedH / density).roundToInt(), true, smartRotateEnabled = w.smartRotateEnabled),
-                animateChange = smartRotateAnimatedIds.remove(w.id)
-            )
             val wid = w.id
+            if (w.widgetIds.isNotEmpty()) {
+                wv.bindConfig(
+                    WidgetStackConfig(w.widgetIds, w.activeIndex, (snappedH / density).roundToInt(), true, smartRotateEnabled = w.smartRotateEnabled),
+                    animateChange = smartRotateAnimatedIds.remove(w.id)
+                )
+            } else if (w.pendingRestoreProviders.isNotEmpty()) {
+                val first = w.pendingRestoreProviders.first()
+                val extraCount = w.pendingRestoreProviders.size - 1
+                val baseTitle = first.label.ifBlank { "Widget" }
+                val title = if (extraCount > 0) "$baseTitle + $extraCount" else baseTitle
+                val info = pendingProviderIndex?.let { idx ->
+                    w.pendingRestoreProviders.firstNotNullOfOrNull { spec ->
+                        com.orbit.launcher.widgets.WidgetBackupRestorer.findProviderInfo(idx, spec.providerComponent)
+                    }
+                }
+                val (subtitle, isError) = when {
+                    info == null -> "App not installed • Tap to replace" to true
+                    com.orbit.launcher.widgets.WidgetBackupRestorer.needsMandatoryConfiguration(info) ->
+                        "Tap to configure" to false
+                    else -> "Tap to restore" to false
+                }
+                val pkg = first.packageName.ifBlank { first.providerComponent.substringBefore('/') }
+                val iconDrawable = runCatching { context.packageManager.getApplicationIcon(pkg) }.getOrNull()
+                    ?: androidx.core.content.ContextCompat.getDrawable(context, com.orbit.launcher.R.drawable.ic_widgets)
+                wv.bindPendingRestore(title = title, subtitle = subtitle, iconDrawable = iconDrawable, isErrorState = isError)
+                wv.onRestorePendingWidget = { onRestorePendingWidget(boundWidgetsById[wid] ?: w) }
+            } else {
+                wv.bindConfig(
+                    WidgetStackConfig(emptyList(), 0, (snappedH / density).roundToInt(), true, smartRotateEnabled = w.smartRotateEnabled),
+                    animateChange = false
+                )
+            }
             wv.onOpenStackMenu = { onOpenWidgetMenu(boundWidgetsById[wid] ?: w) }
             wv.onCycleWidget = { nextIdx -> onCycleWidgetItem(wid, nextIdx) }
             wv.onWidgetLongPressArmed = { _, _ ->
@@ -338,7 +376,12 @@ internal class HomePageGridBinder(
         append(prefs.autoMonochrome).append('|').append(prefs.blurEnabled).append('|').append(prefs.blurStyle.name).append('|')
         for (w in effectiveWidgets) {
             append("W:").append(w.id).append('@').append(w.col).append(',').append(w.row).append(',').append(w.colSpan).append('x').append(w.rowSpan).append(':').append(w.smartRotateEnabled).append(':')
-            w.widgetIds.forEach { append(it).append(',') }; append(';')
+            w.widgetIds.forEach { append(it).append(',') }
+            if (w.pendingRestoreProviders.isNotEmpty()) {
+                append("|P:")
+                w.pendingRestoreProviders.forEach { append(it.providerComponent).append(',') }
+            }
+            append(';')
         }
         for ((slotIdx, item, _) in slotEntries) {
             append(slotIdx).append('@')

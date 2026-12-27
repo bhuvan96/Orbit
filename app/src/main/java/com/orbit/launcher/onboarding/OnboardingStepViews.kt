@@ -34,6 +34,9 @@ internal object OnboardingStepViews {
         ctx: Context,
         palette: OrbitPalette,
         selectedPreset: StarterPresetId,
+        useRestoredBackup: Boolean = false,
+        restoredBackupSummary: String? = null,
+        onImportBackup: () -> Unit = {},
         onSelect: (StarterPresetId) -> Unit
     ): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
@@ -44,9 +47,31 @@ internal object OnboardingStepViews {
             subtitle = ctx.getString(R.string.onboarding_preset_subtitle)
         )
 
+        addActionCard(
+            ctx = ctx,
+            palette = palette,
+            iconRes = if (useRestoredBackup) R.drawable.ic_check else R.drawable.ic_tune,
+            title = if (useRestoredBackup) {
+                ctx.getString(R.string.onboarding_backup_restored_title)
+            } else {
+                ctx.getString(R.string.onboarding_import_title)
+            },
+            subtitle = if (useRestoredBackup && !restoredBackupSummary.isNullOrBlank()) {
+                restoredBackupSummary
+            } else {
+                ctx.getString(R.string.onboarding_import_subtitle)
+            },
+            chipText = if (useRestoredBackup) "Replace" else ctx.getString(R.string.onboarding_import_button),
+            chipAccent = !useRestoredBackup,
+            pos = OrbitUi.SegmentPos.SINGLE,
+            onClick = onImportBackup
+        )
+
+        addSectionLabel(ctx, palette, "Or start fresh with a preset")
+
         val presets = SettingsPresetsEngine.allPresets()
         presets.forEachIndexed { idx, spec ->
-            val selected = spec.id == selectedPreset
+            val selected = !useRestoredBackup && spec.id == selectedPreset
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -161,6 +186,11 @@ internal object OnboardingStepViews {
     fun buildHomeAndPermissionsStep(
         ctx: Context,
         palette: OrbitPalette,
+        useRestoredBackup: Boolean = false,
+        restoredBackupSummary: String? = null,
+        pendingWidgetsNeedingBind: Int = 0,
+        missingWidgetAppCount: Int = 0,
+        onRestorePendingWidgets: () -> Unit = {},
         onRequestDefaultHome: () -> Unit,
         onOpenNotificationAccess: () -> Unit,
         onRequestCalendar: () -> Unit
@@ -173,7 +203,29 @@ internal object OnboardingStepViews {
             subtitle = ctx.getString(R.string.onboarding_home_subtitle)
         )
 
+        if (useRestoredBackup) {
+            val backupSub = restoredBackupSummary?.takeIf { it.isNotBlank() }
+                ?: "Your screens, apps & settings are ready."
+            val withMissing = if (missingWidgetAppCount > 0 && !backupSub.contains("missing")) {
+                "$backupSub • $missingWidgetAppCount missing"
+            } else {
+                backupSub
+            }
+            addActionCard(
+                ctx = ctx,
+                palette = palette,
+                iconRes = R.drawable.ic_check,
+                title = ctx.getString(R.string.onboarding_backup_restored_title),
+                subtitle = withMissing,
+                chipText = "Ready",
+                chipAccent = false,
+                pos = OrbitUi.SegmentPos.SINGLE,
+                onClick = {}
+            )
+        }
+
         val isDefault = SettingsSystemHelper.isDefaultHome(ctx)
+        val hasWidgetRestoreCard = pendingWidgetsNeedingBind > 0
         addActionCard(
             ctx = ctx,
             palette = palette,
@@ -190,9 +242,23 @@ internal object OnboardingStepViews {
             },
             chipText = if (isDefault) "Active" else "Set",
             chipAccent = !isDefault,
-            pos = OrbitUi.SegmentPos.SINGLE,
+            pos = if (hasWidgetRestoreCard) OrbitUi.SegmentPos.TOP else OrbitUi.SegmentPos.SINGLE,
             onClick = { if (!isDefault) onRequestDefaultHome() }
         )
+
+        if (hasWidgetRestoreCard) {
+            addActionCard(
+                ctx = ctx,
+                palette = palette,
+                iconRes = R.drawable.ic_widgets,
+                title = ctx.getString(R.string.onboarding_restore_widgets_title, pendingWidgetsNeedingBind),
+                subtitle = ctx.getString(R.string.onboarding_restore_widgets_subtitle),
+                chipText = "Restore",
+                chipAccent = true,
+                pos = OrbitUi.SegmentPos.BOTTOM,
+                onClick = onRestorePendingWidgets
+            )
+        }
 
         addSectionLabel(ctx, palette, "Optional Smartspace Permissions")
         val hasNotif = OrbitNotificationListener.isEnabled(ctx)

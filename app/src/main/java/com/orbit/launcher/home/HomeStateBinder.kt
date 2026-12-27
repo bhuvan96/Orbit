@@ -160,7 +160,7 @@ internal class HomeStateBinder(
         latestRenderPayload?.let { payload ->
             val eff = effectivePrefs(payload.prefs)
             feedPane.updateFocusMode(eff.focusMode)
-            feedPane.updateFeedWidget(payload.layout.feedWidgetId)
+            feedPane.updateFeedWidget(payload.layout.feedWidgetId, payload.layout.pendingFeedWidget)
             feedPane.updateQuietDigest(
                 OrbitNotificationListener.snapshot.value.notifications,
                 eff,

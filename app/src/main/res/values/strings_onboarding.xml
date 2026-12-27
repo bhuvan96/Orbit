@@ -16,4 +16,11 @@
     <string name="onboarding_default_home_active">Default Home active</string>
     <string name="onboarding_run_setup_guide">Run Setup Guide</string>
     <string name="onboarding_run_setup_subtitle">Re-open the 3-step starter wizard anytime</string>
+    <string name="onboarding_import_title">Restore from Backup</string>
+    <string name="onboarding_import_subtitle">Import a standard or encrypted .orbit.json backup to restore screens, apps, widgets &amp; settings.</string>
+    <string name="onboarding_import_button">Import</string>
+    <string name="onboarding_backup_restored_title">Backup restored</string>
+    <string name="onboarding_restore_widgets_title">Restore Widgets (%1$d)</string>
+    <string name="onboarding_restore_widgets_subtitle">Grant one-time widget permission to restore your backed-up widgets automatically.</string>
+    <string name="onboarding_restore_widgets_done">Widgets restored</string>
 </resources>

@@ -92,6 +92,8 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     private var pendingPlacePassImageCallback: ((Uri) -> Unit)? = null
     private var pendingExportPassphrase: CharArray? = null
     private var pendingExportIncludeVault: Boolean = false
+    private var pendingBindCandidate: com.orbit.launcher.widgets.WidgetBackupRestorer.FirstBindCandidate? = null
+    private var pendingBindWidgetId: Int = android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID
 
     private val hubSection = SettingsHubSection(this)
     private val appearanceSection = AppearanceSettingsSection(this)
@@ -159,6 +161,20 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
         rebuildUi()
     }
 
+    private val widgetBindLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val candidate = pendingBindCandidate
+        val widgetId = pendingBindWidgetId
+        pendingBindCandidate = null
+        pendingBindWidgetId = android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID
+        if (result.resultCode == RESULT_OK && candidate != null && widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+            completePendingWidgetBind(candidate, widgetId)
+        } else if (widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+            runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
+        }
+    }
+
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -199,73 +215,65 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        lifecycleScope.launch {
-            val raw = withContext(Dispatchers.IO) {
-                SettingsSystemHelper.readBoundedUtf8(
-                    this@SettingsActivity,
-                    uri,
-                    OrbitBackupManager.MAX_BACKUP_BYTES * 2
-                )
-            }
-            if (raw == null) {
-                Toast.makeText(this@SettingsActivity, R.string.backup_invalid_toast, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            if (OrbitBackupManager.isEncryptedBackup(raw)) {
-                SettingsBackupDialogs.showDecryptPassphraseSheet(this@SettingsActivity, palette) { passphrase ->
-                    lifecycleScope.launch {
-                        val parsed = withContext(Dispatchers.IO) {
-                            try {
-                                val existingFiles = NoteAttachmentStore.listExistingFileNames(this@SettingsActivity)
-                                OrbitBackupManager.decodeEncryptedBackup(
-                                    rawEnvelope = raw,
-                                    passphrase = passphrase,
-                                    existingAttachmentNames = existingFiles
-                                )
-                            } finally {
-                                passphrase.fill('\u0000')
-                            }
-                        }
-                        if (parsed == null) {
-                            Toast.makeText(
-                                this@SettingsActivity,
-                                "Wrong passphrase or invalid encrypted backup",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            return@launch
-                        }
-                        applyRestoredBackup(parsed)
-                    }
-                }
-                return@launch
-            }
-            val parsed = withContext(Dispatchers.IO) {
-                val existingFiles = NoteAttachmentStore.listExistingFileNames(this@SettingsActivity)
-                OrbitBackupManager.decodeBackup(raw, existingAttachmentNames = existingFiles)
-            }
-            if (parsed == null) {
-                Toast.makeText(this@SettingsActivity, R.string.backup_invalid_toast, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            applyRestoredBackup(parsed)
+        com.orbit.launcher.settings.BackupRestoreCoordinator.importFromUri(
+            activity = this,
+            scope = lifecycleScope,
+            graph = graph,
+            palette = palette,
+            uri = uri,
+            captureSafetySnapshot = true,
+            preserveOnboardingInProgress = false
+        ) { outcome ->
+            Toast.makeText(
+                this@SettingsActivity,
+                "${getString(R.string.backup_restored_toast)} • ${outcome.summaryText}",
+                Toast.LENGTH_LONG
+            ).show()
+            rebuildUi()
         }
     }
 
     private suspend fun applyRestoredBackup(parsed: OrbitBackupPayload, captureSnapshot: Boolean = true) {
-        if (captureSnapshot) {
-            withContext(Dispatchers.IO) {
-                graph.safetyBackupStore.capture(
-                    reason = "Before Backup Restore",
-                    backupJson = graph.store.exportBackupJson(includePrivateVault = true)
-                )
-            }
-        }
-        val oldWidgetIds = OrbitBackupManager.collectBoundAppWidgetIds(graph.store.layout.value)
-        graph.store.restoreFromBackup(parsed)
-        for (widgetId in oldWidgetIds) {
-            runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
-        }
-        Toast.makeText(this@SettingsActivity, R.string.backup_restored_toast, Toast.LENGTH_SHORT).show()
+        val outcome = com.orbit.launcher.settings.BackupRestoreCoordinator.applyParsedBackup(
+            context = this@SettingsActivity,
+            graph = graph,
+            parsed = parsed,
+            captureSafetySnapshot = captureSnapshot,
+            preserveOnboardingInProgress = false
+        )
+        Toast.makeText(
+            this@SettingsActivity,
+            "${getString(R.string.backup_restored_toast)} • ${outcome.summaryText}",
+            Toast.LENGTH_LONG
+        ).show()
+        rebuildUi()
+    }
+
+    private fun completePendingWidgetBind(
+        candidate: com.orbit.launcher.widgets.WidgetBackupRestorer.FirstBindCandidate,
+        widgetId: Int
+    ) {
+        val prefs = graph.store.prefs.value
+        val afterFirst = com.orbit.launcher.widgets.WidgetBackupRestorer.commitSingleRestoredWidget(
+            layout = graph.store.layout.value,
+            candidate = candidate,
+            widgetId = widgetId,
+            cols = prefs.gridColumns,
+            gridRows = prefs.gridRows
+        )
+        val report = com.orbit.launcher.widgets.WidgetBackupRestorer.attemptSilentRestore(
+            context = this,
+            widgetManager = graph.widgetManager,
+            widgetHost = graph.widgetHost,
+            layout = afterFirst
+        )
+        graph.store.updateLayout { report.layout }
+        val total = 1 + report.restoredCount
+        Toast.makeText(
+            this,
+            "Restored $total ${if (total == 1) "widget" else "widgets"}",
+            Toast.LENGTH_SHORT
+        ).show()
         rebuildUi()
     }
 
@@ -553,6 +561,39 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
 
     override fun launchImportBackup() {
         importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+    }
+
+    override fun launchRestorePendingWidgets() {
+        val candidate = com.orbit.launcher.widgets.WidgetBackupRestorer.findFirstBindCandidate(
+            context = this,
+            widgetManager = graph.widgetManager,
+            layout = graph.store.layout.value
+        ) ?: run {
+            Toast.makeText(this, "No installed pending widgets to restore", Toast.LENGTH_SHORT).show()
+            rebuildUi()
+            return
+        }
+        val widgetId = graph.widgetHost.allocateAppWidgetId()
+        val bound = runCatching {
+            graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, candidate.info.profile, candidate.info.provider, null)
+        }.getOrDefault(false)
+        if (bound) {
+            completePendingWidgetBind(candidate, widgetId)
+        } else {
+            pendingBindCandidate = candidate
+            pendingBindWidgetId = widgetId
+            val intent = Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
+                putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, candidate.info.provider)
+                putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, candidate.info.profile)
+            }
+            runCatching { widgetBindLauncher.launch(intent) }.onFailure {
+                pendingBindCandidate = null
+                pendingBindWidgetId = android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID
+                runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
+                Toast.makeText(this, "Could not open widget permission prompt", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     override fun captureSafetySnapshot(reason: String) {

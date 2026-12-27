@@ -29,6 +29,11 @@ object OrbitBackupManager {
     const val MAX_BACKUP_BYTES = 2 * 1024 * 1024 // 2 MB safety ceiling
     private const val CURRENT_VERSION = 1
     private const val MAX_PAGES = 20
+    private const val MAX_WIDGETS_PER_PAGE = 24
+    private const val MAX_PROVIDERS_PER_WIDGET_STACK = 12
+    private const val MAX_PENDING_POPUP_WIDGETS = 60
+    private const val MAX_PROVIDER_COMPONENT_CHARS = 240
+    private const val MAX_WIDGET_LABEL_CHARS = 80
     private const val MAX_NOTES = 200
     private const val MAX_NOTE_TEXT_CHARS = 4_000
     private const val MAX_PREF_COLLECTION_ITEMS = 500
@@ -46,6 +51,30 @@ object OrbitBackupManager {
 
     fun isEncryptedBackup(rawJson: String): Boolean = BackupCrypto.isEncryptedEnvelope(rawJson)
 
+    fun isValidProviderComponent(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.length !in 3..MAX_PROVIDER_COMPONENT_CHARS) return false
+        if (clean.any { it.isWhitespace() || it.code < 32 }) return false
+        val slash = clean.indexOf('/')
+        if (slash <= 0 || slash >= clean.lastIndex) return false
+        if (clean.indexOf('/', slash + 1) != -1) return false
+        val pkg = clean.substring(0, slash)
+        val cls = clean.substring(slash + 1)
+        return pkg.isNotBlank() && cls.isNotBlank() && !pkg.contains("..") && !cls.contains("..")
+    }
+
+    private fun sanitizeProviderBackup(raw: WidgetProviderBackup): WidgetProviderBackup? {
+        val comp = raw.providerComponent.trim()
+        if (!isValidProviderComponent(comp)) return null
+        val pkg = raw.packageName.trim().ifEmpty { comp.substringBefore('/') }.take(120)
+        val label = raw.label.trim().take(MAX_WIDGET_LABEL_CHARS)
+        return WidgetProviderBackup(
+            providerComponent = comp,
+            label = label,
+            packageName = pkg
+        )
+    }
+
     fun encodeEncryptedBackup(
         prefs: OrbitPrefs,
         layout: OrbitLayout,
@@ -55,7 +84,8 @@ object OrbitBackupManager {
         nowMs: Long = System.currentTimeMillis(),
         includePrivateVault: Boolean = false,
         placeCards: List<InstantPlaceCard> = emptyList(),
-        iterations: Int = BackupCrypto.DEFAULT_ITERATIONS
+        iterations: Int = BackupCrypto.DEFAULT_ITERATIONS,
+        widgetProviderResolver: ((Int) -> WidgetProviderBackup?)? = null
     ): String {
         val plainJson = encodeBackup(
             prefs = prefs,
@@ -64,7 +94,8 @@ object OrbitBackupManager {
             snippets = snippets,
             nowMs = nowMs,
             includePrivateVault = includePrivateVault,
-            placeCards = placeCards
+            placeCards = placeCards,
+            widgetProviderResolver = widgetProviderResolver
         )
         return BackupCrypto.encrypt(plainJson, passphrase, nowMs = nowMs, iterations = iterations)
     }
@@ -114,16 +145,98 @@ object OrbitBackupManager {
         snippets: List<TextSnippet> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
         includePrivateVault: Boolean = false,
-        placeCards: List<InstantPlaceCard> = emptyList()
+        placeCards: List<InstantPlaceCard> = emptyList(),
+        widgetProviderResolver: ((Int) -> WidgetProviderBackup?)? = null
     ): String {
         val exportPrefs = if (includePrivateVault) prefs else prefs.copy(hiddenApps = emptySet())
         val exportNotes = if (includePrivateVault) notes else notes.filterNot { it.isPrivate }
+        val cols = exportPrefs.gridColumns.coerceIn(3, 6)
+        val primaryIdx = layout.primaryPageIndex()
+
+        val exportPages = layout.effectivePages().mapIndexed { idx, page ->
+            val sourceWidgets = when {
+                page.widgets.isNotEmpty() -> page.widgets
+                page.widgetStack.widgetIds.isNotEmpty() && widgetProviderResolver != null ->
+                    page.effectiveWidgets(cols, page.gridRows(idx == primaryIdx, exportPrefs.gridRows))
+                else -> emptyList()
+            }
+            val portableWidgets = sourceWidgets.take(MAX_WIDGETS_PER_PAGE).mapNotNull { widget ->
+                val resolvedProviders = ArrayList<WidgetProviderBackup>(
+                    widget.widgetIds.size + widget.pendingRestoreProviders.size
+                )
+                if (widgetProviderResolver != null) {
+                    for (id in widget.widgetIds) {
+                        if (id > 0) {
+                            widgetProviderResolver(id)?.let(::sanitizeProviderBackup)?.let { resolvedProviders += it }
+                        }
+                    }
+                }
+                for (existing in widget.pendingRestoreProviders) {
+                    sanitizeProviderBackup(existing)?.let { resolvedProviders += it }
+                }
+                val capped = resolvedProviders.take(MAX_PROVIDERS_PER_WIDGET_STACK)
+                if (capped.isEmpty()) null
+                else widget.copy(
+                    widgetIds = emptyList(),
+                    activeIndex = widget.activeIndex.coerceIn(0, capped.lastIndex),
+                    pendingRestoreProviders = capped
+                )
+            }
+            page.copy(
+                widgets = portableWidgets,
+                widgetStack = page.widgetStack.copy(widgetIds = emptyList(), activeIndex = 0)
+            )
+        }
+
+        val popupByApp = LinkedHashMap<String, BackupPopupWidgetSpec>()
+        for (binding in layout.popupWidgets.values) {
+            val cleanKey = binding.appStorageKey.trim()
+            if (cleanKey.isEmpty() || !isValidProviderComponent(binding.providerComponent)) continue
+            val resolvedLabel = if (binding.appWidgetId > 0) {
+                widgetProviderResolver?.invoke(binding.appWidgetId)?.label?.trim().orEmpty()
+            } else ""
+            popupByApp[cleanKey] = BackupPopupWidgetSpec(
+                appStorageKey = cleanKey,
+                providerComponent = binding.providerComponent.trim(),
+                label = resolvedLabel.take(MAX_WIDGET_LABEL_CHARS),
+                heightDp = binding.heightDp.coerceIn(120, 420)
+            )
+        }
+        for (existing in layout.pendingPopupWidgets) {
+            val cleanKey = existing.appStorageKey.trim()
+            if (cleanKey.isEmpty() || popupByApp.containsKey(cleanKey)) continue
+            if (!isValidProviderComponent(existing.providerComponent)) continue
+            popupByApp[cleanKey] = existing.copy(
+                appStorageKey = cleanKey,
+                providerComponent = existing.providerComponent.trim(),
+                label = existing.label.trim().take(MAX_WIDGET_LABEL_CHARS),
+                heightDp = existing.heightDp.coerceIn(120, 420)
+            )
+        }
+
+        val exportFeedWidget = if (layout.feedWidgetId > 0) {
+            widgetProviderResolver?.invoke(layout.feedWidgetId)?.let(::sanitizeProviderBackup)
+                ?: layout.pendingFeedWidget?.let(::sanitizeProviderBackup)
+        } else {
+            layout.pendingFeedWidget?.let(::sanitizeProviderBackup)
+        }
+
+        val exportLayout = layout
+            .withPages(exportPages)
+            .copy(
+                widgetStack = layout.widgetStack.copy(widgetIds = emptyList(), activeIndex = 0),
+                popupWidgets = emptyMap(),
+                feedWidgetId = 0,
+                pendingPopupWidgets = popupByApp.values.take(MAX_PENDING_POPUP_WIDGETS),
+                pendingFeedWidget = exportFeedWidget
+            )
+
         return json.encodeToString(
             OrbitBackupPayload(
                 version = CURRENT_VERSION,
                 exportedAtMs = nowMs,
                 prefs = exportPrefs,
-                layout = layout,
+                layout = exportLayout,
                 notes = exportNotes,
                 snippets = snippets,
                 placeCards = placeCards.take(MAX_PLACE_CARDS)
@@ -206,21 +319,71 @@ object OrbitBackupManager {
             customAppBangs = sanitizeCustomBangs(decoded.prefs.customAppBangs)
         )
 
+        val safeCols = safePrefs.gridColumns
+        val seenWidgetIds = HashSet<String>()
         val sanitizedPages = decoded.layout.effectivePages().take(MAX_PAGES).map { page ->
+            val maxRowsForPage = 6
+            val safeWidgets = page.widgets
+                .take(MAX_WIDGETS_PER_PAGE)
+                .mapNotNull { widget ->
+                    val sanitizedProviders = widget.pendingRestoreProviders
+                        .asSequence()
+                        .mapNotNull(::sanitizeProviderBackup)
+                        .take(MAX_PROVIDERS_PER_WIDGET_STACK)
+                        .toList()
+                    if (sanitizedProviders.isEmpty()) return@mapNotNull null
+                    val uniqueId = widget.id.trim().takeIf { it.isNotEmpty() && seenWidgetIds.add(it) }
+                        ?: "widget_${UUID.randomUUID()}".also { seenWidgetIds.add(it) }
+                    val cs = widget.colSpan.coerceIn(1, safeCols)
+                    val rs = widget.rowSpan.coerceIn(1, maxRowsForPage)
+                    val c = widget.col.coerceIn(0, (safeCols - cs).coerceAtLeast(0))
+                    val r = widget.row.coerceIn(0, (maxRowsForPage - rs).coerceAtLeast(0))
+                    widget.copy(
+                        id = uniqueId,
+                        widgetIds = emptyList(),
+                        activeIndex = widget.activeIndex.coerceIn(0, sanitizedProviders.lastIndex),
+                        col = c,
+                        row = r,
+                        colSpan = cs,
+                        rowSpan = rs,
+                        pendingRestoreProviders = sanitizedProviders
+                    )
+                }
             page.copy(
-                widgets = emptyList(),
+                widgets = safeWidgets,
                 widgetStack = page.widgetStack.copy(
                     widgetIds = emptyList(),
                     activeIndex = 0
                 )
             )
         }
+
+        val seenPopupKeys = HashSet<String>()
+        val safePendingPopups = ArrayList<BackupPopupWidgetSpec>()
+        for (spec in decoded.layout.pendingPopupWidgets) {
+            if (safePendingPopups.size >= MAX_PENDING_POPUP_WIDGETS) break
+            val cleanKey = spec.appStorageKey.trim()
+            val cleanComp = spec.providerComponent.trim()
+            if (cleanKey.isEmpty() || !isValidProviderComponent(cleanComp)) continue
+            if (!seenPopupKeys.add(cleanKey)) continue
+            safePendingPopups += BackupPopupWidgetSpec(
+                appStorageKey = cleanKey,
+                providerComponent = cleanComp,
+                label = spec.label.trim().take(MAX_WIDGET_LABEL_CHARS),
+                heightDp = spec.heightDp.coerceIn(120, 420)
+            )
+        }
+
+        val safePendingFeed = decoded.layout.pendingFeedWidget?.let(::sanitizeProviderBackup)
+
         val safeLayout = decoded.layout
             .withPages(sanitizedPages)
             .copy(
                 widgetStack = decoded.layout.widgetStack.copy(widgetIds = emptyList(), activeIndex = 0),
                 popupWidgets = emptyMap(),
-                feedWidgetId = 0
+                feedWidgetId = 0,
+                pendingPopupWidgets = safePendingPopups,
+                pendingFeedWidget = safePendingFeed
             )
 
         val seenNoteIds = HashSet<String>(decoded.notes.size.coerceAtMost(MAX_NOTES))

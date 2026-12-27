@@ -187,8 +187,11 @@
 
         <activity
             android:name=".onboarding.OnboardingActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|fontScale"
             android:exported="false"
             android:label="@string/onboarding_title"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.onboarding"
             android:theme="@style/Theme.Orbit.Settings" />
 
         <activity

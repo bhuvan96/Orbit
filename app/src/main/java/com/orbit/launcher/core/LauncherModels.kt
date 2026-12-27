@@ -120,6 +120,21 @@ enum class WidgetPlacement {
 }
 
 @Serializable
+data class WidgetProviderBackup(
+    val providerComponent: String,
+    val label: String = "",
+    val packageName: String = ""
+)
+
+@Serializable
+data class BackupPopupWidgetSpec(
+    val appStorageKey: String,
+    val providerComponent: String,
+    val label: String = "",
+    val heightDp: Int = 220
+)
+
+@Serializable
 data class HomeWidgetItem(
     val id: String,
     val widgetIds: List<Int> = emptyList(),
@@ -128,8 +143,12 @@ data class HomeWidgetItem(
     val row: Int = 0,
     val colSpan: Int = 4,
     val rowSpan: Int = 2,
-    val smartRotateEnabled: Boolean = true
+    val smartRotateEnabled: Boolean = true,
+    val pendingRestoreProviders: List<WidgetProviderBackup> = emptyList()
 ) {
+    val hasActiveOrRestorableWidgets: Boolean
+        get() = widgetIds.isNotEmpty() || pendingRestoreProviders.isNotEmpty()
+
     fun occupiedSlots(cols: Int, rows: Int): Set<Int> {
         if (cols <= 0 || rows <= 0 || colSpan <= 0 || rowSpan <= 0) return emptySet()
         val out = HashSet<Int>(colSpan * rowSpan)
@@ -251,7 +270,7 @@ data class HomePage(
 ) {
     val isEmpty: Boolean
         get() = items.isEmpty() &&
-            widgets.none { it.widgetIds.isNotEmpty() } &&
+            widgets.none { it.hasActiveOrRestorableWidgets } &&
             widgetStack.widgetIds.isEmpty()
 
     fun moveItem(fromIndex: Int, toIndex: Int): HomePage =
@@ -350,6 +369,16 @@ data class HomePage(
         rows: Int
     ): HomePage = HomePageEngine.addWidgetToExistingItem(this, widgetItemId, newAppWidgetId, cols, rows)
 
+    fun applyRestoredWidgetToItem(
+        widgetItemId: String,
+        newAppWidgetId: Int,
+        restoredProviderComponent: String,
+        cols: Int,
+        rows: Int
+    ): HomePage = HomePageEngine.applyRestoredWidgetToItem(
+        this, widgetItemId, newAppWidgetId, restoredProviderComponent, cols, rows
+    )
+
     fun cycleWidgetInItem(widgetItemId: String, nextIndex: Int, cols: Int, rows: Int): HomePage =
         HomePageEngine.cycleWidgetInItem(this, widgetItemId, nextIndex, cols, rows)
 
@@ -377,8 +406,15 @@ data class OrbitLayout(
     val popupWidgets: Map<String, PopupWidgetBinding> = emptyMap(),
     val iconSwipeDownShortcuts: Map<String, String> = emptyMap(),
     val feedWidgetId: Int = 0,
-    val primaryPageId: String? = null
+    val primaryPageId: String? = null,
+    val pendingPopupWidgets: List<BackupPopupWidgetSpec> = emptyList(),
+    val pendingFeedWidget: WidgetProviderBackup? = null
 ) {
+    fun hasPendingRestorableWidgets(): Boolean =
+        pendingPopupWidgets.isNotEmpty() ||
+            (feedWidgetId <= 0 && pendingFeedWidget != null) ||
+            effectivePages().any { page -> page.widgets.any { it.pendingRestoreProviders.isNotEmpty() } }
+
     fun effectivePages(): List<HomePage> =
         if (pages.isNotEmpty()) pages else listOf(HomePage("page_0", homeItems, widgetStack))
 

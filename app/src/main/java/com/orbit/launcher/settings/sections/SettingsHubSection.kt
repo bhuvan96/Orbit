@@ -186,7 +186,10 @@ internal class SettingsHubSection(private val host: SettingsHost) {
             itemId = "hub_onboarding"
         ) {
             host.startSettingsActivity(
-                Intent(ctx, com.orbit.launcher.onboarding.OnboardingActivity::class.java)
+                Intent(ctx, com.orbit.launcher.onboarding.OnboardingActivity::class.java).apply {
+                    putExtra(com.orbit.launcher.onboarding.OnboardingActivity.EXTRA_FRESH_START, true)
+                    putExtra(com.orbit.launcher.onboarding.OnboardingActivity.EXTRA_FROM_SETTINGS, true)
+                }
             )
         }
     }

@@ -147,16 +147,35 @@ internal class BackupSettingsSection(private val host: SettingsHost) {
         ) {
             host.launchExportBackup()
         }
+        val pendingWidgets = com.orbit.launcher.widgets.WidgetBackupRestorer.summarizePendingWidgets(
+            context = ctx,
+            widgetManager = graph.widgetManager,
+            layout = graph.store.layout.value
+        )
+        val hasPendingRow = pendingWidgets.installableNeedingBind > 0
         ui.addActionRow(
             iconRes = R.drawable.ic_tune,
             title = ctx.getString(R.string.settings_restore_orbit_backup),
             subtitle = "Restore standard or AES-256 encrypted .orbit.json backups",
             chipText = ctx.getString(R.string.settings_import),
             chipAccent = false,
-            pos = OrbitUi.SegmentPos.BOTTOM,
+            pos = if (hasPendingRow) OrbitUi.SegmentPos.MIDDLE else OrbitUi.SegmentPos.BOTTOM,
             itemId = "backup_restore"
         ) {
             host.launchImportBackup()
+        }
+        if (hasPendingRow) {
+            ui.addActionRow(
+                iconRes = R.drawable.ic_widgets,
+                title = ctx.getString(R.string.onboarding_restore_widgets_title, pendingWidgets.installableNeedingBind),
+                subtitle = ctx.getString(R.string.onboarding_restore_widgets_subtitle),
+                chipText = "Restore",
+                chipAccent = true,
+                pos = OrbitUi.SegmentPos.BOTTOM,
+                itemId = "backup_restore_widgets"
+            ) {
+                host.launchRestorePendingWidgets()
+            }
         }
 
         ui.addSectionHeader("Local Safety Snapshots")

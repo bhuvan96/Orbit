@@ -344,15 +344,25 @@ class FeedPaneView @JvmOverloads constructor(
         }
     }
 
-    fun updateFeedWidget(widgetId: Int) {
-        if (widgetId == boundWidgetId && widgetCard.childCount > 1) return
+    fun updateFeedWidget(
+        widgetId: Int,
+        pendingBackup: com.orbit.launcher.core.WidgetProviderBackup? = null
+    ) {
+        if (widgetId == boundWidgetId && widgetId > 0 && widgetCard.childCount > 1) return
         boundWidgetId = widgetId
         while (widgetCard.childCount > 1) widgetCard.removeViewAt(1)
         if (widgetId <= 0) {
             widgetPlaceholder.visibility = VISIBLE
+            widgetPlaceholder.text = if (pendingBackup != null) {
+                val label = pendingBackup.label.ifBlank { "Widget" }
+                "Tap to restore $label"
+            } else {
+                context.getString(R.string.ws_pin_a_dashboard_widget)
+            }
             widgetCard.layoutParams = widgetCard.layoutParams.apply { height = LayoutParams.WRAP_CONTENT }
             return
         }
+        widgetPlaceholder.text = context.getString(R.string.ws_pin_a_dashboard_widget)
         val host = widgetHost ?: return
         val mgr = appWidgetManager ?: return
         val info = runCatching { mgr.getAppWidgetInfo(widgetId) }.getOrNull() ?: run {

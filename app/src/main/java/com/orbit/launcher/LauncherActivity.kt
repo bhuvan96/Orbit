@@ -91,7 +91,7 @@ import kotlin.math.roundToInt
 class LauncherActivity : AppCompatActivity() {
 
     private lateinit var graph: AppGraph
-    private var onboardingPromptedThisSession = false
+    private var lastAutoWidgetRestoreSig: String? = null
     private lateinit var rootFrame: DragRootFrameLayout
     private lateinit var pager: androidx.viewpager2.widget.ViewPager2
     private lateinit var feedPane: FeedPaneView
@@ -277,8 +277,11 @@ class LauncherActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(rootFrame)
         lifecycleScope.launch {
             graph.store.awaitLoaded()
-            if (!graph.store.prefs.value.onboardingCompleted && !onboardingPromptedThisSession) {
-                onboardingPromptedThisSession = true
+            if (resumeOnboardingIfAwaitingDefaultHomeReturn()) return@launch
+            if (!graph.store.prefs.value.onboardingCompleted &&
+                !com.orbit.launcher.onboarding.OnboardingSessionState.hasAutoLaunchedThisProcess
+            ) {
+                com.orbit.launcher.onboarding.OnboardingSessionState.hasAutoLaunchedThisProcess = true
                 startActivity(
                     Intent(
                         this@LauncherActivity,
@@ -770,8 +773,20 @@ class LauncherActivity : AppCompatActivity() {
         schedulePostFirstFrameActivation()
     }
 
+    private fun resumeOnboardingIfAwaitingDefaultHomeReturn(): Boolean {
+        if (com.orbit.launcher.onboarding.OnboardingSessionState.consumeDefaultHomeReturnPending()) {
+            startActivity(
+                Intent(this, com.orbit.launcher.onboarding.OnboardingActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            )
+            return true
+        }
+        return false
+    }
+
     override fun onResume() {
         super.onResume()
+        if (resumeOnboardingIfAwaitingDefaultHomeReturn()) return
         graph.edgeFlickController.setOrbitHomeVisible(true)
         graph.smartspace.resumeCheckInWakeup()
         OrbitNotificationListener.requestRebindIfDisconnected(this)
@@ -859,6 +874,7 @@ class LauncherActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (resumeOnboardingIfAwaitingDefaultHomeReturn()) return
         mindfulLaunchGate.handleMindfulNotificationIntent(intent)
         if (Intent.ACTION_MAIN == intent.action) {
             editBatchController.exitAllEditModes()
@@ -1025,6 +1041,25 @@ class LauncherActivity : AppCompatActivity() {
                     val currentPrefs = graph.store.prefs.value
                     if (currentPrefs.onlineFeaturesEnabled && currentPrefs.onlineWeatherEnabled) {
                         graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false)
+                    }
+                    val currentLayout = graph.store.layout.value
+                    if (currentLayout.hasPendingRestorableWidgets()) {
+                        val pendingSig = buildString {
+                            append(graph.catalog.snapshot.value.apps.size).append('|')
+                            currentLayout.effectivePages().forEach { p ->
+                                p.widgets.forEach { w ->
+                                    w.pendingRestoreProviders.forEach { append(it.providerComponent).append(',') }
+                                }
+                            }
+                            currentLayout.pendingPopupWidgets.forEach { append(it.providerComponent).append(',') }
+                            currentLayout.pendingFeedWidget?.let { append(it.providerComponent) }
+                        }
+                        if (pendingSig != lastAutoWidgetRestoreSig) {
+                            lastAutoWidgetRestoreSig = pendingSig
+                            widgetCoordinator.sweepSilentPendingRestores(alreadyRestoredCount = 0)
+                        }
+                    } else {
+                        lastAutoWidgetRestoreSig = null
                     }
                 }
                 usageRecents.refreshUsageAccessRecents(lifecycleScope) {
@@ -1333,11 +1368,11 @@ class LauncherActivity : AppCompatActivity() {
         feedPane.onRemoveDigestPackage = { pkg ->
             graph.store.updatePrefs { p -> p.copy(digestOnlyPackages = p.digestOnlyPackages - pkg) }
         }
-        feedPane.onPickFeedWidget = { widgetCoordinator.beginPickWidget(WidgetTarget.FEED) }
+        feedPane.onPickFeedWidget = { widgetCoordinator.restorePendingFeedWidget() }
         feedPane.onRemoveFeedWidget = {
             val oldId = graph.store.layout.value.feedWidgetId
             if (oldId > 0) runCatching { graph.widgetHost.deleteAppWidgetId(oldId) }
-            graph.store.updateLayout { it.copy(feedWidgetId = 0) }
+            graph.store.updateLayout { it.copy(feedWidgetId = 0, pendingFeedWidget = null) }
         }
     }
 

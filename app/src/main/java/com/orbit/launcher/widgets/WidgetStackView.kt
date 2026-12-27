@@ -127,6 +127,11 @@ class WidgetStackView @JvmOverloads constructor(
     private val dotRail = FrameLayout(context)
     private val dotPill = LinearLayout(context)
     private val emptyTrigger = TextView(context)
+    private val restorePlaceholderCard = LinearLayout(context)
+    private val restoreIconView = android.widget.ImageView(context)
+    private val restoreTextCol = LinearLayout(context)
+    private val restoreTitleView = TextView(context)
+    private val restoreSubtitleView = TextView(context)
     private val widgetLabelView = TextView(context)
 
     private var widgetHost: OrbitWidgetHost? = null
@@ -144,6 +149,8 @@ class WidgetStackView @JvmOverloads constructor(
     private var displayedLabelWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var showWidgetLabel: Boolean = false
     private var labelBandHeightPx: Int = 0
+    private var pendingRestoreActive: Boolean = false
+    private var pendingRestoreErrorState: Boolean = false
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var velocityTracker: VelocityTracker? = null
@@ -157,6 +164,7 @@ class WidgetStackView @JvmOverloads constructor(
     private var lastLocalCycleIndex = -1
 
     var onAddWidgetRequested: (() -> Unit)? = null
+    var onRestorePendingWidget: (() -> Unit)? = null
     var onCycleWidget: ((Int) -> Unit)? = null
     var onOpenStackMenu: (() -> Unit)? = null
     var onWidgetLongPressArmed: ((rawX: Float, rawY: Float) -> Unit)? = null
@@ -237,6 +245,49 @@ class WidgetStackView @JvmOverloads constructor(
         cardContainer.addView(emptyTrigger, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.CENTER_HORIZONTAL
         })
+
+        restorePlaceholderCard.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = GONE
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setOnClickListener { onRestorePendingWidget?.invoke() }
+            setOnLongClickListener {
+                onOpenStackMenu?.invoke()
+                true
+            }
+        }
+        restoreIconView.apply {
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        }
+        restoreTextCol.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        restoreTitleView.apply {
+            textSize = 13.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        restoreSubtitleView.apply {
+            textSize = 11.5f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+        }
+        restoreTextCol.addView(restoreTitleView)
+        restoreTextCol.addView(restoreSubtitleView, LinearLayout.LayoutParams(
+            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(2) })
+        restorePlaceholderCard.addView(restoreIconView, LinearLayout.LayoutParams(dp(28), dp(28)))
+        restorePlaceholderCard.addView(restoreTextCol, LinearLayout.LayoutParams(
+            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT
+        ))
+        cardContainer.addView(restorePlaceholderCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         stackHighlightOverlay.apply {
             visibility = GONE
@@ -342,7 +393,23 @@ class WidgetStackView @JvmOverloads constructor(
         }
         widgetLabelView.setTextColor(OrbitTheme.homeLabelColor(palette))
         widgetLabelView.setShadowLayer(4f, 0f, 1.5f, OrbitTheme.homeLabelShadowColor(palette))
+        styleRestorePlaceholder(palette)
         renderDots()
+    }
+
+    private fun styleRestorePlaceholder(p: OrbitPalette) {
+        val bgAlpha = if (p.isNightMode) 0x80 else 0xA6
+        val fill = (bgAlpha shl 24) or (p.surfaceContainerHigh and 0x00FFFFFF)
+        val stroke = (0x44 shl 24) or (p.outlineVariant and 0x00FFFFFF)
+        restorePlaceholderCard.background = OrbitUi.rippleCard(
+            fillColor = fill,
+            radiusPx = dp(24).toFloat(),
+            palette = p,
+            strokeColor = stroke,
+            strokePx = dp(1)
+        )
+        restoreTitleView.setTextColor(p.onSurface)
+        restoreSubtitleView.setTextColor(if (pendingRestoreErrorState) p.error else p.primary)
     }
 
     fun setStackDropHighlight(highlighted: Boolean, p: OrbitPalette = palette) {
@@ -446,12 +513,79 @@ class WidgetStackView @JvmOverloads constructor(
         }
     }
 
+    fun bindPendingRestore(
+        title: String,
+        subtitle: String,
+        iconDrawable: android.graphics.drawable.Drawable?,
+        isErrorState: Boolean
+    ) {
+        pendingRestoreActive = true
+        pendingRestoreErrorState = isErrorState
+        config = WidgetStackConfig()
+        hostViewCache.clear()
+        widgetLabelCache.clear()
+        widgetStage.removeAllViews()
+        activeWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        activeHostView = null
+        peekWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        peekHostView = null
+        displayedLabelWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        dotRail.visibility = GONE
+        emptyTrigger.visibility = GONE
+        visibility = VISIBLE
+
+        val cardTargetH = if (snappedHeightPx > 0) snappedHeightPx else dp(config.heightDp.coerceIn(110, 420))
+        val targetH = cardTargetH + labelBandHeightPx
+        if (layoutParams != null && layoutParams.height != targetH) {
+            layoutParams = layoutParams.apply { height = targetH }
+        }
+
+        val compactRow = cardTargetH < dp(104)
+        restorePlaceholderCard.orientation = if (compactRow) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        restorePlaceholderCard.gravity = Gravity.CENTER
+        restorePlaceholderCard.setPadding(dp(14), dp(if (compactRow) 8 else 12), dp(14), dp(if (compactRow) 8 else 12))
+        restoreIconView.layoutParams = LinearLayout.LayoutParams(
+            dp(if (compactRow) 24 else 32),
+            dp(if (compactRow) 24 else 32)
+        ).apply {
+            if (compactRow) {
+                marginEnd = dp(10)
+                bottomMargin = 0
+            } else {
+                marginEnd = 0
+                bottomMargin = dp(6)
+            }
+        }
+        restoreTextCol.gravity = if (compactRow) Gravity.START else Gravity.CENTER_HORIZONTAL
+        restoreTitleView.gravity = if (compactRow) Gravity.START else Gravity.CENTER
+        restoreSubtitleView.gravity = if (compactRow) Gravity.START else Gravity.CENTER
+        restoreTitleView.text = title
+        restoreSubtitleView.text = subtitle
+        restoreIconView.setImageDrawable(iconDrawable)
+        styleRestorePlaceholder(palette)
+        restorePlaceholderCard.visibility = VISIBLE
+        contentDescription = "$title. $subtitle"
+
+        if (showWidgetLabel) {
+            widgetLabelView.animate().cancel()
+            widgetLabelView.text = title
+            widgetLabelView.visibility = VISIBLE
+            widgetLabelView.alpha = 1f
+            widgetLabelView.translationY = 0f
+        } else {
+            widgetLabelView.visibility = GONE
+        }
+    }
+
     fun bindConfig(newConfig: WidgetStackConfig, animateChange: Boolean = false) {
         val oldActiveId = activeWidgetId
         val oldIndex = config.widgetIds.indexOf(oldActiveId)
         val prevHeightDp = config.heightDp
         lastLocalCycleIndex = -1
         lastLocalCycleAtMs = 0L
+        pendingRestoreActive = false
+        pendingRestoreErrorState = false
+        restorePlaceholderCard.visibility = GONE
         config = newConfig
 
         if (newConfig.widgetIds.isEmpty()) {

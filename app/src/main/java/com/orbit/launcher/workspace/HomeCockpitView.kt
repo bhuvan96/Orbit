@@ -147,6 +147,7 @@ class HomeCockpitView @JvmOverloads constructor(
     var onShortcutClick: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
     var onShortcutLongPress: ((WorkspaceItem.Shortcut, View) -> Unit)? = null
     var onOpenWidgetMenu: ((HomeWidgetItem) -> Unit)? = null
+    var onRestorePendingWidget: ((HomeWidgetItem) -> Unit)? = null
     var onCycleWidgetItem: ((String, Int) -> Unit)? = null
     var onCommitWidgetPlacement: ((HomeWidgetItem, Boolean) -> Unit)? = null
     var onCancelWidgetPlacement: ((HomeWidgetItem, Boolean) -> Unit)? = null
@@ -509,7 +510,8 @@ class HomeCockpitView @JvmOverloads constructor(
                     onItemLongPressArmed?.invoke(item, app, tile)
                 }
             },
-            onTileLongPressRelease = { onItemLongPressRelease?.invoke() }
+            onTileLongPressRelease = { onItemLongPressRelease?.invoke() },
+            onRestorePendingWidget = { onRestorePendingWidget?.invoke(it) }
         ) ?: return
 
         currentCols = result.cols; currentRows = result.rows; currentCapacity = result.cols * result.rows

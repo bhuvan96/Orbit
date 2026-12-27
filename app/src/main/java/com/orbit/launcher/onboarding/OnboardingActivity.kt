@@ -1,6 +1,7 @@
 package com.orbit.launcher.onboarding
 
 import android.Manifest
+import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
@@ -11,12 +12,16 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
 import com.orbit.launcher.AppGraph
+import com.orbit.launcher.LauncherActivity
 import com.orbit.launcher.OrbitApp
 import com.orbit.launcher.R
 import com.orbit.launcher.SettingsSystemHelper
@@ -25,16 +30,19 @@ import com.orbit.launcher.core.DockSearchProvider
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.settings.BackupRestoreCoordinator
 import com.orbit.launcher.settings.SettingsPresetsEngine
 import com.orbit.launcher.settings.StarterPresetId
 import com.orbit.launcher.ui.OrbitRadii
 import com.orbit.launcher.ui.OrbitSpacing
 import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.ui.dp
+import com.orbit.launcher.widgets.WidgetBackupRestorer
 
 /**
- * Upgrade-safe 3-step first-run onboarding wizard (Starter Preset -> Search & Assistant ->
- * Default Home & Optional Permissions). Can also be re-opened anytime from Settings Hub.
+ * Upgrade-safe 3-step first-run onboarding wizard (Starter Preset / Backup Import ->
+ * Search & Assistant -> Default Home, Widget Restore & Optional Permissions).
+ * Preserves progress across Default Home transitions and configuration changes.
  */
 class OnboardingActivity : AppCompatActivity() {
 
@@ -50,10 +58,23 @@ class OnboardingActivity : AppCompatActivity() {
     private var selectedPreset: StarterPresetId = StarterPresetId.CLEAN_ORBIT
     private var selectedProvider: DockSearchProvider = DockSearchProvider.ORBIT_PALETTE
     private var selectedAction: DockSearchAction = DockSearchAction.LENS
+    private var useRestoredBackup: Boolean = false
+    private var restoredBackupSummary: String? = null
+    private var launchedFromSettings: Boolean = false
+
+    private var pendingBindCandidate: WidgetBackupRestorer.FirstBindCandidate? = null
+    private var pendingBindWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
 
     private val roleLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { renderStep() }
+    ) { result ->
+        if (SettingsSystemHelper.isDefaultHome(this) || result.resultCode == RESULT_OK) {
+            OnboardingSessionState.narrowDefaultHomeReturnWindow()
+        } else {
+            OnboardingSessionState.clearAwaitingDefaultHomeReturn()
+        }
+        renderStep()
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -62,15 +83,59 @@ class OnboardingActivity : AppCompatActivity() {
         renderStep()
     }
 
+    private val importBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        BackupRestoreCoordinator.importFromUri(
+            activity = this,
+            scope = lifecycleScope,
+            graph = graph,
+            palette = palette,
+            uri = uri,
+            captureSafetySnapshot = false,
+            preserveOnboardingInProgress = true
+        ) { outcome ->
+            useRestoredBackup = true
+            restoredBackupSummary = outcome.summaryText
+            selectedProvider = outcome.prefs.dockSearchProvider
+            selectedAction = outcome.prefs.dockSearchAction
+            stepIndex = TOTAL_STEPS - 1
+            syncSessionState()
+            Toast.makeText(
+                this,
+                "${getString(R.string.backup_restored_toast)} • ${outcome.summaryText}",
+                Toast.LENGTH_LONG
+            ).show()
+            renderStep()
+        }
+    }
+
+    private val widgetBindLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val candidate = pendingBindCandidate
+        val widgetId = pendingBindWidgetId
+        pendingBindCandidate = null
+        pendingBindWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        if (result.resultCode == RESULT_OK &&
+            candidate != null &&
+            widgetId != AppWidgetManager.INVALID_APPWIDGET_ID
+        ) {
+            completePendingWidgetBind(candidate, widgetId)
+        } else if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
+            renderStep()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         graph = (application as OrbitApp).graph
-
-        val currentPrefs = graph.store.prefs.value
-        selectedProvider = currentPrefs.dockSearchProvider
-        selectedAction = currentPrefs.dockSearchAction
         palette = OrbitTheme.resolve(this)
+
+        restoreWizardState(savedInstanceState, intent)
 
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -147,6 +212,7 @@ class OnboardingActivity : AppCompatActivity() {
                 OrbitUi.haptic(it, HapticPreset.TAP)
                 if (stepIndex > 0) {
                     stepIndex--
+                    syncSessionState()
                     renderStep()
                 }
             }
@@ -163,6 +229,7 @@ class OnboardingActivity : AppCompatActivity() {
                 OrbitUi.haptic(it, HapticPreset.CONFIRM)
                 if (stepIndex < TOTAL_STEPS - 1) {
                     stepIndex++
+                    syncSessionState()
                     renderStep()
                 } else {
                     finishOnboarding()
@@ -181,12 +248,118 @@ class OnboardingActivity : AppCompatActivity() {
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (stepIndex > 0) {
+                    stepIndex--
+                    syncSessionState()
+                    renderStep()
+                } else {
+                    OnboardingSessionState.reset()
+                    finish()
+                }
+            }
+        })
+
         renderStep()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_FRESH_START, false)) {
+            val currentPrefs = graph.store.prefs.value
+            val fromSettings = intent.getBooleanExtra(EXTRA_FROM_SETTINGS, false)
+            OnboardingSessionState.beginFresh(
+                defaultProvider = currentPrefs.dockSearchProvider,
+                defaultAction = currentPrefs.dockSearchAction,
+                fromSettings = fromSettings
+            )
+            copyFromSessionState()
+        }
+        renderStep()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(KEY_STEP_INDEX, stepIndex)
+        outState.putString(KEY_SELECTED_PRESET, selectedPreset.name)
+        outState.putString(KEY_SELECTED_PROVIDER, selectedProvider.name)
+        outState.putString(KEY_SELECTED_ACTION, selectedAction.name)
+        outState.putBoolean(KEY_USE_RESTORED_BACKUP, useRestoredBackup)
+        outState.putString(KEY_RESTORED_SUMMARY, restoredBackupSummary)
+        outState.putBoolean(KEY_LAUNCHED_FROM_SETTINGS, launchedFromSettings)
     }
 
     override fun onResume() {
         super.onResume()
         if (stepIndex == TOTAL_STEPS - 1) renderStep()
+    }
+
+    internal fun currentStepIndexForTests(): Int = stepIndex
+
+    internal fun currentUseRestoredBackupForTests(): Boolean = useRestoredBackup
+
+    private fun restoreWizardState(savedInstanceState: Bundle?, launchIntent: Intent?) {
+        val currentPrefs = graph.store.prefs.value
+        val freshStart = launchIntent?.getBooleanExtra(EXTRA_FRESH_START, false) == true
+        val fromSettings = launchIntent?.getBooleanExtra(EXTRA_FROM_SETTINGS, false) == true
+
+        when {
+            savedInstanceState != null -> {
+                stepIndex = savedInstanceState.getInt(KEY_STEP_INDEX, 0).coerceIn(0, TOTAL_STEPS - 1)
+                selectedPreset = enumOrDefault(
+                    savedInstanceState.getString(KEY_SELECTED_PRESET),
+                    StarterPresetId.CLEAN_ORBIT
+                )
+                selectedProvider = enumOrDefault(
+                    savedInstanceState.getString(KEY_SELECTED_PROVIDER),
+                    currentPrefs.dockSearchProvider
+                )
+                selectedAction = enumOrDefault(
+                    savedInstanceState.getString(KEY_SELECTED_ACTION),
+                    currentPrefs.dockSearchAction
+                )
+                useRestoredBackup = savedInstanceState.getBoolean(KEY_USE_RESTORED_BACKUP, false)
+                restoredBackupSummary = savedInstanceState.getString(KEY_RESTORED_SUMMARY)
+                launchedFromSettings = savedInstanceState.getBoolean(KEY_LAUNCHED_FROM_SETTINGS, fromSettings)
+                OnboardingSessionState.inProgress = true
+                syncSessionState()
+            }
+            !freshStart && OnboardingSessionState.inProgress -> {
+                copyFromSessionState()
+            }
+            else -> {
+                OnboardingSessionState.beginFresh(
+                    defaultProvider = currentPrefs.dockSearchProvider,
+                    defaultAction = currentPrefs.dockSearchAction,
+                    fromSettings = fromSettings
+                )
+                copyFromSessionState()
+            }
+        }
+    }
+
+    private fun copyFromSessionState() {
+        stepIndex = OnboardingSessionState.stepIndex.coerceIn(0, TOTAL_STEPS - 1)
+        selectedPreset = OnboardingSessionState.selectedPreset
+        selectedProvider = OnboardingSessionState.selectedProvider
+        selectedAction = OnboardingSessionState.selectedAction
+        useRestoredBackup = OnboardingSessionState.useRestoredBackup
+        restoredBackupSummary = OnboardingSessionState.restoredBackupSummary
+        launchedFromSettings = OnboardingSessionState.launchedFromSettings
+    }
+
+    private fun syncSessionState() {
+        OnboardingSessionState.inProgress = true
+        OnboardingSessionState.stepIndex = stepIndex
+        OnboardingSessionState.selectedPreset = selectedPreset
+        OnboardingSessionState.selectedProvider = selectedProvider
+        OnboardingSessionState.selectedAction = selectedAction
+        OnboardingSessionState.useRestoredBackup = useRestoredBackup
+        OnboardingSessionState.restoredBackupSummary = restoredBackupSummary
+        OnboardingSessionState.launchedFromSettings = launchedFromSettings
     }
 
     private fun renderStep() {
@@ -202,8 +375,15 @@ class OnboardingActivity : AppCompatActivity() {
                 ctx = this,
                 palette = palette,
                 selectedPreset = selectedPreset,
+                useRestoredBackup = useRestoredBackup,
+                restoredBackupSummary = restoredBackupSummary,
+                onImportBackup = {
+                    importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+                },
                 onSelect = {
                     selectedPreset = it
+                    useRestoredBackup = false
+                    syncSessionState()
                     renderStep()
                 }
             )
@@ -214,58 +394,191 @@ class OnboardingActivity : AppCompatActivity() {
                 selectedAction = selectedAction,
                 onSelectProvider = {
                     selectedProvider = it
+                    syncSessionState()
                     renderStep()
                 },
                 onSelectAction = {
                     selectedAction = it
+                    syncSessionState()
                     renderStep()
                 }
             )
-            else -> OnboardingStepViews.buildHomeAndPermissionsStep(
-                ctx = this,
-                palette = palette,
-                onRequestDefaultHome = {
-                    val intent = SettingsSystemHelper.createDefaultHomeRoleIntent(this)
-                    if (intent != null) roleLauncher.launch(intent)
-                    else runCatching { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
-                },
-                onOpenNotificationAccess = {
-                    runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-                },
-                onRequestCalendar = {
-                    permissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR))
-                }
-            )
+            else -> {
+                val pendingSummary = WidgetBackupRestorer.summarizePendingWidgets(
+                    context = this,
+                    widgetManager = graph.widgetManager,
+                    layout = graph.store.layout.value
+                )
+                OnboardingStepViews.buildHomeAndPermissionsStep(
+                    ctx = this,
+                    palette = palette,
+                    useRestoredBackup = useRestoredBackup,
+                    restoredBackupSummary = restoredBackupSummary,
+                    pendingWidgetsNeedingBind = pendingSummary.installableNeedingBind,
+                    missingWidgetAppCount = pendingSummary.missingAppCount,
+                    onRestorePendingWidgets = { launchRestorePendingWidgets() },
+                    onRequestDefaultHome = {
+                        OnboardingSessionState.markAwaitingDefaultHomeReturn()
+                        val intent = SettingsSystemHelper.createDefaultHomeRoleIntent(this)
+                        if (intent != null) {
+                            runCatching { roleLauncher.launch(intent) }.onFailure {
+                                OnboardingSessionState.clearAwaitingDefaultHomeReturn()
+                                runCatching { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
+                            }
+                        } else {
+                            runCatching { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }.onFailure {
+                                OnboardingSessionState.clearAwaitingDefaultHomeReturn()
+                            }
+                        }
+                    },
+                    onOpenNotificationAccess = {
+                        runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                    },
+                    onRequestCalendar = {
+                        permissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR))
+                    }
+                )
+            }
         }
         contentContainer.addView(view)
     }
 
+    private fun launchRestorePendingWidgets() {
+        val candidate = WidgetBackupRestorer.findFirstBindCandidate(
+            context = this,
+            widgetManager = graph.widgetManager,
+            layout = graph.store.layout.value
+        ) ?: run {
+            renderStep()
+            return
+        }
+        val widgetId = graph.widgetHost.allocateAppWidgetId()
+        val bound = runCatching {
+            graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, candidate.info.profile, candidate.info.provider, null)
+        }.getOrDefault(false)
+        if (bound) {
+            completePendingWidgetBind(candidate, widgetId)
+        } else {
+            pendingBindCandidate = candidate
+            pendingBindWidgetId = widgetId
+            val bindIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, candidate.info.provider)
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, candidate.info.profile)
+            }
+            runCatching { widgetBindLauncher.launch(bindIntent) }.onFailure {
+                pendingBindCandidate = null
+                pendingBindWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+                runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
+                Toast.makeText(this, "Could not open widget permission prompt", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun completePendingWidgetBind(
+        candidate: WidgetBackupRestorer.FirstBindCandidate,
+        widgetId: Int
+    ) {
+        val prefs = graph.store.prefs.value
+        val afterFirst = WidgetBackupRestorer.commitSingleRestoredWidget(
+            layout = graph.store.layout.value,
+            candidate = candidate,
+            widgetId = widgetId,
+            cols = prefs.gridColumns,
+            gridRows = prefs.gridRows
+        )
+        val report = WidgetBackupRestorer.attemptSilentRestore(
+            context = this,
+            widgetManager = graph.widgetManager,
+            widgetHost = graph.widgetHost,
+            layout = afterFirst
+        )
+        graph.store.updateLayout { report.layout }
+        val total = 1 + report.restoredCount
+        val pages = report.layout.effectivePages()
+        val appCount = pages.sumOf { it.items.size } + report.layout.dock.size
+        restoredBackupSummary = BackupRestoreCoordinator.formatSummary(
+            pageCount = pages.size,
+            appCount = appCount,
+            report = report.copy(restoredCount = total)
+        )
+        syncSessionState()
+        Toast.makeText(
+            this,
+            "Restored $total ${if (total == 1) "widget" else "widgets"}",
+            Toast.LENGTH_SHORT
+        ).show()
+        renderStep()
+    }
+
     private fun skipOnboarding() {
+        val fromSettings = launchedFromSettings
+        OnboardingSessionState.reset()
         graph.store.updatePrefs { it.copy(onboardingCompleted = true) }
+        if (!fromSettings) {
+            startActivity(
+                Intent(this, LauncherActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            )
+        }
         finish()
     }
 
     private fun finishOnboarding() {
+        val fromSettings = launchedFromSettings
+        val preserveRestored = useRestoredBackup
+        val preset = selectedPreset
+        val provider = selectedProvider
+        val action = selectedAction
         val hasOverlay = Settings.canDrawOverlays(this)
         val hasLocation = SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ||
             SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+        OnboardingSessionState.reset()
         graph.store.updatePrefs { current ->
-            SettingsPresetsEngine.apply(
-                presetId = selectedPreset,
-                current = current,
-                hasOverlayPermission = hasOverlay,
-                hasLocationPermission = hasLocation
-            ).copy(
-                dockSearchProvider = selectedProvider,
-                dockSearchAction = selectedAction,
-                onboardingCompleted = true
-            )
+            if (preserveRestored) {
+                current.copy(
+                    dockSearchProvider = provider,
+                    dockSearchAction = action,
+                    onboardingCompleted = true
+                )
+            } else {
+                SettingsPresetsEngine.apply(
+                    presetId = preset,
+                    current = current,
+                    hasOverlayPermission = hasOverlay,
+                    hasLocationPermission = hasLocation
+                ).copy(
+                    dockSearchProvider = provider,
+                    dockSearchAction = action,
+                    onboardingCompleted = true
+                )
+            }
         }
         graph.edgeFlickController.syncState(previewPulse = false)
+        if (!fromSettings) {
+            startActivity(
+                Intent(this, LauncherActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            )
+        }
         finish()
     }
 
+    private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, fallback: T): T {
+        if (raw.isNullOrBlank()) return fallback
+        return runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
+    }
+
     companion object {
+        const val EXTRA_FRESH_START = "extra_fresh_start"
+        const val EXTRA_FROM_SETTINGS = "extra_from_settings"
         private const val TOTAL_STEPS = 3
+        private const val KEY_STEP_INDEX = "step_index"
+        private const val KEY_SELECTED_PRESET = "selected_preset"
+        private const val KEY_SELECTED_PROVIDER = "selected_provider"
+        private const val KEY_SELECTED_ACTION = "selected_action"
+        private const val KEY_USE_RESTORED_BACKUP = "use_restored_backup"
+        private const val KEY_RESTORED_SUMMARY = "restored_summary"
+        private const val KEY_LAUNCHED_FROM_SETTINGS = "launched_from_settings"
     }
 }

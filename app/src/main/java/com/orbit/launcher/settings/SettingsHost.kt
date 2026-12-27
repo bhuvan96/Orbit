@@ -71,6 +71,7 @@ interface SettingsHost {
     fun requestPermissions(permissions: Array<String>)
     fun launchExportBackup(suggestedName: String = "orbit-backup.orbit.json")
     fun launchImportBackup()
+    fun launchRestorePendingWidgets()
     fun captureSafetySnapshot(reason: String)
     fun restoreSafetySnapshot(snapshotId: String)
     fun startSettingsActivity(intent: Intent)

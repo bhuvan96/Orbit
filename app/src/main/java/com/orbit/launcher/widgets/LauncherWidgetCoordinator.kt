@@ -30,7 +30,9 @@ import kotlin.math.roundToInt
 internal enum class WidgetTarget {
     STACK,
     FEED,
-    POPUP_APP
+    POPUP_APP,
+    RESTORE_ITEM,
+    RESTORE_FEED
 }
 
 /**
@@ -63,7 +65,7 @@ internal object WidgetSpanMath {
 
 /**
  * Coordinates AppWidget picking, binding, configuration, stacking, placement handoff,
- * popup-widget binding, feed-widget binding, and the Widget action sheet.
+ * popup-widget binding, feed-widget binding, pending backup restoration, and the Widget action sheet.
  */
 internal class LauncherWidgetCoordinator(
     private val activity: Activity,
@@ -91,6 +93,9 @@ internal class LauncherWidgetCoordinator(
     private var pendingWidgetPageIndex: Int = 0
     private var pendingWidgetPageId: String? = null
     private var pendingStackTargetWidgetId: String? = null
+    private var pendingRestoreWidgetItemId: String? = null
+    private var pendingRestoreProviderComponent: String? = null
+    private var pendingReplaceWidgetItemId: String? = null
     private var pendingPopupApp: AppEntry? = null
     private var pendingDropPosition: PendingDropPosition? = null
     private var pendingWidgetReturnToEditMode: Boolean = false
@@ -161,17 +166,158 @@ internal class LauncherWidgetCoordinator(
         )
     }
 
+    fun restorePendingWidgetItem(pageIndex: Int, widgetItem: HomeWidgetItem) {
+        if (widgetItem.pendingRestoreProviders.isEmpty()) return
+        val providerIndex = WidgetBackupRestorer.buildInstalledProviderIndex(activity, graph.widgetManager)
+        var configFallback: Pair<com.orbit.launcher.core.WidgetProviderBackup, AppWidgetProviderInfo>? = null
+        var selected: Pair<com.orbit.launcher.core.WidgetProviderBackup, AppWidgetProviderInfo>? = null
+        for (spec in widgetItem.pendingRestoreProviders) {
+            val info = WidgetBackupRestorer.findProviderInfo(providerIndex, spec.providerComponent) ?: continue
+            if (!WidgetBackupRestorer.needsMandatoryConfiguration(info)) {
+                selected = spec to info
+                break
+            } else if (configFallback == null) {
+                configFallback = spec to info
+            }
+        }
+        val chosen = selected ?: configFallback
+        if (chosen == null) {
+            val palette = OrbitTheme.resolve(activity)
+            val title = widgetItem.pendingRestoreProviders.first().label.ifBlank { "Missing Widget" }
+            OrbitUi.createBottomSheet(
+                context = activity,
+                palette = palette,
+                title = title,
+                subtitle = "Install the original app to restore this widget automatically, or choose a replacement."
+            ) { sheet, col ->
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = activity,
+                        palette = palette,
+                        iconRes = R.drawable.ic_widgets,
+                        title = "Choose Replacement Widget",
+                        subtitle = "Places a new widget in this exact slot (${widgetItem.colSpan}×${widgetItem.rowSpan})",
+                        pos = OrbitUi.SegmentPos.TOP,
+                        tintPrimary = true
+                    ) {
+                        sheet.dismiss()
+                        openWidgetPicker(null, null) { newInfo ->
+                            allocateAndBind(
+                                info = newInfo,
+                                target = WidgetTarget.STACK,
+                                pageIndex = pageIndex,
+                                stackTargetWidgetId = null,
+                                dropPosition = PendingDropPosition(
+                                    widgetItem.row, widgetItem.col, widgetItem.colSpan, widgetItem.rowSpan
+                                ),
+                                replaceWidgetItemId = widgetItem.id
+                            )
+                        }
+                    }
+                )
+                col.addView(
+                    OrbitUi.sheetActionRow(
+                        context = activity,
+                        palette = palette,
+                        iconRes = R.drawable.ic_delete,
+                        title = "Remove Placeholder",
+                        pos = OrbitUi.SegmentPos.BOTTOM,
+                        bottomMarginDp = 0
+                    ) {
+                        sheet.dismiss()
+                        removeWidgetItem(pageIndex, widgetItem)
+                    }
+                )
+            }.show()
+            return
+        }
+
+        val (backupSpec, info) = chosen
+        allocateAndBind(
+            info = info,
+            target = WidgetTarget.RESTORE_ITEM,
+            pageIndex = pageIndex,
+            stackTargetWidgetId = null,
+            dropPosition = null,
+            restoreWidgetItemId = widgetItem.id,
+            restoreProviderComponent = backupSpec.providerComponent
+        )
+    }
+
+    fun restorePendingFeedWidget() {
+        val pending = graph.store.layout.value.pendingFeedWidget
+        if (pending == null) {
+            beginPickWidget(WidgetTarget.FEED)
+            return
+        }
+        val providerIndex = WidgetBackupRestorer.buildInstalledProviderIndex(activity, graph.widgetManager)
+        val info = WidgetBackupRestorer.findProviderInfo(providerIndex, pending.providerComponent)
+        if (info == null) {
+            Toast.makeText(
+                activity,
+                "${pending.label.ifBlank { "Widget" }} app is not installed — pick a replacement",
+                Toast.LENGTH_SHORT
+            ).show()
+            beginPickWidget(WidgetTarget.FEED)
+            return
+        }
+        allocateAndBind(
+            info = info,
+            target = WidgetTarget.RESTORE_FEED,
+            pageIndex = 0,
+            stackTargetWidgetId = null,
+            dropPosition = null,
+            restoreProviderComponent = pending.providerComponent
+        )
+    }
+
+    fun sweepSilentPendingRestores(alreadyRestoredCount: Int = 0) {
+        val currentLayout = graph.store.layout.value
+        if (!currentLayout.hasPendingRestorableWidgets()) {
+            if (alreadyRestoredCount > 0) {
+                val msg = if (alreadyRestoredCount == 1) "Restored 1 widget" else "Restored $alreadyRestoredCount widgets"
+                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val report = WidgetBackupRestorer.attemptSilentRestore(
+            context = activity,
+            widgetManager = graph.widgetManager,
+            widgetHost = graph.widgetHost,
+            layout = currentLayout
+        )
+        if (report.restoredCount > 0) {
+            graph.store.updateLayout { report.layout }
+        }
+        val totalRestored = alreadyRestoredCount + report.restoredCount
+        if (totalRestored > 0) {
+            val suffix = when {
+                report.needsConfigCount > 0 -> " • ${report.needsConfigCount} need setup"
+                report.missingAppCount > 0 -> " • ${report.missingAppCount} app missing"
+                else -> ""
+            }
+            Toast.makeText(
+                activity,
+                "Restored $totalRestored ${if (totalRestored == 1) "widget" else "widgets"}$suffix",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     private fun allocateAndBind(
         info: AppWidgetProviderInfo,
         target: WidgetTarget,
         pageIndex: Int,
         stackTargetWidgetId: String?,
         dropPosition: PendingDropPosition?,
-        popupApp: AppEntry? = null
+        popupApp: AppEntry? = null,
+        restoreWidgetItemId: String? = null,
+        restoreProviderComponent: String? = null,
+        replaceWidgetItemId: String? = null
     ) {
         cleanupPendingWidget()
 
-        val targetPageId = if (target == WidgetTarget.STACK) {
+        val targetPageId = if (target == WidgetTarget.STACK || target == WidgetTarget.RESTORE_ITEM) {
             graph.store.layout.value.effectivePages().getOrNull(pageIndex)?.id
         } else {
             null
@@ -187,9 +333,13 @@ internal class LauncherWidgetCoordinator(
         pendingWidgetPageIndex = pageIndex
         pendingWidgetPageId = targetPageId
         pendingStackTargetWidgetId = stackTargetWidgetId
+        pendingRestoreWidgetItemId = restoreWidgetItemId
+        pendingRestoreProviderComponent = restoreProviderComponent
+        pendingReplaceWidgetItemId = replaceWidgetItemId
         pendingPopupApp = popupApp
         pendingDropPosition = dropPosition
-        pendingWidgetReturnToEditMode = target == WidgetTarget.STACK && isEditModeActiveProvider()
+        pendingWidgetReturnToEditMode =
+            (target == WidgetTarget.STACK || target == WidgetTarget.RESTORE_ITEM) && isEditModeActiveProvider()
 
         val bound = runCatching {
             graph.widgetManager.bindAppWidgetIdIfAllowed(widgetId, info.profile, info.provider, null)
@@ -210,8 +360,13 @@ internal class LauncherWidgetCoordinator(
     fun onBindResult(resultCode: Int) {
         val id = pendingWidgetId
         val info = pendingWidgetProvider
+        val wasRestoreTarget = pendingWidgetTarget == WidgetTarget.RESTORE_ITEM ||
+            pendingWidgetTarget == WidgetTarget.RESTORE_FEED
         if (resultCode == Activity.RESULT_OK && id != AppWidgetManager.INVALID_APPWIDGET_ID && info != null) {
             maybeConfigureOrCommitWidget(id, info)
+            if (!wasRestoreTarget && graph.store.layout.value.hasPendingRestorableWidgets()) {
+                sweepSilentPendingRestores(alreadyRestoredCount = 0)
+            }
         } else {
             cleanupPendingWidget()
         }
@@ -228,7 +383,14 @@ internal class LauncherWidgetCoordinator(
     }
 
     private fun maybeConfigureOrCommitWidget(widgetId: Int, info: AppWidgetProviderInfo) {
-        if (info.configure != null) {
+        val isRestoreTarget = pendingWidgetTarget == WidgetTarget.RESTORE_ITEM ||
+            pendingWidgetTarget == WidgetTarget.RESTORE_FEED
+        val shouldConfigure = if (isRestoreTarget) {
+            WidgetBackupRestorer.needsMandatoryConfiguration(info)
+        } else {
+            info.configure != null
+        }
+        if (shouldConfigure) {
             runCatching {
                 graph.widgetHost.startAppWidgetConfigureActivityForResult(
                     activity,
@@ -246,7 +408,11 @@ internal class LauncherWidgetCoordinator(
     private fun commitWidget(widgetId: Int, info: AppWidgetProviderInfo) {
         val savedPageId = pendingWidgetPageId
         val wasEditMode = pendingWidgetReturnToEditMode
-        when (pendingWidgetTarget) {
+        val savedTarget = pendingWidgetTarget
+        val restoreItemId = pendingRestoreWidgetItemId
+        val restoreProviderComp = pendingRestoreProviderComponent ?: info.provider.flattenToString()
+        val replaceItemId = pendingReplaceWidgetItemId
+        when (savedTarget) {
             WidgetTarget.STACK -> {
                 val pIdx = pendingWidgetPageIndex
                 val stackTargetId = pendingStackTargetWidgetId
@@ -275,7 +441,7 @@ internal class LauncherWidgetCoordinator(
                         val cs = explicitDrop.colSpan.coerceIn(1, cols)
                         val rs = explicitDrop.rowSpan.coerceIn(1, rows)
                         val placed = HomeWidgetItem(
-                            id = "widget_${UUID.randomUUID()}",
+                            id = replaceItemId ?: "widget_${UUID.randomUUID()}",
                             widgetIds = listOf(widgetId),
                             activeIndex = 0,
                             col = explicitDrop.col.coerceIn(0, (cols - cs).coerceAtLeast(0)),
@@ -318,10 +484,38 @@ internal class LauncherWidgetCoordinator(
                     }
                 }
             }
-            WidgetTarget.FEED -> {
+            WidgetTarget.RESTORE_ITEM -> {
+                val pIdx = pendingWidgetPageIndex
+                val prefs = graph.store.prefs.value
+                val curLayout = graph.store.layout.value
+                val pages = curLayout.effectivePages()
+                val resolvedIdx = savedPageId?.let { id ->
+                    pages.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+                } ?: if (pIdx in pages.indices) pIdx else 0
+                if (restoreItemId != null) {
+                    graph.store.updateLayout { layout ->
+                        layout.withUpdatedPage(resolvedIdx) { p ->
+                            val rows = p.gridRows(resolvedIdx == layout.primaryPageIndex(), prefs.gridRows)
+                            p.applyRestoredWidgetToItem(
+                                widgetItemId = restoreItemId,
+                                newAppWidgetId = widgetId,
+                                restoredProviderComponent = restoreProviderComp,
+                                cols = prefs.gridColumns.coerceIn(3, 6),
+                                rows = rows
+                            )
+                        }
+                    }
+                    if (wasEditMode && !isEditModeActiveProvider()) {
+                        onRestoreEditMode?.invoke(resolvedIdx)
+                    }
+                } else {
+                    runCatching { graph.widgetHost.deleteAppWidgetId(widgetId) }
+                }
+            }
+            WidgetTarget.RESTORE_FEED, WidgetTarget.FEED -> {
                 val oldId = graph.store.layout.value.feedWidgetId
                 if (oldId > 0) runCatching { graph.widgetHost.deleteAppWidgetId(oldId) }
-                graph.store.updateLayout { it.copy(feedWidgetId = widgetId) }
+                graph.store.updateLayout { it.copy(feedWidgetId = widgetId, pendingFeedWidget = null) }
             }
             WidgetTarget.POPUP_APP -> {
                 val app = pendingPopupApp
@@ -336,7 +530,10 @@ internal class LauncherWidgetCoordinator(
                         providerComponent = info.provider.flattenToString()
                     )
                     graph.store.updateLayout { cur ->
-                        cur.copy(popupWidgets = cur.popupWidgets + (app.key.storageKey to binding))
+                        cur.copy(
+                            popupWidgets = cur.popupWidgets + (app.key.storageKey to binding),
+                            pendingPopupWidgets = cur.pendingPopupWidgets.filterNot { it.appStorageKey == app.key.storageKey }
+                        )
                     }
                     Toast.makeText(activity, "Swipe up on ${app.label} to open widget", Toast.LENGTH_SHORT).show()
                 }
@@ -346,11 +543,17 @@ internal class LauncherWidgetCoordinator(
         pendingWidgetProvider = null
         pendingWidgetPageId = null
         pendingStackTargetWidgetId = null
+        pendingRestoreWidgetItemId = null
+        pendingRestoreProviderComponent = null
+        pendingReplaceWidgetItemId = null
         pendingPopupApp = null
         pendingDropPosition = null
         pendingWidgetReturnToEditMode = false
         if (savedPageId != null) {
             graph.store.releaseProtectedEmptyPages(setOf(savedPageId), owner = OWNER_PENDING_WIDGET)
+        }
+        if (savedTarget == WidgetTarget.RESTORE_ITEM || savedTarget == WidgetTarget.RESTORE_FEED) {
+            sweepSilentPendingRestores(alreadyRestoredCount = 1)
         }
     }
 
@@ -380,6 +583,9 @@ internal class LauncherWidgetCoordinator(
         pendingWidgetProvider = null
         pendingWidgetPageId = null
         pendingStackTargetWidgetId = null
+        pendingRestoreWidgetItemId = null
+        pendingRestoreProviderComponent = null
+        pendingReplaceWidgetItemId = null
         pendingPopupApp = null
         pendingDropPosition = null
         pendingWidgetReturnToEditMode = false
@@ -428,7 +634,9 @@ internal class LauncherWidgetCoordinator(
             widgetItem.activeIndex.coerceIn(0, (widgetItem.widgetIds.size - 1).coerceAtLeast(0))
         )
         val activeInfo = activeId?.let { runCatching { graph.widgetManager.getAppWidgetInfo(it) }.getOrNull() }
-        val title = activeInfo?.let { runCatching { it.loadLabel(activity.packageManager) }.getOrNull() } ?: "Widget"
+        val title = activeInfo?.let { runCatching { it.loadLabel(activity.packageManager) }.getOrNull() }
+            ?: widgetItem.pendingRestoreProviders.firstOrNull()?.label?.takeIf { it.isNotBlank() }
+            ?: "Widget"
         val canConfigure = activeId != null && activeInfo?.configure != null
         return Triple(activeId, title, canConfigure)
     }
@@ -439,14 +647,18 @@ internal class LauncherWidgetCoordinator(
             widgetItem.activeIndex.coerceIn(0, (widgetItem.widgetIds.size - 1).coerceAtLeast(0))
         )
         val activeInfo = activeId?.let { runCatching { graph.widgetManager.getAppWidgetInfo(it) }.getOrNull() }
-        val widgetTitle = activeInfo?.let { runCatching { it.loadLabel(activity.packageManager) }.getOrNull() } ?: "Widget"
+        val widgetTitle = activeInfo?.let { runCatching { it.loadLabel(activity.packageManager) }.getOrNull() }
+            ?: widgetItem.pendingRestoreProviders.firstOrNull()?.label?.takeIf { it.isNotBlank() }
+            ?: "Widget"
+        val pendingCount = widgetItem.pendingRestoreProviders.size
 
         OrbitUi.createBottomSheet(
             context = activity,
             palette = palette,
             title = widgetTitle,
             subtitle = "Screen ${pageIndex + 1} • ${widgetItem.colSpan}×${widgetItem.rowSpan}" +
-                if (widgetItem.widgetIds.size > 1) " • Stack (${widgetItem.widgetIds.size})" else ""
+                if (widgetItem.widgetIds.size > 1) " • Stack (${widgetItem.widgetIds.size})" else "" +
+                if (pendingCount > 0) " • $pendingCount pending restore" else ""
         ) { sheet, col ->
             val quickBar = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -510,6 +722,16 @@ internal class LauncherWidgetCoordinator(
             )
 
             val extraRows = ArrayList<Pair<Triple<Int, String, String?>, () -> Unit>>()
+            if (pendingCount > 0) {
+                extraRows += Triple(
+                    R.drawable.ic_widgets,
+                    if (pendingCount == 1) "Restore Pending Widget" else "Restore Pending Widgets ($pendingCount)",
+                    "Reconnect backed-up widget provider in this slot"
+                ) to {
+                    sheet.dismiss()
+                    restorePendingWidgetItem(pageIndex, widgetItem)
+                }
+            }
             if (activeId != null && activeInfo?.configure != null) {
                 extraRows += Triple(R.drawable.ic_tune, "Configure Widget", "Adjust widget settings") to {
                     sheet.dismiss()
