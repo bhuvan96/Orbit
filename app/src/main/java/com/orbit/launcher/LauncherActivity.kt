@@ -151,7 +151,6 @@ class LauncherActivity : AppCompatActivity() {
     private var updateBannerTag: String? = null
     private var lastExclusionRects: List<Rect>? = null
     private var pendingGestureExclusionRunnable: Runnable? = null
-    private var pendingClipboardRunnable: Runnable? = null
     private var pendingStartFrameCallback: Choreographer.FrameCallback? = null
     private var pendingPostFrameStartRunnable: Runnable? = null
     private var pendingScreenshotCheckRunnable: Runnable? = null
@@ -878,18 +877,6 @@ class LauncherActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         homeIntentReturnPolicy.onWindowFocusChanged(hasFocus, SystemClock.uptimeMillis())
-        pendingClipboardRunnable?.let { rootFrame.removeCallbacks(it) }
-        pendingClipboardRunnable = null
-        if (hasFocus) {
-            val runnable = Runnable {
-                pendingClipboardRunnable = null
-                if (!isFinishing && !isDestroyed && hasWindowFocus()) {
-                    graph.clipboardVault.captureFromClipboard(this)
-                }
-            }
-            pendingClipboardRunnable = runnable
-            rootFrame.postDelayed(runnable, HOME_SETTLE_DELAY_MS)
-        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1089,8 +1076,6 @@ class LauncherActivity : AppCompatActivity() {
         if (!::rootFrame.isInitialized) return
         pendingGestureExclusionRunnable?.let { rootFrame.removeCallbacks(it) }
         pendingGestureExclusionRunnable = null
-        pendingClipboardRunnable?.let { rootFrame.removeCallbacks(it) }
-        pendingClipboardRunnable = null
     }
 
     private fun schedulePostFirstFrameActivation() {

@@ -27,7 +27,13 @@ data class EdgeHandleConfig(
     val heightDp: Int,
     val opacityPercent: Int,
     val hideInLandscape: Boolean,
-    val pinnedApps: List<String>
+    val pinnedApps: List<String>,
+    val cmdTabEnabled: Boolean = true
+)
+
+data class CmdTabResolution(
+    val activeForeground: String?,
+    val targetPackage: String?
 )
 
 /**
@@ -117,6 +123,12 @@ object EdgeFlickPolicy {
             EdgeSide.LEFT -> dxPx
         }
         val upward = -dyPx
+        if (cmdTabEnabled &&
+            upward >= minFlickPx * 0.80f &&
+            upward > abs(inward) * 1.10f
+        ) {
+            return EdgeHandleGesture.CMD_TAB_PREVIOUS
+        }
         val clampedInward = inward.coerceAtLeast(0f)
         val clampedUpward = upward.coerceAtLeast(0f)
         val travelSq = clampedInward * clampedInward + clampedUpward * clampedUpward
@@ -139,6 +151,49 @@ object EdgeFlickPolicy {
             return EdgeHandleGesture.OPEN_PANEL
         }
         return EdgeHandleGesture.NONE
+    }
+
+    fun resolveCmdTabTarget(
+        accessibilityPkg: String?,
+        accessibilityMs: Long,
+        usageTimelineLatestPkg: String?,
+        usageTimelineLatestMs: Long,
+        trackerCurrentPkg: String?,
+        trackerPreviousPkg: String?,
+        usageOrderedRecentsMostRecentFirst: List<String>,
+        storeRecentPackagesMostRecentFirst: List<String>
+    ): CmdTabResolution {
+        val aPkg = accessibilityPkg?.trim()?.takeIf { it.isNotEmpty() }
+        val uPkg = usageTimelineLatestPkg?.trim()?.takeIf { it.isNotEmpty() }
+        val tCurr = trackerCurrentPkg?.trim()?.takeIf { it.isNotEmpty() }
+        val tPrev = trackerPreviousPkg?.trim()?.takeIf { it.isNotEmpty() }
+
+        val activeFg = when {
+            aPkg != null && uPkg != null -> if (usageTimelineLatestMs > accessibilityMs) uPkg else aPkg
+            else -> uPkg ?: aPkg ?: tCurr ?: usageOrderedRecentsMostRecentFirst.firstOrNull { it.isNotBlank() }?.trim()
+        }
+
+        val targetPkg = tPrev?.takeIf { it != activeFg }
+            ?: tCurr?.takeIf { it != activeFg }
+            ?: usageOrderedRecentsMostRecentFirst.asSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() && it != activeFg }
+            ?: if (activeFg != null) {
+                storeRecentPackagesMostRecentFirst.asSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.isNotEmpty() && it != activeFg }
+            } else {
+                storeRecentPackagesMostRecentFirst.asSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .elementAtOrNull(1)
+            }
+
+        return CmdTabResolution(
+            activeForeground = activeFg,
+            targetPackage = targetPkg
+        )
     }
 
     fun selectFreshOtp(

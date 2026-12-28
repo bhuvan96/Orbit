@@ -125,6 +125,47 @@ class AppSwitchTracker {
     }
 
     @Synchronized
+    fun lastTwoPackages(hiddenApps: Set<String>): Pair<String?, String?> {
+        val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
+        val curr = currentApp?.takeIf { it.isNotBlank() && it !in hiddenPkgs }
+        val prev = previousApp?.takeIf { it.isNotBlank() && it !in hiddenPkgs && it != curr }
+        return curr to prev
+    }
+
+    /**
+     * Populates [previousApp] from a descending recents list (e.g. 24h UsageStats fallback)
+     * without modifying [lastEventTimestampMs] or bounce-detection [history].
+     */
+    @Synchronized
+    fun backfillPreviousAppIfMissing(
+        recentMostRecentFirst: List<String>,
+        activeForeground: String?,
+        orbitPackage: String,
+        hiddenApps: Set<String>
+    ) {
+        val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
+        val effectiveCurrent = activeForeground?.trim()?.takeIf {
+            it.isNotEmpty() && it != orbitPackage && it !in hiddenPkgs
+        } ?: currentApp?.takeIf { it.isNotBlank() && it !in hiddenPkgs }
+        if (currentApp == null && effectiveCurrent != null) {
+            currentApp = effectiveCurrent
+        }
+        if (previousApp.isNullOrBlank() || previousApp == effectiveCurrent || previousApp in hiddenPkgs) {
+            val candidate = recentMostRecentFirst.asSequence()
+                .map { it.trim() }
+                .firstOrNull { pkg ->
+                    pkg.isNotEmpty() &&
+                        pkg != orbitPackage &&
+                        pkg != effectiveCurrent &&
+                        pkg !in hiddenPkgs
+                }
+            if (candidate != null) {
+                previousApp = candidate
+            }
+        }
+    }
+
+    @Synchronized
     fun activeSplitSuggestion(
         currentForegroundPackage: String?,
         hiddenApps: Set<String>,

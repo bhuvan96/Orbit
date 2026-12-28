@@ -176,7 +176,8 @@ class OrbitApp : Application() {
                             heightDp = p.edgeFlickHeightDp,
                             opacityPercent = p.edgeFlickOpacityPercent,
                             hideInLandscape = p.edgeFlickHideInLandscape,
-                            pinnedApps = p.edgeFlickPinnedApps
+                            pinnedApps = p.edgeFlickPinnedApps,
+                            cmdTabEnabled = p.edgeFlickCmdTabEnabled
                         )
                     }.distinctUntilChanged()
                         .collect { g.edgeFlickController.syncState(previewPulse = false) }

@@ -264,7 +264,7 @@ class EdgeFlickHandleView(
                         side = currentSide,
                         dxPx = dx,
                         dyPx = dy,
-                        minFlickPx = minFlickPx * 0.80f,
+                        minFlickPx = minFlickPx * 0.72f,
                         cmdTabEnabled = cmdTabEnabled
                     )
                 } else {

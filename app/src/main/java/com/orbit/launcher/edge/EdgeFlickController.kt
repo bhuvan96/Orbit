@@ -79,17 +79,26 @@ class EdgeFlickController(
     @Volatile
     private var currentForegroundPackage: String? = null
 
+    @Volatile
+    private var lastSwitchableForegroundPackage: String? = null
+
+    @Volatile
+    private var lastSwitchableForegroundMs: Long = 0L
+
     private var receiverRegistered: Boolean = false
     private var foregroundObserverRegistered: Boolean = false
     private var pendingUnlockResyncRunnable: Runnable? = null
     private var unlockResyncAttempt: Int = 0
 
     private val foregroundObserver: (String) -> Unit = { pkg ->
+        val nowMs = System.currentTimeMillis()
         currentForegroundPackage = pkg
         if (isSwitchableAppPackage(pkg)) {
+            lastSwitchableForegroundPackage = pkg
+            lastSwitchableForegroundMs = nowMs
             appSwitchTracker.recordForeground(
                 packageName = pkg,
-                nowMs = System.currentTimeMillis(),
+                nowMs = nowMs,
                 orbitPackage = appContext.packageName,
                 hiddenApps = graph.store.prefs.value.hiddenApps
             )
@@ -185,7 +194,7 @@ class EdgeFlickController(
             hideInLandscape = prefs.edgeFlickHideInLandscape
         )
 
-        val desiredWidth = appContext.dp(18 + curvedInsetDp)
+        val desiredWidth = appContext.dp(22 + curvedInsetDp)
         val desiredHeight = appContext.dp(EdgeFlickPolicy.clampHeightDp(prefs.edgeFlickHeightDp))
         val desiredGravity = Gravity.TOP or
             if (prefs.edgeFlickSide == EdgeSide.RIGHT) Gravity.END else Gravity.START
@@ -399,29 +408,29 @@ class EdgeFlickController(
         if (!prefs.edgeFlickCmdTabEnabled) return
 
         val nowMs = System.currentTimeMillis()
-        hydrateSwitchTrackerFromUsageIfNeeded(nowMs)
+        val usage = hydrateSwitchTrackerFromUsageIfNeeded(nowMs, forceRefresh = true)
 
         val hiddenApps = prefs.hiddenApps
         val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
-        val activeFg = if (OrbitAccessibilityService.isRunning()) {
-            currentForegroundPackage ?: appSwitchTracker.currentAppPackage(hiddenApps)
-        } else {
-            appSwitchTracker.currentAppPackage(hiddenApps) ?: currentForegroundPackage
-        }
+        val (trackerCurr, trackerPrev) = appSwitchTracker.lastTwoPackages(hiddenApps)
+        val storeRecentPkgs = graph.store.recentLaunches.value
+            .asSequence()
+            .filter { it !in hiddenApps }
+            .map { it.substringBefore('/').substringBefore('|').trim() }
+            .filter { pkg -> isSwitchableAppPackage(pkg) && pkg !in hiddenPkgs }
+            .toList()
 
-        var targetPkg = appSwitchTracker.previousAppPackage(activeFg, hiddenApps)
-        if (targetPkg == null && !activeFg.isNullOrBlank()) {
-            targetPkg = graph.store.recentLaunches.value
-                .asSequence()
-                .filter { it !in hiddenApps }
-                .map { it.substringBefore('/').substringBefore('|').trim() }
-                .firstOrNull { pkg ->
-                    pkg.isNotEmpty() &&
-                        pkg != appContext.packageName &&
-                        pkg != activeFg &&
-                        pkg !in hiddenPkgs
-                }
-        }
+        val resolution = EdgeFlickPolicy.resolveCmdTabTarget(
+            accessibilityPkg = lastSwitchableForegroundPackage?.takeIf { it !in hiddenPkgs },
+            accessibilityMs = lastSwitchableForegroundMs,
+            usageTimelineLatestPkg = usage.latestTimelinePkg,
+            usageTimelineLatestMs = usage.latestTimelineMs,
+            trackerCurrentPkg = trackerCurr,
+            trackerPreviousPkg = trackerPrev,
+            usageOrderedRecentsMostRecentFirst = usage.orderedRecentsMostRecentFirst,
+            storeRecentPackagesMostRecentFirst = storeRecentPkgs
+        )
+        val targetPkg = resolution.targetPackage
 
         if (targetPkg == null) {
             val msg = if (!UsageAccessSource.hasPermission(appContext)) {
@@ -438,13 +447,27 @@ class EdgeFlickController(
         }
 
         val entry = findLaunchEntry(targetPkg, hiddenApps)
-        if (entry != null) {
-            graph.appLauncher.launch(entry, sourceView = null)
+        val switched = if (entry != null) {
+            graph.appLauncher.launchFromOverlay(entry)
         } else {
-            val launchIntent = appContext.packageManager.getLaunchIntentForPackage(targetPkg)
-            if (launchIntent == null || !graph.appLauncher.safeStartIntent(launchIntent)) {
-                Toast.makeText(appContext, R.string.ws_unable_to_switch_to_previous_app, Toast.LENGTH_SHORT).show()
+            val launchIntent = appContext.packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
+            launchIntent != null && graph.appLauncher.safeStartIntent(launchIntent)
+        }
+
+        if (switched) {
+            appSwitchTracker.recordForeground(
+                packageName = targetPkg,
+                nowMs = nowMs,
+                orbitPackage = appContext.packageName,
+                hiddenApps = hiddenApps
+            )
+            currentForegroundPackage = targetPkg
+            lastSwitchableForegroundPackage = targetPkg
+            lastSwitchableForegroundMs = nowMs
+        } else {
+            Toast.makeText(appContext, R.string.ws_unable_to_switch_to_previous_app, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -710,6 +733,9 @@ class EdgeFlickController(
         pinCardOverlay = null
         multiPasteOverlay?.dismiss(immediate = true)
         multiPasteOverlay = null
+        currentForegroundPackage = null
+        lastSwitchableForegroundPackage = null
+        lastSwitchableForegroundMs = 0L
         appSwitchTracker.clear()
         handleView?.let { v ->
             runCatching { windowManager?.removeViewImmediate(v) }
@@ -745,9 +771,12 @@ class EdgeFlickController(
             currentForegroundPackage = OrbitAccessibilityService.currentForegroundPackage()
             currentForegroundPackage?.let { pkg ->
                 if (isSwitchableAppPackage(pkg)) {
+                    val nowMs = System.currentTimeMillis()
+                    lastSwitchableForegroundPackage = pkg
+                    lastSwitchableForegroundMs = nowMs
                     appSwitchTracker.recordForeground(
                         packageName = pkg,
-                        nowMs = System.currentTimeMillis(),
+                        nowMs = nowMs,
                         orbitPackage = appContext.packageName,
                         hiddenApps = graph.store.prefs.value.hiddenApps
                     )
@@ -779,24 +808,35 @@ class EdgeFlickController(
         return appContext.packageManager.getLaunchIntentForPackage(clean) != null
     }
 
-    private fun hydrateSwitchTrackerFromUsageIfNeeded(nowMs: Long = System.currentTimeMillis()) {
+    private data class UsageHydrationSnapshot(
+        val latestTimelinePkg: String? = null,
+        val latestTimelineMs: Long = 0L,
+        val orderedRecentsMostRecentFirst: List<String> = emptyList()
+    )
+
+    private fun hydrateSwitchTrackerFromUsageIfNeeded(
+        nowMs: Long = System.currentTimeMillis(),
+        forceRefresh: Boolean = false
+    ): UsageHydrationSnapshot {
         val hiddenApps = graph.store.prefs.value.hiddenApps
+        val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
         val accessibilityRunning = OrbitAccessibilityService.isRunning()
-        if (accessibilityRunning &&
-            appSwitchTracker.previousAppPackage(currentForegroundPackage, hiddenApps) != null
+        if (!forceRefresh &&
+            accessibilityRunning &&
+            appSwitchTracker.previousAppPackage(lastSwitchableForegroundPackage, hiddenApps) != null
         ) {
-            return
+            return UsageHydrationSnapshot()
         }
-        if (!UsageAccessSource.hasPermission(appContext)) return
+        if (!UsageAccessSource.hasPermission(appContext)) return UsageHydrationSnapshot()
 
         val timeline = UsageAccessSource.getRecentResumeTimeline(
             context = appContext,
             ownPackage = appContext.packageName,
-            lookbackMs = 60L * 60L * 1000L,
+            lookbackMs = 2L * 60L * 60L * 1000L,
             nowMs = nowMs
         )
             .asSequence()
-            .filter { isSwitchableAppPackage(it.packageName) }
+            .filter { isSwitchableAppPackage(it.packageName) && it.packageName !in hiddenPkgs }
             .map { it.packageName to it.timestampMs }
             .toList()
 
@@ -809,37 +849,54 @@ class EdgeFlickController(
             )
         }
 
+        val orderedRecents = LinkedHashSet<String>()
+        for (i in timeline.lastIndex downTo 0) {
+            orderedRecents.add(timeline[i].first)
+        }
+        val latestTimeline = timeline.maxByOrNull { it.second }
+
         val currentHydrated = appSwitchTracker.currentAppPackage(hiddenApps)
-        if (appSwitchTracker.previousAppPackage(currentHydrated ?: currentForegroundPackage, hiddenApps) == null) {
-            val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
-            val fallbackPairs = UsageAccessSource.getRecentForegroundEntries(
+        val activeForFallback = latestTimeline?.first
+            ?: lastSwitchableForegroundPackage?.takeIf { it !in hiddenPkgs }
+            ?: currentHydrated
+        if (orderedRecents.size < 2 || appSwitchTracker.previousAppPackage(activeForFallback, hiddenApps) == null) {
+            val fallbackEntries = UsageAccessSource.getRecentForegroundEntries(
                 context = appContext,
                 ownPackage = appContext.packageName,
                 nowMs = nowMs,
-                limit = 10,
+                limit = 12,
                 force = true
             )
                 .asSequence()
                 .filter { isSwitchableAppPackage(it.packageName) && it.packageName !in hiddenPkgs }
-                .take(2)
                 .toList()
-                .asReversed()
-                .map { it.packageName to it.lastForegroundMs }
-            if (fallbackPairs.isNotEmpty()) {
-                appSwitchTracker.syncFromTimeline(
-                    events = fallbackPairs,
-                    nowMs = nowMs,
+            for (entry in fallbackEntries) {
+                orderedRecents.add(entry.packageName)
+            }
+            if (orderedRecents.isNotEmpty()) {
+                appSwitchTracker.backfillPreviousAppIfMissing(
+                    recentMostRecentFirst = orderedRecents.toList(),
+                    activeForeground = activeForFallback,
                     orbitPackage = appContext.packageName,
                     hiddenApps = hiddenApps
                 )
             }
         }
 
-        if (!accessibilityRunning || currentForegroundPackage == null) {
-            appSwitchTracker.currentAppPackage(hiddenApps)?.let { hydratedCurrent ->
-                currentForegroundPackage = hydratedCurrent
+        if (!accessibilityRunning || lastSwitchableForegroundPackage == null) {
+            val fallbackCurrent = latestTimeline?.first ?: appSwitchTracker.currentAppPackage(hiddenApps)
+            if (fallbackCurrent != null) {
+                currentForegroundPackage = fallbackCurrent
+                lastSwitchableForegroundPackage = fallbackCurrent
+                lastSwitchableForegroundMs = latestTimeline?.second ?: nowMs
             }
         }
+
+        return UsageHydrationSnapshot(
+            latestTimelinePkg = latestTimeline?.first,
+            latestTimelineMs = latestTimeline?.second ?: 0L,
+            orderedRecentsMostRecentFirst = orderedRecents.toList()
+        )
     }
 
     private fun isPrivacyHiddenNow(): Boolean {
@@ -940,10 +997,8 @@ class EdgeFlickController(
         private val UNLOCK_RESYNC_DELAYS_MS = longArrayOf(180L, 450L)
 
         private val NON_SWITCHABLE_SYSTEM_PACKAGES = setOf(
-            "com.google.android.apps.nexuslauncher",
-            "com.android.launcher3",
             "com.android.systemui",
             "android"
-        )
+        ) + OrbitAccessibilityService.SYSTEM_LAUNCHER_RECENTS_PACKAGES
     }
 }

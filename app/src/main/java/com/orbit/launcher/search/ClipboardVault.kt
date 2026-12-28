@@ -30,19 +30,30 @@ class ClipboardVault(private val maxItems: Int = 8) {
 
     private val entries = ArrayList<ClipboardItem>(maxItems)
     private var seq = 0L
+    private var lastCapturedClipTimestamp: Long = 0L
     private val _latestItem = MutableStateFlow<ClipboardItem?>(null)
     val latestItem: StateFlow<ClipboardItem?> = _latestItem.asStateFlow()
 
     @Synchronized
-    fun captureFromClipboard(context: Context, nowMs: Long = System.currentTimeMillis()) {
-        val cm = context.getSystemService(ClipboardManager::class.java) ?: return
-        val desc = cm.primaryClipDescription
-        if (desc != null && isSensitiveClip(desc)) return
-        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return
-        if (clip.itemCount <= 0) return
+    fun captureFromClipboard(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return false
+        val desc = runCatching { cm.primaryClipDescription }.getOrNull() ?: return false
+        if (isSensitiveClip(desc) || !isTextClip(desc)) return false
+        val clipTimestamp = desc.timestamp
+        if (clipTimestamp > 0L && clipTimestamp == lastCapturedClipTimestamp) return false
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return false
+        if (clipTimestamp > 0L) {
+            lastCapturedClipTimestamp = clipTimestamp
+        }
+        if (clip.itemCount <= 0) return false
         val text = clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
         recordText(text, nowMs)
+        return text.length in 2..280
     }
+
+    private fun isTextClip(desc: ClipDescription): Boolean =
+        desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+            desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
 
     @Synchronized
     fun recordText(rawText: String, nowMs: Long = System.currentTimeMillis()) {

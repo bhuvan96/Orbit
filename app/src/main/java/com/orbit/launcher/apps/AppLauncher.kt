@@ -15,6 +15,7 @@ import android.view.View
 import android.widget.Toast
 import com.orbit.launcher.core.OrbitLog
 import com.orbit.launcher.core.OrbitStore
+import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.core.WorkspaceItem
 
 /**
@@ -31,7 +32,7 @@ class AppLauncher(
     fun launch(entry: AppEntry, sourceView: View? = null) {
         val options = sourceView?.let {
             ActivityOptions.makeClipRevealAnimation(it, 0, 0, it.width, it.height).toBundle()
-        }
+        } ?: PlatformCapabilities.createBalSenderOptionsBundle()
         val launched = OrbitLog.runLogged(TAG, "launch") {
             val user = entry.user ?: Process.myUserHandle()
             launcherApps?.startMainActivity(entry.componentName, user, null, options)
@@ -43,6 +44,46 @@ class AppLauncher(
         } else {
             Toast.makeText(context, "Unable to open ${entry.label}", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /**
+     * Launches or resumes [entry] from a `TYPE_APPLICATION_OVERLAY` context (Edge Flick / Cmd+Tab),
+     * opting into sender-side Background Activity Launch (BAL) options on Android 14–16+.
+     */
+    fun launchFromOverlay(entry: AppEntry): Boolean {
+        val balOptions = PlatformCapabilities.createBalSenderOptionsBundle()
+        val myUser = Process.myUserHandle()
+        val user = entry.user ?: myUser
+        val launched = if (user == myUser) {
+            val mainIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                component = entry.componentName
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            val directOk = OrbitLog.runLogged(TAG, "launchFromOverlay.startActivity") {
+                context.startActivity(mainIntent, balOptions)
+                true
+            }.getOrDefault(false)
+            if (directOk) {
+                true
+            } else {
+                OrbitLog.runLogged(TAG, "launchFromOverlay.launcherApps") {
+                    val la = launcherApps ?: return@runLogged false
+                    la.startMainActivity(entry.componentName, user, null, balOptions)
+                    true
+                }.getOrDefault(false)
+            }
+        } else {
+            OrbitLog.runLogged(TAG, "launchFromOverlay.crossProfile") {
+                val la = launcherApps ?: return@runLogged false
+                la.startMainActivity(entry.componentName, user, null, balOptions)
+                true
+            }.getOrDefault(false)
+        }
+        if (launched) {
+            store.recordLaunch(entry.key, audioConnected = isAudioConnectedProvider())
+        }
+        return launched
     }
 
     fun recordLaunch(entry: AppEntry) {
@@ -154,7 +195,7 @@ class AppLauncher(
             if (intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK == 0) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            context.startActivity(intent, PlatformCapabilities.createBalSenderOptionsBundle())
             true
         }.getOrDefault(false)
     }

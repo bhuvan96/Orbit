@@ -11,6 +11,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import com.orbit.launcher.core.UsageAccessSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,9 +26,13 @@ class OrbitAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingGestureComplete: ((Boolean) -> Unit)? = null
+    private var hasStandaloneGeminiCached: Boolean? = null
+    private var lastBardForegroundMs: Long = 0L
 
     override fun onServiceConnected() {
         instance = this
+        hasStandaloneGeminiCached = null
+        lastBardForegroundMs = 0L
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -35,11 +40,31 @@ class OrbitAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString()?.trim().orEmpty()
         val cls = event.className?.toString()?.trim().orEmpty()
         if (shouldIgnoreWindowStateEvent(pkg, cls, packageName)) return
-        if (_foregroundPackage.value != pkg) {
-            _foregroundPackage.value = pkg
-            foregroundListener?.invoke(pkg)
+
+        val nowMs = System.currentTimeMillis()
+        val mapGemini = hasStandaloneGeminiCached ?: runCatching {
+            packageManager.getLaunchIntentForPackage(UsageAccessSource.GEMINI_APP_PACKAGE) != null
+        }.getOrDefault(false).also { hasStandaloneGeminiCached = it }
+
+        if (pkg == UsageAccessSource.GEMINI_APP_PACKAGE) {
+            lastBardForegroundMs = nowMs
+        }
+        val effectivePkg = resolveEffectiveForegroundPackage(
+            packageName = pkg,
+            className = cls,
+            mapGeminiToStandalone = mapGemini,
+            lastBardForegroundMs = lastBardForegroundMs,
+            nowMs = nowMs
+        )
+        if (effectivePkg != UsageAccessSource.GEMINI_APP_PACKAGE) {
+            lastBardForegroundMs = 0L
+        }
+
+        if (_foregroundPackage.value != effectivePkg) {
+            _foregroundPackage.value = effectivePkg
+            foregroundListener?.invoke(effectivePkg)
             for (observer in foregroundObservers) {
-                observer.invoke(pkg)
+                observer.invoke(effectivePkg)
             }
         }
     }
@@ -49,6 +74,8 @@ class OrbitAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         finishPendingGesture(false)
+        hasStandaloneGeminiCached = null
+        lastBardForegroundMs = 0L
         _foregroundPackage.value = null
         if (instance === this) instance = null
         super.onDestroy()
@@ -196,6 +223,25 @@ class OrbitAccessibilityService : AccessibilityService() {
                 }
             }
             return false
+        }
+
+        internal fun resolveEffectiveForegroundPackage(
+            packageName: String,
+            className: String,
+            mapGeminiToStandalone: Boolean,
+            lastBardForegroundMs: Long,
+            nowMs: Long
+        ): String {
+            if (mapGeminiToStandalone && packageName == UsageAccessSource.GOOGLE_APP_PACKAGE) {
+                val explicitSearch = UsageAccessSource.isExplicitGoogleSearchActivity(className)
+                val explicitGemini = UsageAccessSource.isHostedGeminiActivity(className)
+                val fromHandoff = lastBardForegroundMs > 0L &&
+                    (nowMs - lastBardForegroundMs) in 0L..UsageAccessSource.GEMINI_HANDOFF_WINDOW_MS
+                if (!explicitSearch && (explicitGemini || fromHandoff)) {
+                    return UsageAccessSource.GEMINI_APP_PACKAGE
+                }
+            }
+            return packageName
         }
 
         @Volatile

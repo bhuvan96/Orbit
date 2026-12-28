@@ -506,7 +506,6 @@ class EdgePanelOverlay(
         isAttached = true
         isDismissing = false
 
-        graph.clipboardVault.captureFromClipboard(appContext)
         clipboardQueueView.refresh(themedCtx, palette)
 
         ViewCompat.requestApplyInsets(root)
@@ -573,7 +572,7 @@ class EdgePanelOverlay(
                 },
                 onLaunchApp = { entry, _ ->
                     dismiss(immediate = true)
-                    graph.appLauncher.launch(entry, sourceView = null)
+                    graph.appLauncher.launchFromOverlay(entry)
                 },
                 onExecuteTimerCommand = { cmd ->
                     val msg = graph.focusTimer.execute(cmd)
@@ -652,7 +651,7 @@ class EdgePanelOverlay(
                 currentForegroundPackage = currentForegroundPackage,
                 onLaunchApp = { app ->
                     dismiss(immediate = true)
-                    graph.appLauncher.launch(app, sourceView = null)
+                    graph.appLauncher.launchFromOverlay(app)
                 }
             ),
             bottomGapLp()
