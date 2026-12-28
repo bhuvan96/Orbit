@@ -69,6 +69,7 @@ interface SettingsHost {
     fun syncIconPipelineStyle()
     fun requestDefaultHome()
     fun requestPermissions(permissions: Array<String>)
+    fun requestLocationPermissionForWeather()
     fun launchExportBackup(suggestedName: String = "orbit-backup.orbit.json")
     fun launchImportBackup()
     fun launchRestorePendingWidgets()

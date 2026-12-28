@@ -151,6 +151,8 @@ class LauncherActivity : AppCompatActivity() {
     private var updateBannerTag: String? = null
     private var lastExclusionRects: List<Rect>? = null
     private var pendingGestureExclusionRunnable: Runnable? = null
+    private var pendingApplyHomeInsetsRunnable: Runnable? = null
+    private var pendingApplyHomeInsetsForce: Boolean = false
     private var pendingStartFrameCallback: Choreographer.FrameCallback? = null
     private var pendingPostFrameStartRunnable: Runnable? = null
     private var pendingScreenshotCheckRunnable: Runnable? = null
@@ -362,7 +364,7 @@ class LauncherActivity : AppCompatActivity() {
                     editBottomChromeHeight = v.height
                     changed = true
                 }
-                if (changed) applyHomeInsetsToAll()
+                if (changed) scheduleApplyHomeInsetsToAll()
             }
         }
 
@@ -655,7 +657,11 @@ class LauncherActivity : AppCompatActivity() {
         rootFrame.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (r - l != oldR - oldL || b - t != oldB - oldT) {
                 if (editBatchController.hasActiveEditMode()) {
-                    pagerController.applyEditCarouselMode(true)
+                    rootFrame.post {
+                        if (!isFinishing && !isDestroyed && editBatchController.hasActiveEditMode()) {
+                            pagerController.applyEditCarouselMode(true)
+                        }
+                    }
                 }
                 updateHomeGestureExclusion()
             }
@@ -753,6 +759,20 @@ class LauncherActivity : AppCompatActivity() {
     private fun computeEditBottomReservedPx(): Int =
         maxOf(editBottomChromeHeight, lastBottomInset + dp(138)) + dp(14)
 
+    private fun scheduleApplyHomeInsetsToAll(force: Boolean = false) {
+        if (!::rootFrame.isInitialized) return
+        if (force) pendingApplyHomeInsetsForce = true
+        if (pendingApplyHomeInsetsRunnable != null) return
+        val runnable = Runnable {
+            pendingApplyHomeInsetsRunnable = null
+            val forceNow = pendingApplyHomeInsetsForce
+            pendingApplyHomeInsetsForce = false
+            if (!isFinishing && !isDestroyed) applyHomeInsetsToAll(force = forceNow)
+        }
+        pendingApplyHomeInsetsRunnable = runnable
+        rootFrame.post(runnable)
+    }
+
     private fun applyHomeInsetsToAll(force: Boolean = false) {
         val reservedBottom = maxOf(bottomChromeHeight, lastBottomInset + dp(164)) + dp(22)
         val editBottomReserved = computeEditBottomReservedPx()
@@ -812,6 +832,9 @@ class LauncherActivity : AppCompatActivity() {
         if (::overlayCoordinator.isInitialized) overlayCoordinator.onResumeSync()
         refreshDefaultHomeBanner()
         refreshUpdateBanner()
+        if (lastTopInset == 0 && lastBottomInset == 0 && ::rootFrame.isInitialized) {
+            ViewCompat.requestApplyInsets(rootFrame)
+        }
         scheduleDeferredHomeGestureExclusion()
     }
 
@@ -866,6 +889,11 @@ class LauncherActivity : AppCompatActivity() {
     override fun onDestroy() {
         cancelPendingHomeSettleCallbacks()
         cancelPendingPostFrameActivation()
+        pendingApplyHomeInsetsRunnable?.let {
+            if (::rootFrame.isInitialized) rootFrame.removeCallbacks(it)
+        }
+        pendingApplyHomeInsetsRunnable = null
+        pendingApplyHomeInsetsForce = false
         smartStackController.cancelPending()
         unregisterWallpaperColors?.invoke()
         unregisterWallpaperColors = null

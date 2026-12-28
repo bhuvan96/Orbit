@@ -20,7 +20,9 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -97,6 +99,9 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     private lateinit var pendingWidgetRestoreFlow: com.orbit.launcher.widgets.PendingWidgetRestoreFlow
     private var pendingInstallApkPath: String? = null
     private var pendingOpenUpdatesSheet: Boolean = false
+    private var lastRequestedPermissions: Array<String> = emptyArray()
+    private var lastRequestedHadRationale: Boolean = false
+    private var pendingEnablePassiveLocationOnGrant: Boolean = false
 
     private val unknownSourcesLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -161,16 +166,56 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { grants ->
         graph.smartspace.refreshPermissions()
         graph.screenshotWatcher.start()
+        val requested = lastRequestedPermissions
+        val hadRationaleBefore = lastRequestedHadRationale
+        lastRequestedPermissions = emptyArray()
+        lastRequestedHadRationale = false
+
+        val locationWasRequested = requested.any {
+            it == Manifest.permission.ACCESS_COARSE_LOCATION || it == Manifest.permission.ACCESS_FINE_LOCATION
+        }
         val prefs = graph.store.prefs.value
         val hasLocation = SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ||
             SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-        if (hasLocation && (prefs.passiveLocationEnabled || (prefs.onlineFeaturesEnabled && prefs.onlineWeatherEnabled))) {
-            lifecycleScope.launch {
-                graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
-                rebuildUi()
+
+        if (hasLocation) {
+            val shouldEnablePassive = pendingEnablePassiveLocationOnGrant ||
+                (locationWasRequested && prefs.onlineFeaturesEnabled && prefs.onlineWeatherEnabled && prefs.manualWeatherLat == null)
+            pendingEnablePassiveLocationOnGrant = false
+            if (shouldEnablePassive) {
+                graph.store.updatePrefs { current ->
+                    current.copy(
+                        onlineFeaturesEnabled = true,
+                        onlineWeatherEnabled = true,
+                        passiveLocationEnabled = true
+                    )
+                }
+            }
+            val updated = graph.store.prefs.value
+            if (updated.onlineFeaturesEnabled && updated.onlineWeatherEnabled &&
+                (updated.passiveLocationEnabled || updated.manualWeatherLat != null)
+            ) {
+                graph.onlineFeaturesEngine.clearWeatherFailureBackoff()
+                graph.onlineFeaturesEngine.requestWeatherRefreshAsync(graph.processScope, force = true)
+            }
+        } else {
+            val denied = grants.filterValues { !it }.keys
+            if (denied.isNotEmpty() &&
+                !hadRationaleBefore &&
+                denied.none { ActivityCompat.shouldShowRequestPermissionRationale(this, it) }
+            ) {
+                val label = if (locationWasRequested) "Location" else "this permission"
+                Toast.makeText(
+                    this,
+                    "Allow $label in App Settings → Permissions",
+                    Toast.LENGTH_LONG
+                ).show()
+                openAppDetailsSettings()
+            } else if (locationWasRequested) {
+                pendingEnablePassiveLocationOnGrant = false
             }
         }
         rebuildUi()
@@ -403,9 +448,25 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
         ViewCompat.requestApplyInsets(rootContainer)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                graph.appUpdateEngine.state.collect {
-                    if (currentPage == SettingsPage.HUB || currentPage == SettingsPage.BACKUP) {
-                        rebuildUi()
+                launch {
+                    graph.appUpdateEngine.state.collect {
+                        if (currentPage == SettingsPage.HUB || currentPage == SettingsPage.BACKUP) {
+                            rebuildUi()
+                        }
+                    }
+                }
+                launch {
+                    graph.store.weatherCache.collect {
+                        if (currentPage == SettingsPage.PERMISSIONS) {
+                            rebuildUi()
+                        }
+                    }
+                }
+                launch {
+                    graph.onlineFeaturesEngine.weatherStatus.collect {
+                        if (currentPage == SettingsPage.PERMISSIONS) {
+                            rebuildUi()
+                        }
                     }
                 }
             }
@@ -465,6 +526,29 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
         graph.edgeFlickController.syncState()
         graph.parkedCarController.syncRegistration()
         graph.appUpdateEngine.checkIfStaleAsync(lifecycleScope)
+        val hasLocation = SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ||
+            SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+        if (hasLocation && pendingEnablePassiveLocationOnGrant) {
+            pendingEnablePassiveLocationOnGrant = false
+            graph.store.updatePrefs { current ->
+                current.copy(
+                    onlineFeaturesEnabled = true,
+                    onlineWeatherEnabled = true,
+                    passiveLocationEnabled = true
+                )
+            }
+        } else if (!hasLocation) {
+            pendingEnablePassiveLocationOnGrant = false
+        }
+        val prefsNow = graph.store.prefs.value
+        if (prefsNow.onlineFeaturesEnabled &&
+            prefsNow.onlineWeatherEnabled &&
+            graph.store.weatherCache.value == null &&
+            ((prefsNow.passiveLocationEnabled && hasLocation) || prefsNow.manualWeatherLat != null)
+        ) {
+            graph.onlineFeaturesEngine.clearWeatherFailureBackoff()
+            graph.onlineFeaturesEngine.requestWeatherRefreshAsync(graph.processScope, force = true)
+        }
         rebuildUi()
         scheduleHighlightIfPending()
     }
@@ -560,7 +644,35 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     }
 
     override fun requestPermissions(permissions: Array<String>) {
+        lastRequestedPermissions = permissions
+        lastRequestedHadRationale = permissions.any {
+            ActivityCompat.shouldShowRequestPermissionRationale(this, it)
+        }
         permissionLauncher.launch(permissions)
+    }
+
+    override fun requestLocationPermissionForWeather() {
+        pendingEnablePassiveLocationOnGrant = true
+        openWithDisclosureIfNeeded(
+            alreadyGranted = false,
+            spec = PermissionDisclosureSpec(
+                iconRes = R.drawable.ic_weather,
+                title = getString(R.string.settings_passive_location_for_weather),
+                whatItEnables = getString(R.string.settings_reads_os_cached_coarse_location_when_home_op),
+                privacyGuarantee = getString(R.string.settings_rounded_coordinates_are_used_only_on_demand),
+                ifDeclined = getString(R.string.settings_weather_continues_working_if_you_set_a_manua)
+            )
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+    }
+
+    private fun openAppDetailsSettings() {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())
+            )
+        }
     }
 
     override fun onDestroy() {

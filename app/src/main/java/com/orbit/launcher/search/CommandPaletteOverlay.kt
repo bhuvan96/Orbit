@@ -19,6 +19,8 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isEmpty
+import androidx.core.view.isGone
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -473,6 +475,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     }
 
     private fun renderClipsStrip(visible: Boolean) {
+        if (!visible && clipsCard.isGone && clipsRow.isEmpty()) return
         clipsRow.removeAllViews()
         val items = if (visible) clipboardVault?.items().orEmpty() else emptyList()
         if (items.isEmpty()) {

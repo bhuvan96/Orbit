@@ -91,6 +91,8 @@ internal class PermissionsSettingsSection(private val host: SettingsHost) {
         ui.addSectionHeader(ctx.getString(R.string.settings_online_features_passive_location_opt_in))
         val locationGranted = SettingsSystemHelper.hasPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ||
             SettingsSystemHelper.hasPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION)
+        val locationServicesOn = graph.onlineFeaturesEngine.isDeviceLocationEnabled()
+        val weatherStatus = graph.onlineFeaturesEngine.weatherStatus.value
         val cachedWeather = graph.store.weatherCache.value
         val weatherSubtitle = when {
             !prefs.onlineFeaturesEnabled -> "Enable Online Features above to fetch Open-Meteo weather"
@@ -104,8 +106,19 @@ internal class PermissionsSettingsSection(private val host: SettingsHost) {
                 val citySuffix = cachedWeather.locationLabel.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                 "Showing $tempStr$citySuffix (45m cache)"
             }
-            prefs.manualWeatherLat == null && (!prefs.passiveLocationEnabled || !locationGranted) ->
-                "Enable Passive Location or set a Manual Weather City below"
+            weatherStatus == com.orbit.launcher.core.WeatherRefreshStatus.FETCHING -> "Fetching local weather…"
+            prefs.manualWeatherLat == null && !locationGranted ->
+                "Tap Allow on Location Permission below or set a Manual Weather City"
+            prefs.manualWeatherLat == null && !prefs.passiveLocationEnabled ->
+                "Enable Passive Coarse Location or set a Manual Weather City below"
+            prefs.manualWeatherLat == null && !locationServicesOn ->
+                "Phone Location is turned off — enable Device Location or set a Manual City"
+            weatherStatus == com.orbit.launcher.core.WeatherRefreshStatus.NO_LOCATION_FIX ->
+                "Waiting for a location fix — tap Refresh below or set a Manual City"
+            weatherStatus == com.orbit.launcher.core.WeatherRefreshStatus.OFFLINE ->
+                "Offline — weather loads automatically when connected"
+            weatherStatus == com.orbit.launcher.core.WeatherRefreshStatus.NETWORK_ERROR ->
+                "Weather lookup failed — tap Refresh below to retry"
             else -> ctx.getString(R.string.settings_open_meteo_45m_cache_shown_directly_above_th)
         }
         ui.addSwitch(
@@ -127,10 +140,8 @@ internal class PermissionsSettingsSection(private val host: SettingsHost) {
                 )
             }
             if (on && graph.store.prefs.value.onlineWeatherEnabled) {
-                ctx.lifecycleScope.launch {
-                    graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
-                    host.rebuildUi()
-                }
+                graph.onlineFeaturesEngine.clearWeatherFailureBackoff()
+                graph.onlineFeaturesEngine.requestWeatherRefreshAsync(graph.processScope, force = true)
             }
             host.rebuildUi()
         }
@@ -154,10 +165,8 @@ internal class PermissionsSettingsSection(private val host: SettingsHost) {
                 )
             }
             if (on) {
-                ctx.lifecycleScope.launch {
-                    graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
-                    host.rebuildUi()
-                }
+                graph.onlineFeaturesEngine.clearWeatherFailureBackoff()
+                graph.onlineFeaturesEngine.requestWeatherRefreshAsync(graph.processScope, force = true)
             }
             host.rebuildUi()
         }
@@ -175,41 +184,84 @@ internal class PermissionsSettingsSection(private val host: SettingsHost) {
         ui.addSwitch(
             iconRes = R.drawable.ic_weather,
             title = ctx.getString(R.string.settings_passive_coarse_location),
-            subtitle = if (locationGranted) {
-                "Uses fused/network coarse location only (~1 km rounded, zero GPS wake)"
-            } else {
-                "Optional: allow coarse location for automatic local weather (never uses GPS)"
+            subtitle = when {
+                locationGranted -> "Uses fused/network coarse location only (~1 km rounded, zero GPS wake)"
+                prefs.passiveLocationEnabled -> "Location permission required — tap to allow coarse location"
+                else -> "Optional: allow coarse location for automatic local weather (never uses GPS)"
             },
-            checked = prefs.passiveLocationEnabled,
+            checked = prefs.passiveLocationEnabled && locationGranted,
             pos = OrbitUi.SegmentPos.MIDDLE
         ) { on ->
-            graph.store.updatePrefs { current ->
-                current.copy(
-                    passiveLocationEnabled = on,
-                    onlineFeaturesEnabled = if (on) true else current.onlineFeaturesEnabled,
-                    onlineWeatherEnabled = if (on) true else current.onlineWeatherEnabled
-                )
-            }
             if (on && !locationGranted) {
-                host.openWithDisclosureIfNeeded(
-                    alreadyGranted = false,
-                    spec = PermissionDisclosureSpec(
-                        iconRes = R.drawable.ic_weather,
-                        title = ctx.getString(R.string.settings_passive_location_for_weather),
-                        whatItEnables = ctx.getString(R.string.settings_reads_os_cached_coarse_location_when_home_op),
-                        privacyGuarantee = ctx.getString(R.string.settings_rounded_coordinates_are_used_only_on_demand),
-                        ifDeclined = ctx.getString(R.string.settings_weather_continues_working_if_you_set_a_manua)
+                host.rebuildUi()
+                host.requestLocationPermissionForWeather()
+            } else {
+                graph.store.updatePrefs { current ->
+                    current.copy(
+                        passiveLocationEnabled = on,
+                        onlineFeaturesEnabled = if (on) true else current.onlineFeaturesEnabled,
+                        onlineWeatherEnabled = if (on) true else current.onlineWeatherEnabled
                     )
-                ) {
-                    host.requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
                 }
-            } else if (on) {
-                ctx.lifecycleScope.launch {
-                    graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
-                    host.rebuildUi()
+                if (on) {
+                    graph.onlineFeaturesEngine.clearWeatherFailureBackoff()
+                    graph.onlineFeaturesEngine.requestWeatherRefreshAsync(graph.processScope, force = true)
                 }
+                host.rebuildUi()
             }
-            host.rebuildUi()
+        }
+        when {
+            !locationGranted -> ui.addActionRow(
+                iconRes = R.drawable.ic_pin,
+                title = "Location Permission",
+                subtitle = "Tap Allow to grant coarse location for automatic weather (zero GPS wake)",
+                chipText = "Allow",
+                chipAccent = true,
+                pos = OrbitUi.SegmentPos.MIDDLE,
+                itemId = "perm_location_access"
+            ) {
+                host.requestLocationPermissionForWeather()
+            }
+            !locationServicesOn && prefs.manualWeatherLat == null -> ui.addActionRow(
+                iconRes = R.drawable.ic_pin,
+                title = "Location Permission",
+                subtitle = "Granted, but phone Location is turned off — tap to open Location settings",
+                chipText = "Turn On",
+                chipAccent = true,
+                pos = OrbitUi.SegmentPos.MIDDLE,
+                itemId = "perm_location_access"
+            ) {
+                host.startSettingsActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            }
+            else -> ui.addActionRow(
+                iconRes = R.drawable.ic_pin,
+                title = "Location Permission",
+                subtitle = when {
+                    weatherStatus == com.orbit.launcher.core.WeatherRefreshStatus.FETCHING -> "Refreshing local weather…"
+                    cachedWeather != null -> "Granted — tap to refresh weather now"
+                    else -> "Granted — tap Refresh to load weather now"
+                },
+                chipText = when {
+                    weatherStatus == com.orbit.launcher.core.WeatherRefreshStatus.FETCHING -> "Loading…"
+                    cachedWeather != null -> "Granted"
+                    else -> "Refresh"
+                },
+                chipAccent = cachedWeather == null && weatherStatus != com.orbit.launcher.core.WeatherRefreshStatus.FETCHING,
+                pos = OrbitUi.SegmentPos.MIDDLE,
+                itemId = "perm_location_access"
+            ) {
+                if (!prefs.onlineFeaturesEnabled || !prefs.onlineWeatherEnabled || (!prefs.passiveLocationEnabled && prefs.manualWeatherLat == null)) {
+                    graph.store.updatePrefs { current ->
+                        current.copy(
+                            onlineFeaturesEnabled = true,
+                            onlineWeatherEnabled = true,
+                            passiveLocationEnabled = if (current.manualWeatherLat == null) true else current.passiveLocationEnabled
+                        )
+                    }
+                }
+                graph.onlineFeaturesEngine.clearWeatherFailureBackoff()
+                graph.onlineFeaturesEngine.requestWeatherRefreshAsync(graph.processScope, force = true)
+            }
         }
         ui.addActionRow(
             iconRes = R.drawable.ic_search,

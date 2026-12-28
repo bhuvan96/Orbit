@@ -100,6 +100,66 @@ object AppSearchRanker {
 }
 
 /**
+ * Pure Kotlin carryover policy keeping live Google Search suggestions stable across keystrokes
+ * (zero per-character empty flash) while narrowing from cache immediately when possible.
+ */
+object WebSuggestionCarryover {
+    fun extractCoreWebQuery(trimmedQuery: String): String {
+        val t = trimmedQuery.trim()
+        return when {
+            t.startsWith("?") -> t.substring(1).trim()
+            t.startsWith("g ", ignoreCase = true) -> t.substring(2).trim()
+            else -> t
+        }
+    }
+
+    fun isRelatedPrefixTransition(previousCore: String, nextCore: String): Boolean {
+        val prevLower = previousCore.trim().lowercase()
+        val nextLower = nextCore.trim().lowercase()
+        if (prevLower.length < 2 || nextLower.length < 2) return false
+        return nextLower.startsWith(prevLower) || prevLower.startsWith(nextLower)
+    }
+
+    fun selectImmediateSuggestions(
+        coreQuery: String,
+        previewSuggestions: List<SearchResult.WebSuggestion>,
+        isExactCacheHit: Boolean,
+        willFetchOnline: Boolean,
+        previousCoreQuery: String,
+        previousSuggestions: List<SearchResult.WebSuggestion>,
+        limit: Int = CommandPaletteEngine.MAX_WEB_SUGGESTIONS
+    ): List<SearchResult.WebSuggestion> {
+        if (limit <= 0) return emptyList()
+        if (isExactCacheHit) return previewSuggestions.take(limit)
+
+        val coreTrimmed = coreQuery.trim()
+        if (coreTrimmed.length >= 2) {
+            val filtered = ArrayList<SearchResult.WebSuggestion>(limit)
+            val seen = HashSet<String>(limit * 2)
+            for (s in previewSuggestions + previousSuggestions) {
+                if (s.isDirectAnswer || !s.url.isNullOrBlank()) continue
+                if (s.query.length > coreTrimmed.length && s.query.startsWith(coreTrimmed, ignoreCase = true)) {
+                    val key = s.query.lowercase()
+                    if (seen.add(key)) {
+                        filtered += s
+                        if (filtered.size >= limit) break
+                    }
+                }
+            }
+            if (filtered.isNotEmpty()) return filtered
+        }
+
+        if (willFetchOnline &&
+            previousSuggestions.isNotEmpty() &&
+            isRelatedPrefixTransition(previousCoreQuery, coreQuery)
+        ) {
+            return previousSuggestions.take(limit)
+        }
+        return emptyList()
+    }
+}
+
+/**
  * Two-tier Raycast-style search orchestrator:
  * 1) Synchronous 0ms tier (ExpressionEngine, QuickCapture, SystemCommands, AppSearchRanker, Notifications, Notes)
  * 2) Debounced parallel cancellable background IO tier (Shortcuts, Contacts) with generation guard.
@@ -118,7 +178,7 @@ class CommandPaletteEngine(
     private val backgroundDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val notificationSnapshotProvider: (() -> NotificationSnapshot)? = null,
-    private val asyncDebounceMs: Long = 70L,
+    private val asyncDebounceMs: Long = 35L,
     private val homePageCountProvider: () -> Int = { 1 },
     private val prefsProvider: (() -> OrbitPrefs)? = null,
     private val calendarEventsProvider: () -> List<CalendarEventItem> = { emptyList() },
@@ -126,26 +186,35 @@ class CommandPaletteEngine(
 ) {
     private var asyncJob: Job? = null
     private var generation = 0
+    private var lastOnlineCoreQuery: String = ""
+    private var lastOnlineSuggestions: List<SearchResult.WebSuggestion> = emptyList()
 
     fun search(query: String, onResults: (List<SearchResult>) -> Unit) {
+        val searchStartNs = System.nanoTime()
         asyncJob?.cancel()
         generation++
         val activeGen = generation
 
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
+            lastOnlineCoreQuery = ""
+            lastOnlineSuggestions = emptyList()
             onResults(defaultEmptySuggestions())
             return
         }
 
         // Explicit `/` slash command mode: instant, zero-noise command list
         if (SlashCommandRegistry.isSlashQuery(trimmed)) {
+            lastOnlineCoreQuery = ""
+            lastOnlineSuggestions = emptyList()
             onResults(SlashCommandRegistry.match(trimmed, pageCount = homePageCountProvider(), limit = 6))
             return
         }
 
         // Explicit `;` snippet mode: instant local text snippet picker
         if (trimmed.startsWith(";")) {
+            lastOnlineCoreQuery = ""
+            lastOnlineSuggestions = emptyList()
             val matched = AppBangRegistry.matchSnippets(trimmed, snippetsProvider(), limit = 6)
             if (matched.isNotEmpty()) {
                 onResults(matched.map { SearchResult.SnippetResult("snip_${it.id}", it) })
@@ -166,9 +235,6 @@ class CommandPaletteEngine(
         }
 
         val immediate = collectImmediate(trimmed)
-        onResults(sortAndBudget(immediate))
-
-        if (asyncProviders.isEmpty() || trimmed.length < 2) return
         val matchedAppPackages = immediate
             .filterIsInstance<SearchResult.AppResult>()
             .mapTo(HashSet()) { it.entry.key.packageName }
@@ -181,9 +247,52 @@ class CommandPaletteEngine(
             asyncProviders.filter { !it.isDeferredOnline }
         }
         val onlineProviders = asyncProviders.filter { it.isDeferredOnline }
-        if (localProviders.isEmpty() && onlineProviders.isEmpty()) return
-
         val matchesHidden = !isExplicitWebOnly && matchesHiddenApp(trimmed)
+        val immediateGoogleOnly = !matchesHidden &&
+            immediate.isNotEmpty() &&
+            immediate.all { it is SearchResult.WebSearch }
+        val coreWebQuery = WebSuggestionCarryover.extractCoreWebQuery(trimmed)
+
+        var allExactCacheHits = false
+        var carriedWebSuggestions: List<SearchResult.WebSuggestion> = emptyList()
+        if (onlineProviders.isNotEmpty() && trimmed.length >= 2 && (isExplicitWebOnly || immediateGoogleOnly)) {
+            val previews = onlineProviders.map { it.peekImmediateDeferred(trimmed, immediateGoogleOnly) }
+            val previewSuggestions = previews
+                .filterNotNull()
+                .flatMap { it.results }
+                .filterIsInstance<SearchResult.WebSuggestion>()
+            allExactCacheHits = previews.isNotEmpty() && previews.all { it?.isExactCacheHit == true }
+            val anyWillFetchOnline = previews.any { it == null || it.willFetchOnline }
+            carriedWebSuggestions = WebSuggestionCarryover.selectImmediateSuggestions(
+                coreQuery = coreWebQuery,
+                previewSuggestions = previewSuggestions,
+                isExactCacheHit = allExactCacheHits,
+                willFetchOnline = anyWillFetchOnline,
+                previousCoreQuery = lastOnlineCoreQuery,
+                previousSuggestions = lastOnlineSuggestions,
+                limit = MAX_WEB_SUGGESTIONS
+            )
+            if (allExactCacheHits) {
+                lastOnlineCoreQuery = coreWebQuery
+                lastOnlineSuggestions = carriedWebSuggestions
+            }
+            val initialCombined = if (carriedWebSuggestions.isEmpty()) {
+                immediate
+            } else {
+                immediate + carriedWebSuggestions
+            }
+            onResults(sortAndBudget(initialCombined))
+            if (allExactCacheHits && localProviders.isEmpty()) return
+        } else {
+            if (!immediateGoogleOnly && !isExplicitWebOnly) {
+                lastOnlineCoreQuery = ""
+                lastOnlineSuggestions = emptyList()
+            }
+            onResults(sortAndBudget(immediate))
+        }
+
+        if (asyncProviders.isEmpty() || trimmed.length < 2) return
+        if (localProviders.isEmpty() && onlineProviders.isEmpty()) return
 
         asyncJob = scope.launch(backgroundDispatcher) {
             if (asyncDebounceMs > 0L) {
@@ -211,32 +320,57 @@ class CommandPaletteEngine(
             ensureActive()
 
             val localCombined = if (localAsyncItems.isEmpty()) immediate else immediate + localAsyncItems
+            val googleOnly = !matchesHidden &&
+                localCombined.isNotEmpty() &&
+                localCombined.all { it is SearchResult.WebSearch }
             if (localAsyncItems.isNotEmpty()) {
                 withContext(mainDispatcher) {
                     if (generation == activeGen) {
+                        if (!googleOnly && !isExplicitWebOnly) {
+                            lastOnlineCoreQuery = ""
+                            lastOnlineSuggestions = emptyList()
+                        }
                         onResults(sortAndBudget(localCombined))
                     }
                 }
             }
 
             if (onlineProviders.isEmpty()) return@launch
-            val googleOnly = !matchesHidden &&
-                localCombined.isNotEmpty() &&
-                localCombined.all { it is SearchResult.WebSearch }
+            if (allExactCacheHits && googleOnly && localAsyncItems.isEmpty()) return@launch
+
+            val elapsedMs = ((System.nanoTime() - searchStartNs) / 1_000_000L).coerceAtLeast(0L)
             val onlineItems = coroutineScope {
                 onlineProviders.map { provider ->
                     async {
                         runCatching {
-                            provider.searchDeferred(trimmed, matchedAppPackages, googleOnly)
+                            provider.searchDeferred(trimmed, matchedAppPackages, googleOnly, elapsedMs)
                         }.getOrDefault(emptyList())
                     }
                 }.awaitAll().flatten()
             }
             ensureActive()
-            if (onlineItems.isEmpty()) return@launch
             withContext(mainDispatcher) {
                 if (generation == activeGen) {
-                    onResults(sortAndBudget(localCombined + onlineItems))
+                    val freshWebSuggestions = onlineItems
+                        .filterIsInstance<SearchResult.WebSuggestion>()
+                        .take(MAX_WEB_SUGGESTIONS)
+                    if (freshWebSuggestions.isNotEmpty()) {
+                        lastOnlineCoreQuery = coreWebQuery
+                        lastOnlineSuggestions = freshWebSuggestions
+                    } else if (carriedWebSuggestions.isNotEmpty() || (!googleOnly && !isExplicitWebOnly)) {
+                        lastOnlineCoreQuery = ""
+                        lastOnlineSuggestions = emptyList()
+                    }
+
+                    val shouldEmit = if (onlineItems.isNotEmpty()) {
+                        !(localAsyncItems.isEmpty() && onlineItems == carriedWebSuggestions)
+                    } else {
+                        localAsyncItems.isEmpty() && carriedWebSuggestions.isNotEmpty()
+                    }
+                    if (shouldEmit) {
+                        val payload = if (onlineItems.isEmpty()) localCombined else localCombined + onlineItems
+                        onResults(sortAndBudget(payload))
+                    }
                 }
             }
         }
@@ -271,6 +405,8 @@ class CommandPaletteEngine(
         asyncJob?.cancel()
         asyncJob = null
         generation++
+        lastOnlineCoreQuery = ""
+        lastOnlineSuggestions = emptyList()
     }
 
     private fun defaultEmptySuggestions(): List<SearchResult> {
@@ -316,7 +452,7 @@ class CommandPaletteEngine(
             val body = trimmedStart.substring(prefixLen).trim()
             if (body.isNotEmpty()) {
                 out += SearchResult.WebSearch(
-                    id = "web_$body",
+                    id = WEB_SEARCH_RESULT_ID,
                     query = body,
                     prioritized = true
                 )
@@ -454,7 +590,7 @@ class CommandPaletteEngine(
         // Google Search fallback for non-capture queries
         if (!isNote && !isTask) {
             out += SearchResult.WebSearch(
-                id = "web_$query",
+                id = WEB_SEARCH_RESULT_ID,
                 query = query,
                 prioritized = false
             )
@@ -531,6 +667,7 @@ class CommandPaletteEngine(
     }
 
     companion object {
+        const val WEB_SEARCH_RESULT_ID = "web_search_primary"
         const val MAX_CONTENT_RESULTS = 2
         const val MAX_SHORTCUT_ONLY_RESULTS = 3
         const val MAX_WEB_SUGGESTIONS = 5

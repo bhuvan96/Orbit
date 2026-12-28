@@ -16,12 +16,23 @@ import com.orbit.launcher.smartspace.OrbitNotificationListener
 import android.os.UserManager
 import java.util.Locale
 
+data class ImmediateDeferredPreview(
+    val results: List<SearchResult> = emptyList(),
+    val isExactCacheHit: Boolean = false,
+    val willFetchOnline: Boolean = false
+)
+
 interface AsyncSearchProvider {
     /**
      * When true, runs in a second cancellable pass after local async providers finish
      * so online providers know whether Google WebSearch is the only result so far.
      */
     val isDeferredOnline: Boolean get() = false
+
+    fun peekImmediateDeferred(
+        query: String,
+        googleOnlyResult: Boolean
+    ): ImmediateDeferredPreview? = null
 
     suspend fun search(query: String): List<SearchResult>
     suspend fun search(query: String, matchedAppPackages: Set<String>): List<SearchResult> = search(query)
@@ -30,6 +41,12 @@ interface AsyncSearchProvider {
         matchedAppPackages: Set<String>,
         googleOnlyResult: Boolean
     ): List<SearchResult> = search(query, matchedAppPackages)
+    suspend fun searchDeferred(
+        query: String,
+        matchedAppPackages: Set<String>,
+        googleOnlyResult: Boolean,
+        elapsedSinceKeystrokeMs: Long
+    ): List<SearchResult> = searchDeferred(query, matchedAppPackages, googleOnlyResult)
 }
 
 data class ShortcutCandidate<T>(

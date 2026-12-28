@@ -193,7 +193,9 @@ internal object OnboardingStepViews {
         onRestorePendingWidgets: () -> Unit = {},
         onRequestDefaultHome: () -> Unit,
         onOpenNotificationAccess: () -> Unit,
-        onRequestCalendar: () -> Unit
+        onRequestCalendar: () -> Unit,
+        showWeatherLocationCard: Boolean = false,
+        onRequestLocation: (() -> Unit)? = null
     ): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         addHeader(
@@ -282,9 +284,24 @@ internal object OnboardingStepViews {
             subtitle = "Shows upcoming meetings in Smartspace and Command Palette search.",
             chipText = if (hasCalendar) "Enabled" else "Allow",
             chipAccent = !hasCalendar,
-            pos = OrbitUi.SegmentPos.BOTTOM,
+            pos = if (showWeatherLocationCard) OrbitUi.SegmentPos.MIDDLE else OrbitUi.SegmentPos.BOTTOM,
             onClick = { if (!hasCalendar) onRequestCalendar() }
         )
+        if (showWeatherLocationCard) {
+            val hasLocation = SettingsSystemHelper.hasPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ||
+                SettingsSystemHelper.hasPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION)
+            addActionCard(
+                ctx = ctx,
+                palette = palette,
+                iconRes = R.drawable.ic_weather,
+                title = "Location for Weather",
+                subtitle = "Allows automatic local weather above Day & Date (coarse only, zero GPS wake).",
+                chipText = if (hasLocation) "Enabled" else "Allow",
+                chipAccent = !hasLocation,
+                pos = OrbitUi.SegmentPos.BOTTOM,
+                onClick = { if (!hasLocation) onRequestLocation?.invoke() }
+            )
+        }
     }
 
     private fun LinearLayout.addHeader(

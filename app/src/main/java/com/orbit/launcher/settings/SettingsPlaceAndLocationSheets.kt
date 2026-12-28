@@ -666,12 +666,14 @@ class SettingsPlaceAndLocationSheets(
                         if (geo != null) {
                             graph.store.updatePrefs {
                                 it.copy(
+                                    onlineWeatherEnabled = true,
                                     manualWeatherCity = geo.displayName,
                                     manualWeatherLat = geo.latitude,
                                     manualWeatherLon = geo.longitude
                                 )
                             }
-                            graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = true)
+                            graph.onlineFeaturesEngine.clearWeatherFailureBackoff()
+                            graph.onlineFeaturesEngine.requestWeatherRefreshAsync(graph.processScope, force = true)
                             Toast.makeText(activity, "Saved ${geo.displayName}", Toast.LENGTH_SHORT).show()
                             dialog.dismiss()
                             host.rebuildUi()

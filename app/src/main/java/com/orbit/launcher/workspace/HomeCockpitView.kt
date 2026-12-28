@@ -89,7 +89,39 @@ class HomeCockpitView @JvmOverloads constructor(
     private var lastBottomInset = 0
     private var lastBottomReservedPx = dp(184)
     private var lastEditBottomReservedPx = 0
+    private var systemInsetsApplied = false
     private var checkInUsesOverlay = false
+    private var pendingLayoutResyncCheckCellHeight = false
+    private var pendingLayoutResyncRefreshPlacement = false
+    private var pendingLayoutResyncPosted = false
+    private val pendingLayoutResyncRunnable = Runnable {
+        pendingLayoutResyncPosted = false
+        val checkCell = pendingLayoutResyncCheckCellHeight
+        val refreshPlacement = pendingLayoutResyncRefreshPlacement
+        pendingLayoutResyncCheckCellHeight = false
+        pendingLayoutResyncRefreshPlacement = false
+        if (isInLayout || contentCol.isInLayout || cardFrame.isInLayout) {
+            schedulePostLayoutResync(checkCellHeight = checkCell, refreshPlacement = refreshPlacement)
+            return@Runnable
+        }
+        if (checkCell && currentRows > 0 && computeSharedCellHeightPx(currentRows) != unifiedGrid.cellHeightPx) {
+            val p = lastRenderedPage
+            val l = lastRenderedLayout
+            val c = lastRenderedCatalog
+            val pipe = lastRenderedPipeline
+            val pr = lastRenderedPrefs
+            if (p != null && l != null && c != null && pipe != null && pr != null) {
+                renderPage(p, l, c, pipe, pr, renderedBadges)
+            } else {
+                syncSmartCheckInPlacement()
+            }
+        } else {
+            syncSmartCheckInPlacement()
+        }
+        if (refreshPlacement && isInWidgetPlacementMode()) {
+            placementOverlay.refreshLayout()
+        }
+    }
 
     private var interceptDownX = 0f
     private var interceptDownY = 0f
@@ -305,17 +337,25 @@ class HomeCockpitView @JvmOverloads constructor(
 
     init {
         clipChildren = false; clipToPadding = false
-        contentCol.apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false; setPadding(dp(16), dp(12), dp(16), dp(12)) }
+        contentCol.apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false; setPadding(dp(16), dp(12), dp(16), lastBottomReservedPx) }
         smartspaceView.visibility = if (isPrimaryPage) VISIBLE else GONE
         contentCol.addView(smartspaceView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         contentCol.addView(smartCheckInStrip, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
         contentCol.addView(spacer, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         contentCol.addView(unifiedGrid, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        smartspaceView.addOnLayoutChangeListener { _, _, t, _, b, _, oldT, _, oldB -> if (t != oldT || b != oldB) syncSmartCheckInPlacement() }
+        smartspaceView.addOnLayoutChangeListener { _, _, t, _, b, _, oldT, _, oldB ->
+            if (t != oldT || b != oldB) {
+                schedulePostLayoutResync(checkCellHeight = (b - t) != (oldB - oldT))
+            }
+        }
         smartCheckInStrip.onVisibilityStateChanged = { syncSmartCheckInPlacement() }
         unifiedGrid.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
-            if (isInWidgetPlacementMode() && (l != oldL || t != oldT || r != oldR || b != oldB)) placementOverlay.refreshLayout()
-            if (t != oldT || b != oldB) syncSmartCheckInPlacement()
+            val boundsChanged = l != oldL || t != oldT || r != oldR || b != oldB
+            val verticalChanged = t != oldT || b != oldB
+            val placing = isInWidgetPlacementMode()
+            if ((placing && boundsChanged) || verticalChanged) {
+                schedulePostLayoutResync(checkCellHeight = false, refreshPlacement = placing && boundsChanged)
+            }
         }
         cardFrame.apply { clipChildren = false; clipToPadding = false }
         dropHighlightView.visibility = GONE
@@ -410,7 +450,8 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     fun applySystemInsets(topInset: Int, bottomReservedPx: Int, bottomInsetPx: Int = 0, editBottomReservedPx: Int = 0) {
-        if (lastTopInset == topInset && lastBottomReservedPx == bottomReservedPx && lastBottomInset == bottomInsetPx && lastEditBottomReservedPx == editBottomReservedPx) return
+        if (systemInsetsApplied && lastTopInset == topInset && lastBottomReservedPx == bottomReservedPx && lastBottomInset == bottomInsetPx && lastEditBottomReservedPx == editBottomReservedPx) return
+        systemInsetsApplied = true
         lastTopInset = topInset; lastBottomInset = bottomInsetPx; lastBottomReservedPx = bottomReservedPx; lastEditBottomReservedPx = editBottomReservedPx
         syncContentPaddingAndGrid(true)
     }
@@ -741,29 +782,72 @@ class HomeCockpitView @JvmOverloads constructor(
         syncSmartCheckInPlacement()
     }
 
+    private fun schedulePostLayoutResync(
+        checkCellHeight: Boolean = false,
+        refreshPlacement: Boolean = false
+    ) {
+        if (checkCellHeight) pendingLayoutResyncCheckCellHeight = true
+        if (refreshPlacement) pendingLayoutResyncRefreshPlacement = true
+        if (!pendingLayoutResyncPosted) {
+            pendingLayoutResyncPosted = true
+            mainHandler.post(pendingLayoutResyncRunnable)
+        }
+    }
+
     internal fun syncSmartCheckInPlacement() {
+        if (isInLayout || contentCol.isInLayout || cardFrame.isInLayout) {
+            schedulePostLayoutResync(checkCellHeight = false)
+            return
+        }
         val shouldShow = isPrimaryPage && !editMode && !isInWidgetPlacementMode() && smartCheckInStrip.hasActiveContent()
-        if (!shouldShow) { smartCheckInStrip.visibility = GONE; return }
+        if (!shouldShow) {
+            if (smartCheckInStrip.visibility != GONE) smartCheckInStrip.visibility = GONE
+            return
+        }
         val containerH = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val baseAvailH = (containerH - lastTopInset - effectiveBottomReservePx() - dp(16)).coerceAtLeast(0)
+        val baseAvailH = (containerH - lastTopInset - effectiveBottomReservePx() - dp(12)).coerceAtLeast(0)
         val ssH = if (isPrimaryPage) (smartspaceView.height.takeIf { it > 0 } ?: dp(92)) + dp(8) else 0
         val rows = currentRows.coerceAtLeast(1)
         val freeSpacerPx = (baseAvailH - ssH - topHeaderReservePx() - maxOf(unifiedGrid.height, computeSharedCellHeightPx(rows) * rows)).coerceAtLeast(0)
-        checkInUsesOverlay = freeSpacerPx < dp(48)
+        val minInlinePx = maxOf(dp(48), if (smartCheckInStrip.height > 0) smartCheckInStrip.height + dp(6) else dp(48))
+        checkInUsesOverlay = freeSpacerPx < minInlinePx
+        var structureChanged = false
         if (checkInUsesOverlay) {
             if (smartCheckInStrip.parent !== cardFrame) {
                 (smartCheckInStrip.parent as? ViewGroup)?.removeView(smartCheckInStrip)
                 cardFrame.addView(smartCheckInStrip)
+                structureChanged = true
             }
-            smartCheckInStrip.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(16); marginEnd = dp(16)
-                val curSsH = smartspaceView.height.takeIf { it > 0 } ?: dp(92)
-                if (smartspacePosition == SmartspacePosition.BOTTOM) { gravity = Gravity.BOTTOM; bottomMargin = effectiveBottomReservePx() + curSsH + dp(12) }
-                else { gravity = Gravity.TOP; topMargin = lastTopInset + dp(12) + topHeaderReservePx() + curSsH + dp(6) }
+            val curSsH = smartspaceView.height.takeIf { it > 0 } ?: dp(92)
+            val desiredGravity = if (smartspacePosition == SmartspacePosition.BOTTOM) Gravity.BOTTOM else Gravity.TOP
+            val desiredTopMargin = if (smartspacePosition == SmartspacePosition.BOTTOM) 0 else lastTopInset + dp(12) + topHeaderReservePx() + curSsH + dp(6)
+            val desiredBottomMargin = if (smartspacePosition == SmartspacePosition.BOTTOM) effectiveBottomReservePx() + curSsH + dp(12) else 0
+            val desiredSideMargin = dp(16)
+            val existingLp = smartCheckInStrip.layoutParams as? LayoutParams
+            val lpChanged = existingLp == null ||
+                existingLp.width != LayoutParams.MATCH_PARENT ||
+                existingLp.height != LayoutParams.WRAP_CONTENT ||
+                existingLp.gravity != desiredGravity ||
+                existingLp.topMargin != desiredTopMargin ||
+                existingLp.bottomMargin != desiredBottomMargin ||
+                existingLp.marginStart != desiredSideMargin ||
+                existingLp.marginEnd != desiredSideMargin
+            if (lpChanged) {
+                smartCheckInStrip.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = desiredSideMargin
+                    marginEnd = desiredSideMargin
+                    gravity = desiredGravity
+                    topMargin = desiredTopMargin
+                    bottomMargin = desiredBottomMargin
+                }
+                structureChanged = true
             }
-            smartCheckInStrip.elevation = dp(6).toFloat()
+            val desiredElevation = dp(6).toFloat()
+            if (smartCheckInStrip.elevation != desiredElevation) {
+                smartCheckInStrip.elevation = desiredElevation
+            }
         } else {
-            smartCheckInStrip.elevation = 0f
+            if (smartCheckInStrip.elevation != 0f) smartCheckInStrip.elevation = 0f
             val ssIdx = contentCol.indexOfChild(smartspaceView)
             val targetIdx = if (smartspacePosition == SmartspacePosition.BOTTOM) (if (ssIdx >= 0) ssIdx else contentCol.childCount) else (if (ssIdx >= 0) ssIdx + 1 else 0)
             if (smartCheckInStrip.parent !== contentCol || contentCol.indexOfChild(smartCheckInStrip) != targetIdx) {
@@ -774,9 +858,14 @@ class HomeCockpitView @JvmOverloads constructor(
                 val newSsIdx = contentCol.indexOfChild(smartspaceView)
                 val ins = if (smartspacePosition == SmartspacePosition.BOTTOM) (if (newSsIdx >= 0) newSsIdx else contentCol.childCount) else (if (newSsIdx >= 0) newSsIdx + 1 else 0)
                 contentCol.addView(smartCheckInStrip, ins.coerceIn(0, contentCol.childCount), lp)
+                structureChanged = true
             }
         }
-        smartCheckInStrip.visibility = VISIBLE
+        if (smartCheckInStrip.visibility != VISIBLE) smartCheckInStrip.visibility = VISIBLE
+        if (structureChanged) {
+            contentCol.requestLayout()
+            cardFrame.requestLayout()
+        }
     }
 
     private fun syncContentPaddingAndGrid(forceRelayoutGrid: Boolean = true) {
@@ -818,7 +907,27 @@ class HomeCockpitView @JvmOverloads constructor(
         return x in r.left..r.right && y in r.top..r.bottom
     }
 
+    internal fun contentColPaddingBottomForTests(): Int = contentCol.paddingBottom
+    internal fun unifiedGridTopBottomForTests(): Pair<Int, Int> = unifiedGrid.top to unifiedGrid.bottom
+    internal fun unifiedGridCellHeightForTests(): Int = unifiedGrid.cellHeightPx
+    internal fun spacerHeightForTests(): Int = spacer.height
+    internal fun isPostLayoutResyncPendingForTests(): Boolean = pendingLayoutResyncPosted
+    internal fun contentColChildIndexOfCheckInForTests(): Int = contentCol.indexOfChild(smartCheckInStrip)
+    internal fun cardFrameBoundsForTests(): Pair<Int, Int> = cardFrame.top to cardFrame.bottom
+    internal fun smartCheckInBoundsInHostForTests(): Pair<Int, Int> {
+        val r = editTouchHandler.rectInHost(smartCheckInStrip)
+        return r.top.toInt() to r.bottom.toInt()
+    }
+    internal fun unifiedGridBoundsInHostForTests(): Pair<Int, Int> {
+        val r = editTouchHandler.rectInHost(unifiedGrid)
+        return r.top.toInt() to r.bottom.toInt()
+    }
+
     override fun onDetachedFromWindow() {
+        mainHandler.removeCallbacks(pendingLayoutResyncRunnable)
+        pendingLayoutResyncPosted = false
+        pendingLayoutResyncCheckCellHeight = false
+        pendingLayoutResyncRefreshPlacement = false
         editTouchHandler.cancelPending()
         externalDragController.detach()
         super.onDetachedFromWindow()

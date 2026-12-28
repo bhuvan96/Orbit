@@ -79,6 +79,16 @@ class OnboardingActivity : AppCompatActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         graph.smartspace.refreshPermissions()
+        val hasLocation = SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ||
+            SettingsSystemHelper.hasPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+        val currentPrefs = graph.store.prefs.value
+        if (hasLocation && currentPrefs.onlineFeaturesEnabled && currentPrefs.onlineWeatherEnabled) {
+            if (currentPrefs.manualWeatherLat == null && !currentPrefs.passiveLocationEnabled) {
+                graph.store.updatePrefs { it.copy(passiveLocationEnabled = true) }
+            }
+            graph.onlineFeaturesEngine.clearWeatherFailureBackoff()
+            graph.onlineFeaturesEngine.requestWeatherRefreshAsync(graph.processScope, force = true)
+        }
         renderStep()
     }
 
@@ -426,6 +436,12 @@ class OnboardingActivity : AppCompatActivity() {
                     widgetManager = graph.widgetManager,
                     layout = graph.store.layout.value
                 )
+                val currentPrefs = graph.store.prefs.value
+                val showWeatherLocationCard = useRestoredBackup &&
+                    currentPrefs.onlineFeaturesEnabled &&
+                    currentPrefs.onlineWeatherEnabled &&
+                    currentPrefs.passiveLocationEnabled &&
+                    currentPrefs.manualWeatherLat == null
                 OnboardingStepViews.buildHomeAndPermissionsStep(
                     ctx = this,
                     palette = palette,
@@ -453,6 +469,10 @@ class OnboardingActivity : AppCompatActivity() {
                     },
                     onRequestCalendar = {
                         permissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR))
+                    },
+                    showWeatherLocationCard = showWeatherLocationCard,
+                    onRequestLocation = {
+                        permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
                     }
                 )
             }

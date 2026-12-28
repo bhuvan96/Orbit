@@ -452,6 +452,14 @@ object SettingsRegistry {
             quickToggle = SettingQuickToggle({ it.onlineWeatherEnabled }, { p, v -> p.copy(onlineWeatherEnabled = v) })
         ),
         SettingsSearchItem(
+            id = "perm_location_access",
+            category = SettingsCategory.PERMISSIONS,
+            title = "Location Permission",
+            subtitle = "Coarse location access for local weather & place cards (zero GPS wake)",
+            keywords = listOf("location", "coarse", "weather", "permission", "city", "gps"),
+            tier = SettingTier.BASIC
+        ),
+        SettingsSearchItem(
             id = "perm_usage_access",
             category = SettingsCategory.PERMISSIONS,
             title = "Usage Access Permission",

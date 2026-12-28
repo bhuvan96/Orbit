@@ -3,12 +3,16 @@ package com.orbit.launcher
 import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.location.Location
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.InMemoryVaultCipher
 import com.orbit.launcher.core.OnlineCachePolicy
@@ -17,8 +21,10 @@ import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStorageBackend
 import com.orbit.launcher.core.OrbitStore
+import com.orbit.launcher.core.WeatherRefreshStatus
 import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.mindful.MindfulTimerPolicy
+import com.orbit.launcher.settings.SettingsPage
 import com.orbit.launcher.workspace.HomeCockpitView
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -28,9 +34,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 
 private class BugFixMapBackend : OrbitStorageBackend {
     val data = LinkedHashMap<String, String>()
@@ -226,6 +234,154 @@ class WeatherWidgetMindfulBugFixesTest {
         assertTrue(manager.hasActiveGraceFor(pkg, nowMs = now + 5_000L))
         manager.grantUntimedPass(pkg)
         assertTrue(manager.hasActiveGraceFor(pkg, nowMs = now + 10_000L))
+    }
+
+    @Test
+    fun selectBestCachedLocationAcceptsSmallFutureClockSkewAndInitialBackoffIs60s() {
+        val now = 100L * 3_600_000L
+        val slightlyFuture = (now + 3_000L) to (37.77 to -122.42)
+        val farFuture = (now + 10L * 60_000L) to (40.0 to -74.0)
+        val outOfRangeLat = (now - 1_000L) to (95.0 to -122.0)
+        val outOfRangeLon = (now - 1_000L) to (37.0 to -185.0)
+
+        assertEquals(
+            37.77 to -122.42,
+            OnlineCachePolicy.selectBestCachedLocation(
+                candidates = listOf(farFuture, outOfRangeLat, outOfRangeLon, slightlyFuture),
+                nowMs = now,
+                maxAgeMs = OnlineCachePolicy.PASSIVE_LOCATION_MAX_AGE_MS
+            )
+        )
+        assertNull(
+            OnlineCachePolicy.selectBestCachedLocation(
+                candidates = listOf(farFuture, outOfRangeLat, outOfRangeLon),
+                nowMs = now,
+                maxAgeMs = OnlineCachePolicy.PASSIVE_LOCATION_MAX_AGE_MS
+            )
+        )
+
+        assertFalse(OnlineCachePolicy.isWeatherInBackoff(0L, hasCachedWeather = false, nowMs = now))
+        assertTrue(OnlineCachePolicy.isWeatherInBackoff(now - 30_000L, hasCachedWeather = false, nowMs = now))
+        assertFalse(OnlineCachePolicy.isWeatherInBackoff(now - 61_000L, hasCachedWeather = false, nowMs = now))
+        assertTrue(OnlineCachePolicy.isWeatherInBackoff(now - 61_000L, hasCachedWeather = true, nowMs = now))
+        assertFalse(OnlineCachePolicy.isWeatherInBackoff(now - 10L * 60_000L - 1L, hasCachedWeather = true, nowMs = now))
+    }
+
+    @Test
+    fun onlineFeaturesEngineReportsMissingPermissionAndLocationServicesDisabledStatuses() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).denyPermissions(
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        )
+
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val activeNetwork = cm.activeNetwork
+        assertNotNull("Expected Robolectric activeNetwork", activeNetwork)
+        val caps = ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(activeNetwork, caps)
+
+        val store = OrbitStore(
+            backend = BugFixMapBackend(),
+            defaultLayoutProvider = { OrbitLayout() },
+            vaultCipher = InMemoryVaultCipher()
+        )
+        store.awaitLoaded()
+        store.updatePrefs {
+            it.copy(
+                onlineFeaturesEnabled = true,
+                onlineWeatherEnabled = true,
+                passiveLocationEnabled = true,
+                manualWeatherCity = "",
+                manualWeatherLat = null,
+                manualWeatherLon = null
+            )
+        }
+        val engine = OnlineFeaturesEngine(app, store)
+
+        assertFalse(engine.refreshWeatherIfNeeded(force = true))
+        assertEquals(WeatherRefreshStatus.MISSING_PERMISSION, engine.weatherStatus.value)
+
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val lm = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val shadowLm = Shadows.shadowOf(lm)
+        shadowLm.setLastKnownLocation(LocationManager.FUSED_PROVIDER, null)
+        shadowLm.setLastKnownLocation(LocationManager.NETWORK_PROVIDER, null)
+        shadowLm.setLastKnownLocation(LocationManager.PASSIVE_PROVIDER, null)
+        shadowLm.setLastKnownLocation(LocationManager.GPS_PROVIDER, null)
+        shadowLm.setLocationEnabled(false)
+
+        assertFalse(engine.refreshWeatherIfNeeded(force = true))
+        assertEquals(WeatherRefreshStatus.LOCATION_SERVICES_DISABLED, engine.weatherStatus.value)
+    }
+
+    @Test
+    fun settingsPermissionsPageShowsHonestPassiveLocationSwitchAndLocationPermissionRow() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<OrbitApp>()
+        Shadows.shadowOf(app).denyPermissions(
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        )
+        val store = app.graph.store
+        store.awaitLoaded()
+        store.updatePrefs {
+            it.copy(
+                onlineFeaturesEnabled = true,
+                onlineWeatherEnabled = true,
+                passiveLocationEnabled = true,
+                manualWeatherCity = "",
+                manualWeatherLat = null,
+                manualWeatherLon = null
+            )
+        }
+
+        val intent = Intent(app, SettingsActivity::class.java).apply {
+            putExtra(SettingsActivity.EXTRA_INITIAL_PAGE, SettingsPage.PERMISSIONS.routeKey)
+        }
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java, intent).setup().get()
+        val passiveTitle = app.getString(R.string.settings_passive_coarse_location)
+
+        val switchWithoutPerm = findSwitchForTitle(activity.contentCol, passiveTitle)
+        assertNotNull("Expected Passive Coarse Location switch", switchWithoutPerm)
+        assertFalse(switchWithoutPerm!!.isChecked)
+
+        val locRowWithoutPerm = activity.contentCol.findViewWithTag<View>("perm_location_access")
+        assertNotNull("Expected perm_location_access row", locRowWithoutPerm)
+        assertNotNull(findTextViewByText(locRowWithoutPerm!!, "Allow"))
+
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val lm = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        Shadows.shadowOf(lm).setLocationEnabled(true)
+        activity.rebuildUi()
+
+        val switchWithPerm = findSwitchForTitle(activity.contentCol, passiveTitle)
+        assertNotNull(switchWithPerm)
+        assertTrue(switchWithPerm!!.isChecked)
+
+        val locRowWithPerm = activity.contentCol.findViewWithTag<View>("perm_location_access")
+        assertNotNull(locRowWithPerm)
+        assertTrue(
+            findTextViewByText(locRowWithPerm!!, "Refresh") != null ||
+                findTextViewByText(locRowWithPerm, "Granted") != null
+        )
+    }
+
+    private fun findSwitchForTitle(root: View, title: String): MaterialSwitch? {
+        if (root is ViewGroup) {
+            val hasTitle = findTextViewByText(root, title) != null
+            if (hasTitle) {
+                for (i in 0 until root.childCount) {
+                    val child = root.getChildAt(i)
+                    if (child is MaterialSwitch) return child
+                }
+            }
+            for (i in 0 until root.childCount) {
+                val found = findSwitchForTitle(root.getChildAt(i), title)
+                if (found != null) return found
+            }
+        }
+        return null
     }
 
     private fun findTextViewByText(root: View, target: String): TextView? {
