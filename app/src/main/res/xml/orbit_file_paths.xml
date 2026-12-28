@@ -9,4 +9,7 @@
     <files-path
         name="parked_car"
         path="parked_car/" />
+    <cache-path
+        name="apk_updates"
+        path="apk_updates/" />
 </paths>

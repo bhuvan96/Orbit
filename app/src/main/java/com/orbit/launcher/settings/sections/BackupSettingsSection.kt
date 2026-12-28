@@ -218,5 +218,36 @@ internal class BackupSettingsSection(private val host: SettingsHost) {
                 }
             }
         }
+
+        ui.addSectionHeader(ctx.getString(R.string.updates_hub_title))
+        val updateState = graph.appUpdateEngine.state.value
+        val (updateSub, updateChip, updateAccent) = when (updateState) {
+            is com.orbit.launcher.updates.AppUpdateState.Available -> Triple(
+                ctx.getString(R.string.updates_hub_subtitle_available, updateState.release.versionName),
+                ctx.getString(R.string.updates_banner_action),
+                true
+            )
+            is com.orbit.launcher.updates.AppUpdateState.ReadyToInstall -> Triple(
+                ctx.getString(R.string.updates_hub_subtitle_ready, updateState.release.versionName),
+                "Install",
+                true
+            )
+            else -> Triple(
+                ctx.getString(R.string.updates_hub_subtitle_idle, graph.appUpdateEngine.currentVersionName),
+                "Check",
+                false
+            )
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_chevron_up,
+            title = ctx.getString(R.string.updates_hub_title),
+            subtitle = updateSub,
+            chipText = updateChip,
+            chipAccent = updateAccent,
+            pos = OrbitUi.SegmentPos.SINGLE,
+            itemId = "backup_app_updates"
+        ) {
+            host.openAppUpdatesSheet()
+        }
     }
 }

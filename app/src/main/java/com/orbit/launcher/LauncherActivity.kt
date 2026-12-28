@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.Choreographer
@@ -30,6 +31,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.BackupPopupWidgetSpec
@@ -130,6 +132,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var stateBinder: HomeStateBinder
 
     private val homeResumeFilter = HomeResumeFilter()
+    private val homeIntentReturnPolicy = HomeIntentReturnPolicy()
     private var promptedTimerNotificationPermission = false
     private var unregisterWallpaperColors: (() -> Unit)? = null
 
@@ -144,6 +147,8 @@ class LauncherActivity : AppCompatActivity() {
     private var activeDragAllowsDock: Boolean = false
     private var defaultHomeBanner: LinearLayout? = null
     private var defaultHomeBannerDismissedForSession: Boolean = false
+    private var updateAvailableBanner: LinearLayout? = null
+    private var updateBannerTag: String? = null
     private var lastExclusionRects: List<Rect>? = null
     private var pendingGestureExclusionRunnable: Runnable? = null
     private var pendingClipboardRunnable: Runnable? = null
@@ -268,7 +273,8 @@ class LauncherActivity : AppCompatActivity() {
         pagerController.setupPager(
             showFeed = graph.store.prefs.value.showFeedPage,
             pages = graph.store.layout.value.effectivePages(),
-            jumpToHome = true
+            jumpToHome = true,
+            preferredPageId = graph.lastActiveHomePageId
         )
         stateBinder.observeState()
         unregisterWallpaperColors = OrbitTheme.addWallpaperColorsListener(this) {
@@ -289,6 +295,13 @@ class LauncherActivity : AppCompatActivity() {
                         com.orbit.launcher.onboarding.OnboardingActivity::class.java
                     )
                 )
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                graph.appUpdateEngine.state.collect {
+                    refreshUpdateBanner()
+                }
             }
         }
     }
@@ -606,7 +619,8 @@ class LauncherActivity : AppCompatActivity() {
             flushFeedDataIfNeeded = { if (::stateBinder.isInitialized) stateBinder.flushFeedDataIfNeeded() },
             syncSmartspaceTimerHostActive = { if (::stateBinder.isInitialized) stateBinder.syncSmartspaceTimerHostActive() },
             updateBottomChromeForEditMode = { dockCoordinator.updateBottomChromeForEditMode() },
-            updateHomeGestureExclusion = ::updateHomeGestureExclusion
+            updateHomeGestureExclusion = ::updateHomeGestureExclusion,
+            onUserWorkspaceInteraction = { homeIntentReturnPolicy.onUserWorkspaceInteraction() }
         )
         pager.adapter = pagerController.pagerAdapter
 
@@ -765,6 +779,7 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        homeIntentReturnPolicy.onStart()
         graph.mindfulTimer.setHomeVisible(true)
         graph.focusTimer.setHomeVisible(true)
         stateBinder.syncSmartspaceTimerHostActive()
@@ -788,6 +803,7 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        homeIntentReturnPolicy.onResume()
         if (resumeOnboardingIfAwaitingDefaultHomeReturn()) return
         graph.edgeFlickController.setOrbitHomeVisible(true)
         graph.smartspace.resumeCheckInWakeup()
@@ -796,6 +812,7 @@ class LauncherActivity : AppCompatActivity() {
         pagerController.primaryPageView()?.smartspaceView?.refreshDateHeader()
         if (::overlayCoordinator.isInitialized) overlayCoordinator.onResumeSync()
         refreshDefaultHomeBanner()
+        refreshUpdateBanner()
         scheduleDeferredHomeGestureExclusion()
     }
 
@@ -810,6 +827,7 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        homeIntentReturnPolicy.onStop()
         cancelPendingPostFrameActivation()
         smartStackController.cancelPending()
         pagerController.homePageViews.values.forEach {
@@ -859,6 +877,7 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        homeIntentReturnPolicy.onWindowFocusChanged(hasFocus, SystemClock.uptimeMillis())
         pendingClipboardRunnable?.let { rootFrame.removeCallbacks(it) }
         pendingClipboardRunnable = null
         if (hasFocus) {
@@ -879,12 +898,21 @@ class LauncherActivity : AppCompatActivity() {
         if (resumeOnboardingIfAwaitingDefaultHomeReturn()) return
         mindfulLaunchGate.handleMindfulNotificationIntent(intent)
         if (Intent.ACTION_MAIN == intent.action) {
-            editBatchController.exitAllEditModes()
-            overlayCoordinator.closeAllOverlays { editBatchController.clearTapToMoveState() }
+            val exitedEdit = editBatchController.exitAllEditModes()
+            val closedOverlay = overlayCoordinator.closeAllOverlays { editBatchController.clearTapToMoveState() }
             pagerController.primaryPageView()?.smartspaceView?.resetToTopPriority()
-            val primaryIdx = graph.store.layout.value.primaryPageIndex()
-            val homeIndex = (if (pagerController.feedPageEnabled) 1 else 0) + primaryIdx
-            if (pager.currentItem != homeIndex) pager.setCurrentItem(homeIndex, true)
+            val broughtToFront = (intent.flags and Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT) ==
+                Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT
+            val navAction = homeIntentReturnPolicy.onMainIntent(
+                broughtToFront = broughtToFront,
+                dismissedOverlayOrEdit = exitedEdit || closedOverlay,
+                nowUptimeMs = SystemClock.uptimeMillis()
+            )
+            if (navAction == HomeIntentNavigationAction.RETURN_TO_PRIMARY_PAGE) {
+                val primaryIdx = graph.store.layout.value.primaryPageIndex()
+                val homeIndex = (if (pagerController.feedPageEnabled) 1 else 0) + primaryIdx
+                if (pager.currentItem != homeIndex) pager.setCurrentItem(homeIndex, true)
+            }
             scheduleDeferredHomeGestureExclusion()
         }
     }
@@ -906,6 +934,7 @@ class LauncherActivity : AppCompatActivity() {
             !SettingsSystemHelper.isDefaultHome(this)
         if (!shouldShow) {
             defaultHomeBanner?.visibility = View.GONE
+            refreshUpdateBanner()
             return
         }
         val palette = OrbitTheme.resolve(this)
@@ -929,6 +958,59 @@ class LauncherActivity : AppCompatActivity() {
         }
         banner.background = OrbitUi.frostedCard(palette, dp(20).toFloat(), dp(1), elevated = true)
         banner.visibility = View.VISIBLE
+        updateAvailableBanner?.visibility = View.GONE
+    }
+
+    private fun refreshUpdateBanner() {
+        if (!::rootFrame.isInitialized) return
+        val release = graph.appUpdateEngine.shouldShowHomeBanner(graph.appUpdateEngine.state.value)
+        val defaultBannerVisible = defaultHomeBanner?.visibility == View.VISIBLE
+        val inEdit = ::editBatchController.isInitialized && editBatchController.hasActiveEditMode()
+        if (release == null || defaultBannerVisible || inEdit) {
+            updateAvailableBanner?.visibility = View.GONE
+            return
+        }
+        val palette = OrbitTheme.resolve(this)
+        if (updateAvailableBanner == null || updateBannerTag != release.tagName) {
+            updateAvailableBanner?.let { rootFrame.removeView(it) }
+            updateBannerTag = release.tagName
+            val created = com.orbit.launcher.updates.AppUpdateSheet.buildHomeUpdateBanner(
+                context = this,
+                palette = palette,
+                release = release,
+                onDismiss = {
+                    graph.appUpdateEngine.dismissHomeBanner(release.tagName)
+                    updateAvailableBanner?.visibility = View.GONE
+                },
+                onUpdateClick = {
+                    startActivity(
+                        Intent(this, SettingsActivity::class.java).apply {
+                            putExtra(SettingsActivity.EXTRA_OPEN_UPDATES, true)
+                        }
+                    )
+                }
+            )
+            updateAvailableBanner = created
+            rootFrame.addView(
+                created,
+                FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+                    marginStart = dp(16)
+                    marginEnd = dp(16)
+                    topMargin = lastTopInset + dp(8)
+                }
+            )
+        }
+        updateAvailableBanner?.let { banner ->
+            (banner.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                val desiredTop = lastTopInset + dp(8)
+                if (lp.topMargin != desiredTop) {
+                    lp.topMargin = desiredTop
+                    banner.layoutParams = lp
+                }
+            }
+            banner.background = OrbitUi.frostedCard(palette, dp(20).toFloat(), dp(1), elevated = true)
+            banner.visibility = View.VISIBLE
+        }
     }
 
     private fun buildDefaultHomeBanner(palette: OrbitPalette): LinearLayout = LinearLayout(this).apply {
@@ -963,6 +1045,7 @@ class LauncherActivity : AppCompatActivity() {
                 OrbitUi.haptic(this, HapticPreset.TAP)
                 defaultHomeBannerDismissedForSession = true
                 defaultHomeBanner?.visibility = View.GONE
+                refreshUpdateBanner()
             }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = dp(4)
@@ -1044,6 +1127,7 @@ class LauncherActivity : AppCompatActivity() {
                     if (currentPrefs.onlineFeaturesEnabled && currentPrefs.onlineWeatherEnabled) {
                         graph.onlineFeaturesEngine.refreshWeatherIfNeeded(force = false)
                     }
+                    graph.appUpdateEngine.checkIfStaleAsync(lifecycleScope)
                     val currentLayout = graph.store.layout.value
                     if (currentLayout.hasPendingRestorableWidgets()) {
                         val pendingSig = buildString {

@@ -38,6 +38,7 @@ android {
         targetSdk = 35
         versionCode = orbitVersionCode
         versionName = orbitVersionName
+        buildConfigField("String", "ORBIT_UPDATE_REPO", "\"bhuvan96/Orbit\"")
     }
 
     buildFeatures {

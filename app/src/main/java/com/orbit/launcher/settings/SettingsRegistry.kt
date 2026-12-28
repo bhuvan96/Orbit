@@ -596,6 +596,13 @@ object SettingsRegistry {
             title = "Screenshot Storage & Silent Delete",
             subtitle = "Media access & 1-tap delete for screenshot automation",
             keywords = listOf("media", "manage media", "silent delete", "screenshot permission")
+        ),
+        SettingsSearchItem(
+            id = "backup_app_updates",
+            category = SettingsCategory.BACKUP,
+            title = "App Updates",
+            subtitle = "Check GitHub Releases, download & install Orbit updates in-app",
+            keywords = listOf("update", "updates", "upgrade", "version", "apk", "github", "release", "token", "sideload")
         )
     )
 }

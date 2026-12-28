@@ -3,4 +3,5 @@
     <exclude domain="file" path="datastore/orbit_store.preferences_pb" />
     <exclude domain="file" path="note_attachments" />
     <exclude domain="file" path="safety_backups" />
+    <exclude domain="sharedpref" path="orbit_updater_secure.xml" />
 </full-backup-content>

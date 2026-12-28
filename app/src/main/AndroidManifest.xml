@@ -23,6 +23,8 @@
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <uses-permission android:name="android.permission.ACCESS_HIDDEN_PROFILES" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- Sideload-only self-updates from GitHub Releases (runtime-gated via Install unknown apps) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Optional runtime-gated permissions (never requested at startup) -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />

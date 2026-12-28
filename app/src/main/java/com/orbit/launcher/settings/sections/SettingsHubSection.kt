@@ -182,7 +182,7 @@ internal class SettingsHubSection(private val host: SettingsHost) {
             subtitle = ctx.getString(R.string.onboarding_run_setup_subtitle),
             chipText = ctx.getString(R.string.action_open),
             chipAccent = false,
-            pos = OrbitUi.SegmentPos.SINGLE,
+            pos = OrbitUi.SegmentPos.TOP,
             itemId = "hub_onboarding"
         ) {
             host.startSettingsActivity(
@@ -191,6 +191,35 @@ internal class SettingsHubSection(private val host: SettingsHost) {
                     putExtra(com.orbit.launcher.onboarding.OnboardingActivity.EXTRA_FROM_SETTINGS, true)
                 }
             )
+        }
+        val updateState = graph.appUpdateEngine.state.value
+        val (updateSub, updateChip, updateAccent) = when (updateState) {
+            is com.orbit.launcher.updates.AppUpdateState.Available -> Triple(
+                ctx.getString(R.string.updates_hub_subtitle_available, updateState.release.versionName),
+                ctx.getString(R.string.updates_banner_action),
+                true
+            )
+            is com.orbit.launcher.updates.AppUpdateState.ReadyToInstall -> Triple(
+                ctx.getString(R.string.updates_hub_subtitle_ready, updateState.release.versionName),
+                "Install",
+                true
+            )
+            else -> Triple(
+                ctx.getString(R.string.updates_hub_subtitle_idle, graph.appUpdateEngine.currentVersionName),
+                "Check",
+                false
+            )
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_chevron_up,
+            title = ctx.getString(R.string.updates_hub_title),
+            subtitle = updateSub,
+            chipText = updateChip,
+            chipAccent = updateAccent,
+            pos = OrbitUi.SegmentPos.BOTTOM,
+            itemId = "hub_app_updates"
+        ) {
+            host.openAppUpdatesSheet()
         }
     }
 

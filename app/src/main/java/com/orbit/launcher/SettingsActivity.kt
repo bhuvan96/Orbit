@@ -26,7 +26,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.orbit.launcher.apps.IconRenderStyle
 import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.NoteAttachmentStore
@@ -93,6 +95,26 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     private var pendingExportPassphrase: CharArray? = null
     private var pendingExportIncludeVault: Boolean = false
     private lateinit var pendingWidgetRestoreFlow: com.orbit.launcher.widgets.PendingWidgetRestoreFlow
+    private var pendingInstallApkPath: String? = null
+    private var pendingOpenUpdatesSheet: Boolean = false
+
+    private val unknownSourcesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val apkPath = pendingInstallApkPath
+        pendingInstallApkPath = null
+        if (apkPath != null) {
+            if (graph.appUpdateEngine.canInstallPackages()) {
+                launchVerifiedApkInstall(apkPath)
+            } else {
+                Toast.makeText(
+                    this,
+                    getString(R.string.updates_unknown_sources_needed),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
 
     private val hubSection = SettingsHubSection(this)
     private val appearanceSection = AppearanceSettingsSection(this)
@@ -379,6 +401,16 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
             insets
         }
         ViewCompat.requestApplyInsets(rootContainer)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                graph.appUpdateEngine.state.collect {
+                    if (currentPage == SettingsPage.HUB || currentPage == SettingsPage.BACKUP) {
+                        rebuildUi()
+                    }
+                }
+            }
+        }
+        maybeOpenUpdatesSheetIfPending()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -387,6 +419,7 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
         applyInitialPageIntent(intent)
         rebuildUi()
         scheduleHighlightIfPending()
+        maybeOpenUpdatesSheetIfPending()
     }
 
     private fun applyInitialPageIntent(intent: Intent?) {
@@ -403,6 +436,20 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
             expandGroupForItem(highlight)
             pendingHighlightItemId = highlight
         }
+        if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATES, false) == true) {
+            pendingOpenUpdatesSheet = true
+            intent.removeExtra(EXTRA_OPEN_UPDATES)
+        }
+    }
+
+    private fun maybeOpenUpdatesSheetIfPending() {
+        if (!pendingOpenUpdatesSheet) return
+        pendingOpenUpdatesSheet = false
+        rootContainer.post {
+            if (!isFinishing && !isDestroyed) {
+                openAppUpdatesSheet()
+            }
+        }
     }
 
     private fun expandGroupForItem(itemId: String) {
@@ -417,6 +464,7 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
         graph.smartspace.refreshPermissions()
         graph.edgeFlickController.syncState()
         graph.parkedCarController.syncRegistration()
+        graph.appUpdateEngine.checkIfStaleAsync(lifecycleScope)
         rebuildUi()
         scheduleHighlightIfPending()
     }
@@ -555,6 +603,44 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
         val started = pendingWidgetRestoreFlow.startRestoreNext()
         if (!started) {
             Toast.makeText(this, "No installed pending widgets to restore", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun openAppUpdatesSheet() {
+        com.orbit.launcher.updates.AppUpdateSheet.show(
+            activity = this,
+            palette = palette,
+            store = graph.store,
+            engine = graph.appUpdateEngine,
+            onInstallApk = { apkPath -> launchVerifiedApkInstall(apkPath) },
+            onExportBackupFirst = { launchExportBackup() },
+            onConfigChanged = { rebuildUi() }
+        )
+    }
+
+    private fun launchVerifiedApkInstall(apkPath: String) {
+        if (!graph.appUpdateEngine.canInstallPackages()) {
+            pendingInstallApkPath = apkPath
+            Toast.makeText(
+                this,
+                getString(R.string.updates_unknown_sources_needed),
+                Toast.LENGTH_LONG
+            ).show()
+            runCatching {
+                unknownSourcesLauncher.launch(graph.appUpdateEngine.createUnknownSourcesSettingsIntent())
+            }.onFailure {
+                pendingInstallApkPath = null
+                Toast.makeText(this, "Could not open install permissions screen", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val intent = graph.appUpdateEngine.createInstallApkIntent(apkPath)
+        if (intent == null) {
+            Toast.makeText(this, "Update APK could not be opened — please re-download", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, "Could not launch Android package installer", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -719,5 +805,6 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     companion object {
         const val EXTRA_INITIAL_PAGE = "orbit_initial_page"
         const val EXTRA_HIGHLIGHT_ITEM_ID = "orbit_highlight_item_id"
+        const val EXTRA_OPEN_UPDATES = "orbit_open_updates"
     }
 }

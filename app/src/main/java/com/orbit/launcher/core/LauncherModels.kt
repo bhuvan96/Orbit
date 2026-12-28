@@ -939,5 +939,7 @@ data class OrbitPrefs(
     val smartCheckInEnabled: Boolean = true,
     // Custom command palette bangs & first-run onboarding state
     val customAppBangs: List<CustomAppBang> = emptyList(),
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    // Passive once-daily foreground check against GitHub Releases (never stores tokens)
+    val autoCheckUpdatesEnabled: Boolean = true
 )

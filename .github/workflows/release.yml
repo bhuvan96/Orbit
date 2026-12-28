@@ -124,8 +124,12 @@ jobs:
             EXTRA_ARGS+=(--prerelease)
           fi
 
+          ASSET_BASENAME="$(basename "$RELEASE_ASSET")"
+          ASSET_SHA256="$(sha256sum "$RELEASE_ASSET" | awk '{print $1}')"
+
           gh release create "$RELEASE_TAG" "$RELEASE_ASSET" \
             --title "Orbit $RELEASE_TAG" \
+            --notes "APK SHA-256 (\`$ASSET_BASENAME\`): \`$ASSET_SHA256\`" \
             --generate-notes \
             "${EXTRA_ARGS[@]}"
 

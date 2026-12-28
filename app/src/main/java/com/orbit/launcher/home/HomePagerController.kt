@@ -94,7 +94,8 @@ internal class HomePagerController(
     private val flushFeedDataIfNeeded: () -> Unit,
     private val syncSmartspaceTimerHostActive: () -> Unit,
     private val updateBottomChromeForEditMode: () -> Unit,
-    private val updateHomeGestureExclusion: () -> Unit
+    private val updateHomeGestureExclusion: () -> Unit,
+    private val onUserWorkspaceInteraction: () -> Unit = {}
 ) {
     val pagerAdapter = OrbitPagerAdapter()
     val homePageViews = LinkedHashMap<String, HomeCockpitView>()
@@ -109,8 +110,19 @@ internal class HomePagerController(
 
     private var indicatorScrubActive: Boolean = false
     private var lastScrubPageFloat: Float = 0f
+    private var isUpdatingPagerSlots: Boolean = false
 
-    fun setupPager(showFeed: Boolean, pages: List<HomePage>, jumpToHome: Boolean = false) {
+    private fun updateRememberedActiveHomePage(position: Int) {
+        val homeStart = if (feedPageEnabled) 1 else 0
+        graph.lastActiveHomePageId = currentPagerPageIds.getOrNull(position - homeStart)
+    }
+
+    fun setupPager(
+        showFeed: Boolean,
+        pages: List<HomePage>,
+        jumpToHome: Boolean = false,
+        preferredPageId: String? = null
+    ) {
         val pageIds = pages.map { it.id }
         val wantTrailingAdd = EditCarouselSlotMath.shouldShowTrailingAddCard(
             inEditMode = homePageViews.values.any { it.isEditMode() },
@@ -149,11 +161,11 @@ internal class HomePagerController(
             nextSlots += PagerSlot(EditCarouselSlotMath.ADD_PAGE_SLOT_ID, editAddPageCard)
         }
 
-        pagerAdapter.submitPages(nextSlots)
-
         val homeStart = EditCarouselSlotMath.homeStartIndex(showFeed)
         val primaryIdx = graph.store.layout.value.primaryPageIndex().coerceIn(0, pages.lastIndex.coerceAtLeast(0))
+        val preferredIdx = preferredPageId?.let { id -> pages.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
         val targetPos = when {
+            preferredIdx != null -> homeStart + preferredIdx
             jumpToHome -> homeStart + primaryIdx
             wasOnFeed && showFeed -> 0
             else -> {
@@ -163,9 +175,16 @@ internal class HomePagerController(
                 homeStart + prevHomeIdx
             }
         }
-        if (pager.currentItem != targetPos) {
-            pager.setCurrentItem(targetPos, false)
+        isUpdatingPagerSlots = true
+        try {
+            pagerAdapter.submitPages(nextSlots)
+            if (pager.currentItem != targetPos) {
+                pager.setCurrentItem(targetPos, false)
+            }
+        } finally {
+            isUpdatingPagerSlots = false
         }
+        updateRememberedActiveHomePage(targetPos)
         pageIndicatorView.setState(pages.size, (targetPos - homeStart).coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
         applyHomeInsetsToAll()
         feedPane.applySystemInsets(lastTopInset(), lastBottomInset())
@@ -290,10 +309,12 @@ internal class HomePagerController(
 
     fun wirePageIndicatorScrubbing() {
         pageIndicatorView.onPageSelected = { homeIdx ->
+            onUserWorkspaceInteraction()
             val targetPos = (if (feedPageEnabled) 1 else 0) + homeIdx.coerceIn(0, (currentHomePageCount - 1).coerceAtLeast(0))
             pager.setCurrentItem(targetPos, true)
         }
         pageIndicatorView.onScrubStart = {
+            onUserWorkspaceInteraction()
             if (currentHomePageCount > 1) {
                 val rv = pager.getChildAt(0) as? RecyclerView
                 rv?.stopScroll()
@@ -361,6 +382,9 @@ internal class HomePagerController(
             }
 
             override fun onPageSelected(position: Int) {
+                if (!isUpdatingPagerSlots) {
+                    updateRememberedActiveHomePage(position)
+                }
                 val homeStart = if (feedPageEnabled) 1 else 0
                 if (feedPageEnabled && position == 0) {
                     flushFeedDataIfNeeded()
@@ -382,6 +406,7 @@ internal class HomePagerController(
             override fun onPageScrollStateChanged(state: Int) {
                 when (state) {
                     ViewPager2.SCROLL_STATE_DRAGGING -> {
+                        onUserWorkspaceInteraction()
                         PlatformCapabilities.requestHighRefreshRate(pager)
                         homePageViews.values.forEach { it.cancelAllPendingTouches() }
                     }

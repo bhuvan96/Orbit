@@ -46,6 +46,8 @@ class AppGraph(app: Application) {
     val shortcutSearchProvider = ShortcutSearchProvider(app, catalog)
     @Volatile
     var dynamicUtilityPackages: Set<String> = emptySet()
+    @Volatile
+    var lastActiveHomePageId: String? = null
 
     private fun refreshDynamicUtilityPackagesAsync(app: Application) {
         processScope.launch(Dispatchers.IO) {
@@ -104,6 +106,7 @@ class AppGraph(app: Application) {
     )
     val screenshotWatcher = ScreenshotWatcher(app) { store.prefs.value }
     val onlineFeaturesEngine = OnlineFeaturesEngine(app, store)
+    val appUpdateEngine = com.orbit.launcher.updates.AppUpdateEngine(app, store)
     private val onlinePaletteProvider = OnlinePaletteAsyncProvider(onlineFeaturesEngine, store)
 
     val safetyBackupStore = com.orbit.launcher.core.LocalSafetyBackupStore.forContext(app)
@@ -147,6 +150,9 @@ class OrbitApp : Application() {
             g.processScope.launch {
                 g.store.awaitLoaded()
                 g.parkedCarController.cleanupOrphanedPhotosIfCleared()
+                launch(Dispatchers.IO) {
+                    g.appUpdateEngine.cleanupInstalledUpdateCache()
+                }
                 launch {
                     g.store.prefs
                         .map { it.screenshotActionsEnabled }
