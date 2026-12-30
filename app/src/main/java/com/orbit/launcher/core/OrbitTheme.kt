@@ -158,10 +158,7 @@ object OrbitTheme {
     private var cachedDarkTextOnWallpaper: Boolean? = null
 
     @Volatile
-    private var cachedKey: CacheKey? = null
-
-    @Volatile
-    private var cachedPalette: OrbitPalette? = null
+    private var cachedEntry: Pair<CacheKey, OrbitPalette>? = null
 
     @Volatile
     private var wallpaperCallbackRegistered = false
@@ -206,8 +203,7 @@ object OrbitTheme {
     }
 
     fun invalidateCache(clearWallpaperHint: Boolean = true) {
-        cachedKey = null
-        cachedPalette = null
+        cachedEntry = null
         if (clearWallpaperHint) {
             cachedDarkTextOnWallpaper = null
         }
@@ -228,9 +224,9 @@ object OrbitTheme {
         }
 
         val key = CacheKey(uiMode, systemPrimary, surface, darkTextOnWallpaper, accentMode, labelContrast)
-        val existing = cachedPalette
-        if (existing != null && cachedKey == key) {
-            return existing
+        val existing = cachedEntry
+        if (existing != null && existing.first == key) {
+            return existing.second
         }
 
         val seedTokens = OrbitAccentSeeds.tokensFor(accentMode, night)
@@ -277,8 +273,7 @@ object OrbitTheme {
             errorContainer = errorContainer,
             onErrorContainer = onErrorContainer
         )
-        cachedKey = key
-        cachedPalette = palette
+        cachedEntry = key to palette
         return palette
     }
 

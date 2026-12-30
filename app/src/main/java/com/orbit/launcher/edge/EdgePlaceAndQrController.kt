@@ -27,6 +27,12 @@ import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.smartspace.InstantPlaceCardEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -57,6 +63,8 @@ internal class EdgePlaceAndQrController(
         fun addPlaceBranchHere(existingCardId: String)
     }
 
+    private val qrScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var qrJob: Job? = null
     private var activeQrBitmap: Bitmap? = null
 
     fun showQrView(
@@ -68,6 +76,7 @@ internal class EdgePlaceAndQrController(
         dp: (Int) -> Int
     ) {
         val qrBox = host.qrContainer ?: return
+        qrJob?.cancel()
         host.prepareInlineSubView()
         qrBox.removeAllViews()
         qrBox.visibility = View.VISIBLE
@@ -141,22 +150,33 @@ internal class EdgePlaceAndQrController(
         })
 
         fun renderQrState() {
-            previewText.text = currentText
-            val matrix = QrCodeEncoder.encode(currentText)
-            val prevBmp = activeQrBitmap
-            if (matrix != null) {
-                val bmp = QrCodeEncoder.renderBitmap(matrix, dp(196))
-                qrImageView.setImageBitmap(bmp)
-                activeQrBitmap = bmp
-                qrImageWrap.visibility = View.VISIBLE
-            } else {
-                qrImageView.setImageDrawable(null)
-                activeQrBitmap = null
-                qrImageWrap.visibility = View.GONE
-                previewText.text = "Text exceeds 271-byte offline QR limit\n$currentText"
-            }
-            if (prevBmp != null && prevBmp != activeQrBitmap && !prevBmp.isRecycled) {
-                prevBmp.recycle()
+            val textToEncode = currentText
+            val targetPx = dp(196)
+            previewText.text = textToEncode
+            qrJob?.cancel()
+            qrJob = qrScope.launch {
+                val bmp = withContext(Dispatchers.Default) {
+                    val matrix = QrCodeEncoder.encode(textToEncode) ?: return@withContext null
+                    QrCodeEncoder.renderBitmap(matrix, targetPx)
+                }
+                if (host.qrContainer !== qrBox || qrBox.visibility != View.VISIBLE) {
+                    if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                    return@launch
+                }
+                val prevBmp = activeQrBitmap
+                if (bmp != null) {
+                    qrImageView.setImageBitmap(bmp)
+                    activeQrBitmap = bmp
+                    qrImageWrap.visibility = View.VISIBLE
+                } else {
+                    qrImageView.setImageDrawable(null)
+                    activeQrBitmap = null
+                    qrImageWrap.visibility = View.GONE
+                    previewText.text = "Text exceeds 271-byte offline QR limit\n$textToEncode"
+                }
+                if (prevBmp != null && prevBmp != activeQrBitmap && !prevBmp.isRecycled) {
+                    qrBox.post { if (!prevBmp.isRecycled) prevBmp.recycle() }
+                }
             }
 
             val clean = LinkCleaner.clean(currentText)
@@ -537,16 +557,25 @@ internal class EdgePlaceAndQrController(
     }
 
     fun clear() {
-        host.qrContainer?.removeAllViews()
+        qrJob?.cancel()
+        qrJob = null
+        val qrBox = host.qrContainer
+        qrBox?.removeAllViews()
         host.savePlaceContainer?.removeAllViews()
-        recycleQrBitmap()
+        recycleQrBitmap(qrBox)
     }
 
-    private fun recycleQrBitmap() {
+    private fun recycleQrBitmap(postHost: View? = host.qrContainer) {
         val bmp = activeQrBitmap
         activeQrBitmap = null
         if (bmp != null && !bmp.isRecycled) {
-            bmp.recycle()
+            if (postHost != null) {
+                postHost.post { if (!bmp.isRecycled) bmp.recycle() }
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
         }
     }
 

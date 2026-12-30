@@ -16,4 +16,7 @@
     <item name="orbit_spring_scroll_x" type="id" />
     <item name="orbit_spring_scroll_y" type="id" />
     <item name="orbit_spring_other" type="id" />
+    <item name="orbit_update_title_tag" type="id" />
+    <item name="orbit_update_body_tag" type="id" />
+    <item name="orbit_update_bar_tag" type="id" />
 </resources>

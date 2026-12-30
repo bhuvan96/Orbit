@@ -50,6 +50,7 @@ object UsageAccessSource {
     private const val RECENT_FALLBACK_THRESHOLD = 6
 
     private val todayCacheLock = Any()
+    private val recentCacheLock = Any()
     private var cachedTodayDayStartMs: Long = -1L
     private var cachedTodayFetchedAtMs: Long = 0L
     private var cachedTodayUsageByPkg: Map<String, AppDailyUsage> = emptyMap()
@@ -60,14 +61,24 @@ object UsageAccessSource {
     @Volatile
     private var cachedRecentEntries: List<RecentForegroundPackage> = emptyList()
 
+    @Volatile
+    private var cachedHasStandaloneGemini: Boolean? = null
+
+    fun invalidatePackageCache() {
+        cachedHasStandaloneGemini = null
+    }
+
     fun clearCache() {
         synchronized(todayCacheLock) {
             cachedTodayDayStartMs = -1L
             cachedTodayFetchedAtMs = 0L
             cachedTodayUsageByPkg = emptyMap()
         }
-        cachedRecentAtMs = 0L
-        cachedRecentEntries = emptyList()
+        synchronized(recentCacheLock) {
+            cachedRecentAtMs = 0L
+            cachedRecentEntries = emptyList()
+        }
+        cachedHasStandaloneGemini = null
     }
 
     fun hasPermission(context: Context): Boolean {
@@ -193,10 +204,15 @@ object UsageAccessSource {
             val event = UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
+                val eventType = event.eventType
+                if (eventType != UsageEvents.Event.ACTIVITY_RESUMED &&
+                    eventType != UsageEvents.Event.ACTIVITY_PAUSED &&
+                    eventType != UsageEvents.Event.ACTIVITY_STOPPED
+                ) continue
                 val pkg = event.packageName
                 if (pkg.isNullOrBlank()) continue
                 byPkg.getOrPut(pkg) { DailyUsageAccumulator() }
-                    .onEvent(event.eventType, event.className, event.timeStamp)
+                    .onEvent(eventType, event.className, event.timeStamp)
             }
 
             val resultMap = HashMap<String, AppDailyUsage>(byPkg.size.coerceAtLeast(16))
@@ -393,9 +409,14 @@ object UsageAccessSource {
         }
     }
 
-    private fun hasStandaloneGeminiPackage(context: Context): Boolean = runCatching {
-        context.packageManager.getLaunchIntentForPackage(GEMINI_APP_PACKAGE) != null
-    }.getOrDefault(false)
+    private fun hasStandaloneGeminiPackage(context: Context): Boolean {
+        cachedHasStandaloneGemini?.let { return it }
+        val installed = runCatching {
+            context.packageManager.getLaunchIntentForPackage(GEMINI_APP_PACKAGE) != null
+        }.getOrDefault(false)
+        cachedHasStandaloneGemini = installed
+        return installed
+    }
 
     /**
      * Returns recently foregrounded packages with timestamps across the device (most recent first),
@@ -410,44 +431,56 @@ object UsageAccessSource {
         force: Boolean = false
     ): List<RecentForegroundPackage> {
         if (!hasPermission(context)) return emptyList()
-        val cacheAgeMs = nowMs - cachedRecentAtMs
-        if (!force && cachedRecentEntries.isNotEmpty() && cacheAgeMs in 0L until RECENT_CACHE_TTL_MS) {
-            return cachedRecentEntries.take(limit)
+        if (!force) {
+            synchronized(recentCacheLock) {
+                val cacheAgeMs = nowMs - cachedRecentAtMs
+                if (cachedRecentEntries.isNotEmpty() && cacheAgeMs in 0L until RECENT_CACHE_TTL_MS) {
+                    return cachedRecentEntries.take(limit)
+                }
+            }
         }
-        val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyList()
-        val mapGemini = hasStandaloneGeminiPackage(context)
-        val result = runCatching {
-            val tracker = RecentForegroundTracker(
-                ownPackage = ownPackage,
-                mapGeminiToStandalonePackage = mapGemini
-            )
-            val events = usm.queryEvents((nowMs - RECENT_EVENTS_LOOKBACK_MS).coerceAtLeast(0L), nowMs)
-            val event = UsageEvents.Event()
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event)
-                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    tracker.onActivityResumed(event.packageName, event.className, event.timeStamp)
+        return synchronized(recentCacheLock) {
+            if (!force) {
+                val cacheAgeMs = nowMs - cachedRecentAtMs
+                if (cachedRecentEntries.isNotEmpty() && cacheAgeMs in 0L until RECENT_CACHE_TTL_MS) {
+                    return@synchronized cachedRecentEntries.take(limit)
                 }
             }
-            if (tracker.uniquePackageCount < minOf(limit, RECENT_FALLBACK_THRESHOLD)) {
-                val stats = usm.queryUsageStats(
-                    UsageStatsManager.INTERVAL_DAILY,
-                    (nowMs - RECENT_LOOKBACK_MS).coerceAtLeast(0L),
-                    nowMs
-                ).orEmpty()
-                for (stat in stats) {
-                    tracker.applyUsageStatsFallback(
-                        packageName = stat.packageName,
-                        lastTimeUsed = stat.lastTimeUsed,
-                        totalTimeInForeground = stat.totalTimeInForeground
-                    )
+            val usm = context.getSystemService(UsageStatsManager::class.java) ?: return@synchronized emptyList()
+            val mapGemini = hasStandaloneGeminiPackage(context)
+            val result = runCatching {
+                val tracker = RecentForegroundTracker(
+                    ownPackage = ownPackage,
+                    mapGeminiToStandalonePackage = mapGemini
+                )
+                val events = usm.queryEvents((nowMs - RECENT_EVENTS_LOOKBACK_MS).coerceAtLeast(0L), nowMs)
+                val event = UsageEvents.Event()
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(event)
+                    if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                        tracker.onActivityResumed(event.packageName, event.className, event.timeStamp)
+                    }
                 }
-            }
-            tracker.buildSortedEntries(limit.coerceAtLeast(24))
-        }.getOrDefault(emptyList())
-        cachedRecentAtMs = nowMs
-        cachedRecentEntries = result
-        return result.take(limit)
+                if (tracker.uniquePackageCount < minOf(limit, RECENT_FALLBACK_THRESHOLD)) {
+                    val stats = usm.queryUsageStats(
+                        UsageStatsManager.INTERVAL_DAILY,
+                        (nowMs - RECENT_LOOKBACK_MS).coerceAtLeast(0L),
+                        nowMs
+                    ).orEmpty()
+                    for (stat in stats) {
+                        tracker.applyUsageStatsFallback(
+                            packageName = stat.packageName,
+                            lastTimeUsed = stat.lastTimeUsed,
+                            totalTimeInForeground = stat.totalTimeInForeground
+                        )
+                    }
+                }
+                tracker.buildSortedEntries(limit.coerceAtLeast(24))
+            }.getOrDefault(emptyList())
+            cachedRecentAtMs = nowMs
+            cachedRecentEntries = result
+            result.take(limit)
+        }
     }
 
     /**

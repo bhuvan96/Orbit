@@ -70,10 +70,32 @@ class FloatingPinCardOverlay(
     private var isCollapsed = false
     private var isImageExpanded = false
     private var privacyHidden = false
+    private var dragFrameScheduled = false
+    private var dragFrameCallback: android.view.Choreographer.FrameCallback? = null
     private var screenW = 1080
     private var screenH = 2400
     private var topInset = 0
     private var bottomInset = 0
+
+    private fun clearPendingDragFrame() {
+        dragFrameCallback?.let { android.view.Choreographer.getInstance().removeFrameCallback(it) }
+        dragFrameCallback = null
+        dragFrameScheduled = false
+    }
+
+    private fun scheduleDragLayoutUpdate(root: View, lp: WindowManager.LayoutParams) {
+        if (dragFrameScheduled) return
+        dragFrameScheduled = true
+        val cb = android.view.Choreographer.FrameCallback {
+            dragFrameScheduled = false
+            dragFrameCallback = null
+            if (isAttached && rootView === root) {
+                runCatching { windowManager?.updateViewLayout(root, lp) }
+            }
+        }
+        dragFrameCallback = cb
+        android.view.Choreographer.getInstance().postFrameCallback(cb)
+    }
 
     val isShowing: Boolean get() = isAttached
 
@@ -200,23 +222,41 @@ class FloatingPinCardOverlay(
         layoutParams = null
         ownedBitmap = null
         isAttached = false
+        clearPendingDragFrame()
 
         if (imgView != null) {
             imgView.setImageDrawable(null)
         }
         if (root != null) {
-            if (immediate) {
+            var cleaned = false
+            val cleanup = Runnable {
+                if (cleaned) return@Runnable
+                cleaned = true
                 runCatching { windowManager?.removeViewImmediate(root) }
                 if (bmp != null && !bmp.isRecycled) {
                     bmp.recycle()
                 }
+            }
+            if (immediate) {
+                root.animate().cancel()
+                cleanup.run()
             } else {
-                root.animate().alpha(0f).scaleX(0.9f).scaleY(0.9f).setDuration(120L).withEndAction {
-                    runCatching { windowManager?.removeViewImmediate(root) }
-                    if (bmp != null && !bmp.isRecycled) {
-                        bmp.recycle()
-                    }
-                }.start()
+                root.animate().cancel()
+                root.animate()
+                    .alpha(0f)
+                    .scaleX(0.9f)
+                    .scaleY(0.9f)
+                    .setDuration(120L)
+                    .setListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                            cleanup.run()
+                        }
+
+                        override fun onAnimationCancel(animation: android.animation.Animator) {
+                            cleanup.run()
+                        }
+                    })
+                    .start()
                 onDismissed()
                 return
             }
@@ -471,11 +511,12 @@ class FloatingPinCardOverlay(
                             topInset,
                             (screenH - bottomInset - activeH).coerceAtLeast(topInset)
                         )
-                        runCatching { windowManager?.updateViewLayout(root, lp) }
+                        scheduleDragLayoutUpdate(root, lp)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    clearPendingDragFrame()
                     if (dragging) {
                         val activeW = (if (isCollapsed) dot.width else card.width).coerceAtLeast(dp(44))
                         val dismissLeft = lp.x < -(activeW * 0.35f)
@@ -496,6 +537,7 @@ class FloatingPinCardOverlay(
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    clearPendingDragFrame()
                     dragging = false
                     true
                 }

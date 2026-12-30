@@ -137,7 +137,6 @@ class OrbitNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         activeListener = WeakReference(this)
-        (application as? com.orbit.launcher.OrbitApp)?.graph?.screenshotWatcher?.start()
         if (uiActive) {
             snapshotDirtyWhileBackground = false
             scheduleRebuild(rankingMap = null, delayMs = 0L)
@@ -166,10 +165,17 @@ class OrbitNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         if (sbn != null) {
-            if (sbn.packageName in NAV_PACKAGES) {
-                captureNavigationDestination(sbn)
+            if (sbn.packageName == packageName) return
+            val n = sbn.notification
+            if (sbn.isOngoing &&
+                n.extras?.getString(Notification.EXTRA_TEMPLATE)?.contains("MediaStyle", ignoreCase = true) == true
+            ) {
+                return
             }
-            if (sbn.notification.category == Notification.CATEGORY_CALL || sbn.packageName == PIXEL_ASI_PACKAGE) {
+            if (sbn.packageName in NAV_PACKAGES) {
+                workerScope.launch { captureNavigationDestination(sbn) }
+            }
+            if (n.category == Notification.CATEGORY_CALL || sbn.packageName == PIXEL_ASI_PACKAGE) {
                 workerScope.launch { checkOtpAndAmbient(sbn) }
             }
         }
@@ -333,7 +339,8 @@ class OrbitNotificationListener : NotificationListenerService() {
                         text = text,
                         flags = n.flags,
                         shortCriticalText = shortCritical,
-                        skipDomainCheck = canCheckOngoingDomain
+                        skipDomainCheck = canCheckOngoingDomain,
+                        skipCallCheck = true
                     ))
                 ) {
                     val isTimer = n.category == Notification.CATEGORY_STOPWATCH ||
@@ -610,6 +617,9 @@ class OrbitNotificationListener : NotificationListenerService() {
                 lower.contains("destination")
             if (isNav) {
                 val nowMs = System.currentTimeMillis()
+                if (lastNavCaptureAtMs > 0L && (nowMs - lastNavCaptureAtMs) < NAV_CAPTURE_THROTTLE_MS) {
+                    return
+                }
                 if (!shouldRecordNavMemoryUpdate(lastNavTitle, title, lastNavCaptureAtMs, nowMs)) {
                     return
                 }
@@ -673,9 +683,9 @@ class OrbitNotificationListener : NotificationListenerService() {
             context: Context,
             nowMs: Long = System.currentTimeMillis()
         ): Boolean {
+            if (isConnected()) return false
             val enabled = isEnabled(context)
-            val connected = isConnected()
-            if (!shouldRequestRebind(enabled, connected, lastRebindAttemptMs, nowMs)) {
+            if (!shouldRequestRebind(enabled, isListenerConnected = false, lastRebindAttemptMs, nowMs)) {
                 return false
             }
             lastRebindAttemptMs = nowMs
@@ -851,9 +861,10 @@ class OrbitNotificationListener : NotificationListenerService() {
             text: String,
             flags: Int,
             shortCriticalText: String?,
-            skipDomainCheck: Boolean = false
+            skipDomainCheck: Boolean = false,
+            skipCallCheck: Boolean = false
         ): Boolean = NotificationClassifier.isLiveActivityNotification(
-            packageName, category, channelId, template, title, text, flags, shortCriticalText, skipDomainCheck
+            packageName, category, channelId, template, title, text, flags, shortCriticalText, skipDomainCheck, skipCallCheck
         )
 
         internal fun isEligibleForNonOngoingLiveActivity(

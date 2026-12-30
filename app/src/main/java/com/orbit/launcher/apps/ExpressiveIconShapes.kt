@@ -35,7 +35,12 @@ object ExpressiveIconShapes {
     fun getPath(shape: IconShape, sizePx: Int): Path {
         val safeSize = sizePx.coerceIn(16, 512)
         val key = PathKey(shape, safeSize)
-        return pathCache.getOrPut(key) { buildPath(shape, safeSize.toFloat()) }
+        val cached = pathCache.getOrPut(key) { buildPath(shape, safeSize.toFloat()) }
+        return Path(cached)
+    }
+
+    fun trimMemory() {
+        pathCache.clear()
     }
 
     /**

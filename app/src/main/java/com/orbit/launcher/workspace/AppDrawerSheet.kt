@@ -103,6 +103,7 @@ class AppDrawerSheet @JvmOverloads constructor(
 
     private var visibleEntries: List<AppEntry> = emptyList()
     private var frequentEntries: List<AppEntry> = emptyList()
+    private var sectionIndexMap: Map<Char, Int> = emptyMap()
     private var lastAppliedThemeKey: Int = 0
 
     private var systemTopInset: Int = 0
@@ -173,6 +174,8 @@ class AppDrawerSheet @JvmOverloads constructor(
             adapter = this@AppDrawerSheet.adapter
             setHasFixedSize(true)
             itemAnimator = null
+            recycledViewPool.setMaxRecycledViews(0, 32)
+            setItemViewCacheSize(12)
             overScrollMode = OVER_SCROLL_NEVER
             setPadding(0, dp(2), dp(24), dp(12))
             clipToPadding = false
@@ -431,6 +434,7 @@ class AppDrawerSheet @JvmOverloads constructor(
             contentCol.scaleY = 1f
             contentCol.alpha = 0f
         }
+        contentCol.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         recycler.scrollToPosition(0)
         SpringPhysics.animate(
             bgView,
@@ -447,7 +451,10 @@ class AppDrawerSheet @JvmOverloads constructor(
             dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
             stiffness = SpringForce.STIFFNESS_MEDIUM,
             startVelocity = velocityY,
-            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+            onEnd = {
+                contentCol.setLayerType(View.LAYER_TYPE_NONE, null)
+                PlatformCapabilities.clearRefreshRateHint(this)
+            }
         )
         if (focusSearch) {
             post {
@@ -462,6 +469,7 @@ class AppDrawerSheet @JvmOverloads constructor(
         if (visibility != VISIBLE || closing) return
         closing = true
         clearInlineSearch(hideKeyboard = true)
+        contentCol.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         PlatformCapabilities.requestHighRefreshRate(this)
         val h = (height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels).toFloat()
         SpringPhysics.animate(
@@ -479,6 +487,7 @@ class AppDrawerSheet @JvmOverloads constructor(
             stiffness = SpringForce.STIFFNESS_HIGH,
             startVelocity = velocityY,
             onEnd = { canceled ->
+                contentCol.setLayerType(View.LAYER_TYPE_NONE, null)
                 PlatformCapabilities.clearRefreshRateHint(this)
                 if (!canceled && closing) {
                     resetAfterClose()
@@ -511,6 +520,7 @@ class AppDrawerSheet @JvmOverloads constructor(
         translationY = 0f
         alpha = 1f
         bgView.alpha = 0f
+        contentCol.setLayerType(View.LAYER_TYPE_NONE, null)
         contentCol.translationX = 0f
         contentCol.translationY = 0f
         contentCol.scaleX = 1f
@@ -527,6 +537,7 @@ class AppDrawerSheet @JvmOverloads constructor(
 
     fun onPredictiveBackStart() {
         if (!isOpen || hasActiveSearch()) return
+        contentCol.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         PlatformCapabilities.requestHighRefreshRate(this)
         SpringPhysics.cancel(contentCol, DynamicAnimation.TRANSLATION_X)
         SpringPhysics.cancel(contentCol, DynamicAnimation.TRANSLATION_Y)
@@ -566,7 +577,10 @@ class AppDrawerSheet @JvmOverloads constructor(
             DynamicAnimation.TRANSLATION_Y,
             0f,
             stiffness = SpringForce.STIFFNESS_MEDIUM,
-            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+            onEnd = {
+                contentCol.setLayerType(View.LAYER_TYPE_NONE, null)
+                PlatformCapabilities.clearRefreshRateHint(this)
+            }
         )
     }
 
@@ -819,8 +833,10 @@ class AppDrawerSheet @JvmOverloads constructor(
 
         scrubber.setAvailableSections(filtered.map { it.sortSection }.distinct())
 
+        val sectionMap = LinkedHashMap<Char, Int>()
         val rows = ArrayList<DrawerRow>(filtered.size)
-        filtered.forEach { app ->
+        filtered.forEachIndexed { idx, app ->
+            sectionMap.putIfAbsent(app.sortSection, idx)
             rows += DrawerRow.App(
                 id = "all_${app.key.storageKey}",
                 entry = app,
@@ -828,6 +844,7 @@ class AppDrawerSheet @JvmOverloads constructor(
                 hasPopupWidget = layout.hasPopupWidgetOrPending(app.key.storageKey)
             )
         }
+        sectionIndexMap = sectionMap
         adapter.submitList(rows)
         syncChromeVisibility()
     }
@@ -860,9 +877,7 @@ class AppDrawerSheet @JvmOverloads constructor(
     }
 
     private fun scrollToSection(ch: Char) {
-        val listIdx = adapter.currentList.indexOfFirst {
-            it is DrawerRow.App && it.entry.sortSection == ch
-        }
+        val listIdx = sectionIndexMap[ch] ?: -1
         if (listIdx >= 0) {
             (recycler.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(listIdx, 0)
         }

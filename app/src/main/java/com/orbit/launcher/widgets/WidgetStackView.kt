@@ -30,6 +30,7 @@ import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.R
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
+import com.orbit.launcher.core.PlatformCapabilities
 import com.orbit.launcher.ui.OrbitUi
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.WidgetStackConfig
@@ -177,6 +178,11 @@ class WidgetStackView @JvmOverloads constructor(
     private val stackHighlightOverlay = View(context)
     private var stackDropHighlighted = false
     private val labelInterpolator = DecelerateInterpolator()
+    private val editBorderDrawable = GradientDrawable().apply { cornerRadius = dp(24).toFloat() }
+    private val stackHighlightDrawable = GradientDrawable().apply { cornerRadius = dp(24).toFloat() }
+    private val dotPillDrawable = GradientDrawable().apply { cornerRadius = dp(12).toFloat() }
+    private val lastHostSizeMap = HashMap<Int, Long>()
+    private var swipeHwLayerActive = false
 
     init {
         clipChildren = false
@@ -361,10 +367,8 @@ class WidgetStackView @JvmOverloads constructor(
     fun setEditBorderVisible(enabled: Boolean, p: OrbitPalette = palette) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             cardContainer.foreground = if (enabled) {
-                GradientDrawable().apply {
-                    cornerRadius = dp(24).toFloat()
-                    setStroke(dp(2), (0x77 shl 24) or (p.primary and 0x00FFFFFF))
-                }
+                editBorderDrawable.setStroke(dp(2), (0x77 shl 24) or (p.primary and 0x00FFFFFF))
+                editBorderDrawable
             } else {
                 null
             }
@@ -386,11 +390,9 @@ class WidgetStackView @JvmOverloads constructor(
         addDrawable?.setBounds(0, 0, dp(16), dp(16))
         addDrawable?.setTint(palette.primary)
         emptyTrigger.setCompoundDrawablesRelative(addDrawable, null, null, null)
-        stackHighlightOverlay.background = GradientDrawable().apply {
-            cornerRadius = dp(24).toFloat()
-            setColor((0x26 shl 24) or (palette.primary and 0x00FFFFFF))
-            setStroke(dp(3), palette.primary)
-        }
+        stackHighlightDrawable.setColor((0x26 shl 24) or (palette.primary and 0x00FFFFFF))
+        stackHighlightDrawable.setStroke(dp(3), palette.primary)
+        stackHighlightOverlay.background = stackHighlightDrawable
         widgetLabelView.setTextColor(OrbitTheme.homeLabelColor(palette))
         widgetLabelView.setShadowLayer(4f, 0f, 1.5f, OrbitTheme.homeLabelShadowColor(palette))
         styleRestorePlaceholder(palette)
@@ -416,11 +418,9 @@ class WidgetStackView @JvmOverloads constructor(
         if (stackDropHighlighted == highlighted) return
         stackDropHighlighted = highlighted
         if (highlighted) {
-            stackHighlightOverlay.background = GradientDrawable().apply {
-                cornerRadius = dp(24).toFloat()
-                setColor((0x28 shl 24) or (p.primary and 0x00FFFFFF))
-                setStroke(dp(3), p.primary)
-            }
+            stackHighlightDrawable.setColor((0x28 shl 24) or (p.primary and 0x00FFFFFF))
+            stackHighlightDrawable.setStroke(dp(3), p.primary)
+            stackHighlightOverlay.background = stackHighlightDrawable
             stackHighlightOverlay.visibility = VISIBLE
             stackHighlightOverlay.bringToFront()
             SpringPhysics.animate(this, DynamicAnimation.SCALE_X, 1.04f, stiffness = SpringForce.STIFFNESS_MEDIUM)
@@ -695,6 +695,13 @@ class WidgetStackView @JvmOverloads constructor(
                 resetPeek()
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
+                // Pre-warm next adjacent stacked widget on ACTION_DOWN instead of ACTION_MOVE
+                if (config.widgetIds.size > 1) {
+                    val nextId = adjacentWidgetId(1)
+                    if (nextId != AppWidgetManager.INVALID_APPWIDGET_ID && nextId != activeWidgetId) {
+                        obtainHostView(nextId)
+                    }
+                }
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -712,6 +719,8 @@ class WidgetStackView @JvmOverloads constructor(
                         return false
                     }
                     trackingSwipe = true
+                    setSwipeHwLayerActive(true)
+                    PlatformCapabilities.requestHighRefreshRate(this)
                     activeHostView?.let { hv ->
                         hv.cancelLongPressCheck()
                         cancelHostSprings(hv)
@@ -793,6 +802,10 @@ class WidgetStackView @JvmOverloads constructor(
                 resetPeek()
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
+                val nextId = adjacentWidgetId(1)
+                if (nextId != AppWidgetManager.INVALID_APPWIDGET_ID && nextId != activeWidgetId) {
+                    obtainHostView(nextId)
+                }
                 return true
             }
 
@@ -806,6 +819,8 @@ class WidgetStackView @JvmOverloads constructor(
                         WidgetStackSwipeMath.shouldInterceptVertical(dx, rawDy, touchSlop.toFloat())
                     ) {
                         trackingSwipe = true
+                        setSwipeHwLayerActive(true)
+                        PlatformCapabilities.requestHighRefreshRate(this)
                         current?.let { hv ->
                             hv.cancelLongPressCheck()
                             cancelHostSprings(hv)
@@ -839,6 +854,9 @@ class WidgetStackView @JvmOverloads constructor(
                         val pv = obtainHostView(targetId)
                         if (pv != null) {
                             cancelHostSprings(pv)
+                            if (swipeHwLayerActive) {
+                                pv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                            }
                             peekWidgetId = targetId
                             peekHostView = pv
                             pv.visibility = VISIBLE
@@ -939,12 +957,27 @@ class WidgetStackView @JvmOverloads constructor(
         return super.onTouchEvent(event)
     }
 
+    private fun setSwipeHwLayerActive(active: Boolean) {
+        if (swipeHwLayerActive == active) return
+        swipeHwLayerActive = active
+        val layerType = if (active) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
+        activeHostView?.setLayerType(layerType, null)
+        peekHostView?.setLayerType(layerType, null)
+    }
+
     private fun restoreInteractiveCancel() {
-        activeHostView?.let { cur ->
-            SpringPhysics.animate(cur, DynamicAnimation.TRANSLATION_Y, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        val cur = activeHostView
+        if (cur != null) {
+            SpringPhysics.animate(cur, DynamicAnimation.TRANSLATION_Y, 0f, stiffness = SpringForce.STIFFNESS_MEDIUM) {
+                setSwipeHwLayerActive(false)
+                PlatformCapabilities.clearRefreshRateHint(this)
+            }
             SpringPhysics.animate(cur, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
             SpringPhysics.animate(cur, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
             SpringPhysics.animate(cur, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
+        } else {
+            setSwipeHwLayerActive(false)
+            PlatformCapabilities.clearRefreshRateHint(this)
         }
         resetPeek()
         if (showWidgetLabel && activeWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
@@ -984,6 +1017,7 @@ class WidgetStackView @JvmOverloads constructor(
 
         if (prevView != null && prevView !== nextView) {
             cancelHostSprings(prevView)
+            prevView.setLayerType(View.LAYER_TYPE_NONE, null)
             prevView.translationY = 0f
             prevView.scaleX = 1f
             prevView.scaleY = 1f
@@ -1006,6 +1040,9 @@ class WidgetStackView @JvmOverloads constructor(
         activeHostView = nextView
 
         if (animateDirection != 0) {
+            swipeHwLayerActive = true
+            nextView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            PlatformCapabilities.requestHighRefreshRate(this)
             if (!wasPeekingNext) {
                 nextView.translationY = animateDirection * dp(44).toFloat()
                 nextView.scaleX = 0.94f
@@ -1017,12 +1054,22 @@ class WidgetStackView @JvmOverloads constructor(
                 DynamicAnimation.TRANSLATION_Y,
                 0f,
                 dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
-                stiffness = SpringForce.STIFFNESS_MEDIUM
+                stiffness = SpringForce.STIFFNESS_MEDIUM,
+                onEnd = {
+                    if (activeHostView === nextView) {
+                        setSwipeHwLayerActive(false)
+                    } else {
+                        nextView.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                    PlatformCapabilities.clearRefreshRateHint(this)
+                }
             )
             SpringPhysics.animate(nextView, DynamicAnimation.SCALE_X, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
             SpringPhysics.animate(nextView, DynamicAnimation.SCALE_Y, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
             SpringPhysics.animate(nextView, DynamicAnimation.ALPHA, 1f, stiffness = SpringForce.STIFFNESS_MEDIUM)
         } else {
+            setSwipeHwLayerActive(false)
+            PlatformCapabilities.clearRefreshRateHint(this)
             nextView.translationY = 0f
             nextView.scaleX = 1f
             nextView.scaleY = 1f
@@ -1169,26 +1216,44 @@ class WidgetStackView @JvmOverloads constructor(
             return
         }
         dotRail.visibility = VISIBLE
-        dotPill.removeAllViews()
-        dotPill.background = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat()
-            setColor((0x66 shl 24) or (palette.surfaceContainerHighest and 0x00FFFFFF))
-        }
+        dotPillDrawable.setColor((0x66 shl 24) or (palette.surfaceContainerHighest and 0x00FFFFFF))
+        dotPill.background = dotPillDrawable
         val activeIdx = config.activeIndex.coerceIn(0, count - 1)
         dotRail.contentDescription = "Widget ${activeIdx + 1} of $count. Tap for next widget"
+        val reuseDots = dotPill.childCount == count
+        if (!reuseDots) {
+            dotPill.removeAllViews()
+        }
+        val activeW = dp(7)
+        val activeH = dp(14)
+        val inactiveSize = dp(5)
+        val marginTop = dp(4)
+        val cornerR = dp(4).toFloat()
         for (i in 0 until count) {
-            val dot = View(context).apply {
-                val isCurrent = i == activeIdx
-                val size = if (isCurrent) dp(7) else dp(5)
-                layoutParams = LinearLayout.LayoutParams(size, if (isCurrent) dp(14) else size).apply {
-                    if (i > 0) topMargin = dp(4)
-                }
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(4).toFloat()
-                    setColor(if (isCurrent) palette.primary else palette.onSurfaceVariant)
+            val isCurrent = i == activeIdx
+            val w = if (isCurrent) activeW else inactiveSize
+            val h = if (isCurrent) activeH else inactiveSize
+            val dot = if (reuseDots) {
+                dotPill.getChildAt(i)
+            } else {
+                View(context).also { v ->
+                    v.background = GradientDrawable().apply { cornerRadius = cornerR }
+                    dotPill.addView(v, LinearLayout.LayoutParams(w, h).apply {
+                        if (i > 0) topMargin = marginTop
+                    })
                 }
             }
-            dotPill.addView(dot)
+            val lp = dot.layoutParams as? LinearLayout.LayoutParams
+            if (lp != null && (lp.width != w || lp.height != h)) {
+                lp.width = w
+                lp.height = h
+                dot.layoutParams = lp
+            }
+            val bg = (dot.background as? GradientDrawable) ?: GradientDrawable().also {
+                it.cornerRadius = cornerR
+                dot.background = it
+            }
+            bg.setColor(if (isCurrent) palette.primary else palette.onSurfaceVariant)
         }
     }
 
@@ -1205,6 +1270,10 @@ class WidgetStackView @JvmOverloads constructor(
         } else {
             config.heightDp.coerceIn(56, 460)
         }
+        val packedSize = (widthDp.toLong() shl 32) or (heightDp.toLong() and 0xFFFFFFFFL)
+        val hostId = hostView.appWidgetId
+        if (lastHostSizeMap[hostId] == packedSize) return
+        lastHostSizeMap[hostId] = packedSize
         runCatching {
             hostView.updateAppWidgetSize(
                 Bundle(),
@@ -1227,8 +1296,14 @@ class WidgetStackView @JvmOverloads constructor(
         velocityTracker = null
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        hostViewCache.values.forEach { bindHostViewCallbacks(it) }
+    }
+
     override fun onDetachedFromWindow() {
         recycleVelocityTracker()
+        hostViewCache.values.forEach { it.clearCallbacks() }
         super.onDetachedFromWindow()
     }
 

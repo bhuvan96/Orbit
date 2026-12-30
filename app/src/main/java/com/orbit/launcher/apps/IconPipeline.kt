@@ -136,6 +136,12 @@ class IconPipeline(
         override fun sizeOf(key: IconCacheKey, value: Bitmap): Int = value.allocationByteCount
     }
 
+    private val silhouetteCache = object : LruCache<String, IntArray>(2 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: IntArray): Int = (value.size * 4).coerceAtLeast(1)
+    }
+
+    private val inFlightCallbacks = ConcurrentHashMap<IconCacheKey, MutableList<(Bitmap) -> Unit>>()
+
     private val placeholderBitmaps = ConcurrentHashMap<IconShape, Bitmap>()
 
     private fun placeholderBitmapFor(shape: IconShape): Bitmap =
@@ -207,17 +213,38 @@ class IconPipeline(
         }
 
         val viewRef = WeakReference(imageView)
+        var shouldDispatch = false
+        val callback: (Bitmap) -> Unit = { bitmap ->
+            mainHandler.post {
+                val target = viewRef.get() ?: return@post
+                if (target.getTag(R.id.orbit_icon_tag) == key) {
+                    target.setImageBitmap(bitmap)
+                }
+            }
+        }
+        inFlightCallbacks.compute(key) { _, existing ->
+            if (existing == null) {
+                shouldDispatch = true
+                mutableListOf(callback)
+            } else {
+                existing.add(callback)
+                existing
+            }
+        }
+        if (!shouldDispatch) return
+
         enqueue(PRIORITY_UI) {
-            val bitmap = cache.get(key) ?: renderIcon(entry, sizePx, style)?.also {
-                cache.put(key, it)
+            var bitmap: Bitmap? = null
+            var waiters: List<(Bitmap) -> Unit> = emptyList()
+            try {
+                bitmap = cache.get(key) ?: renderIcon(entry, key.sizePx, style)?.also {
+                    cache.put(key, it)
+                }
+            } finally {
+                waiters = inFlightCallbacks.remove(key).orEmpty()
             }
             if (bitmap != null && !bitmap.isRecycled) {
-                mainHandler.post {
-                    val target = viewRef.get() ?: return@post
-                    if (target.getTag(R.id.orbit_icon_tag) == key) {
-                        target.setImageBitmap(bitmap)
-                    }
-                }
+                for (w in waiters) w(bitmap)
             }
         }
     }
@@ -262,7 +289,7 @@ class IconPipeline(
                 userSerial = userSerial,
                 parentEntry = parentEntry,
                 shortcutInfo = shortcutInfo,
-                sizePx = sizePx,
+                sizePx = key.sizePx,
                 style = style,
                 showParentBadge = showParentBadge
             )?.also { cache.put(key, it) }
@@ -281,7 +308,7 @@ class IconPipeline(
     fun loadSyncForDrawable(entry: AppEntry, sizePx: Int): Bitmap? {
         val style = activeStyle
         val key = keyFor(entry, sizePx, style)
-        return cache.get(key) ?: renderIcon(entry, sizePx, style)?.also {
+        return cache.get(key) ?: renderIcon(entry, key.sizePx, style)?.also {
             cache.put(key, it)
         }
     }
@@ -298,7 +325,7 @@ class IconPipeline(
                     null
                 } else {
                     val key = keyFor(entry, sizePx, style)
-                    cache.get(key) ?: renderIcon(entry, sizePx, style)?.also { cache.put(key, it) }
+                    cache.get(key) ?: renderIcon(entry, key.sizePx, style)?.also { cache.put(key, it) }
                 }
             }
             mainHandler.post { onLoaded(bitmaps) }
@@ -313,10 +340,18 @@ class IconPipeline(
                 cache.remove(key)
             }
         }
+        val silKeys = silhouetteCache.snapshot().keys
+        for (key in silKeys) {
+            val pkg = key.substringBefore('/')
+            if (pkg in packages) {
+                silhouetteCache.remove(key)
+            }
+        }
     }
 
     fun clearCache() {
         cache.evictAll()
+        silhouetteCache.evictAll()
     }
 
     @Suppress("DEPRECATION")
@@ -325,10 +360,12 @@ class IconPipeline(
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
                 cache.evictAll()
+                silhouetteCache.evictAll()
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
                 level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
                 cache.trimToSize(maxCacheBytes / 2)
+                silhouetteCache.trimToSize(1024 * 1024)
             }
         }
     }
@@ -342,7 +379,7 @@ class IconPipeline(
             if (cache.get(key) != null) continue
             enqueue(PRIORITY_PREWARM) {
                 if (cache.get(key) == null && activeStyle == style) {
-                    renderIcon(entry, sizePx, style)?.let { cache.put(key, it) }
+                    renderIcon(entry, key.sizePx, style)?.let { cache.put(key, it) }
                 }
             }
         }
@@ -357,7 +394,7 @@ class IconPipeline(
         val rawDrawable = resolveRawDrawable(entry) ?: return null
 
         val themedBitmap = if (style.themedIcons) {
-            renderThemedOrNull(rawDrawable, safeSize, style)
+            renderThemedOrNull(rawDrawable, safeSize, style, entry.key.storageKey)
         } else {
             null
         }
@@ -465,7 +502,8 @@ class IconPipeline(
     private fun renderThemedOrNull(
         rawDrawable: Drawable,
         safeSize: Int,
-        style: IconRenderStyle
+        style: IconRenderStyle,
+        silhouetteKey: String? = null
     ): Bitmap? {
         // Path 1: Native Android 13+ AdaptiveIconDrawable <monochrome> layer
         if (rawDrawable is AdaptiveIconDrawable) {
@@ -477,7 +515,7 @@ class IconPipeline(
 
         // Path 2: Universal Auto-Monochrome silhouette synthesis (Android 16 QPR2 / 17 parity)
         if (!style.autoMonochrome) return null
-        return renderAutoMonochrome(rawDrawable, safeSize, style)
+        return renderAutoMonochrome(rawDrawable, safeSize, style, silhouetteKey)
     }
 
     private fun renderNativeMonochrome(
@@ -511,31 +549,36 @@ class IconPipeline(
     private fun renderAutoMonochrome(
         rawDrawable: Drawable,
         safeSize: Int,
-        style: IconRenderStyle
+        style: IconRenderStyle,
+        silhouetteKey: String? = null
     ): Bitmap {
         // Sample at a compact working resolution (max 96px) for fast off-UI-thread extraction
         val sampleSize = safeSize.coerceAtMost(96)
-        val scratch = Bitmap.createBitmap(sampleSize, sampleSize, Bitmap.Config.ARGB_8888)
-        val sc = Canvas(scratch)
         val isAdaptiveFgOnly = rawDrawable is AdaptiveIconDrawable && rawDrawable.foreground != null
+        val silCacheKey = silhouetteKey?.let { "$it|$isAdaptiveFgOnly|$sampleSize" }
+        val alphaMask = silCacheKey?.let { silhouetteCache.get(it) } ?: run {
+            val scratch = Bitmap.createBitmap(sampleSize, sampleSize, Bitmap.Config.ARGB_8888)
+            val sc = Canvas(scratch)
+            if (isAdaptiveFgOnly) {
+                val fg = (rawDrawable as AdaptiveIconDrawable).foreground!!
+                val copyFg = fg.constantState?.newDrawable(context.resources)?.mutate() ?: fg.mutate()
+                val pad = (sampleSize * 0.22f).roundToInt()
+                copyFg.setBounds(-pad, -pad, sampleSize + pad, sampleSize + pad)
+                copyFg.draw(sc)
+            } else {
+                val copy = rawDrawable.constantState?.newDrawable(context.resources)?.mutate() ?: rawDrawable.mutate()
+                copy.setBounds(0, 0, sampleSize, sampleSize)
+                copy.draw(sc)
+            }
 
-        if (isAdaptiveFgOnly) {
-            val fg = (rawDrawable as AdaptiveIconDrawable).foreground!!
-            val copyFg = fg.constantState?.newDrawable(context.resources)?.mutate() ?: fg.mutate()
-            val pad = (sampleSize * 0.22f).roundToInt()
-            copyFg.setBounds(-pad, -pad, sampleSize + pad, sampleSize + pad)
-            copyFg.draw(sc)
-        } else {
-            val copy = rawDrawable.constantState?.newDrawable(context.resources)?.mutate() ?: rawDrawable.mutate()
-            copy.setBounds(0, 0, sampleSize, sampleSize)
-            copy.draw(sc)
+            val pixels = IntArray(sampleSize * sampleSize)
+            scratch.getPixels(pixels, 0, sampleSize, 0, 0, sampleSize, sampleSize)
+            scratch.recycle()
+
+            AutoMonochromeEngine.extractSilhouetteAlpha(pixels, sampleSize, sampleSize).also { mask ->
+                if (silCacheKey != null) silhouetteCache.put(silCacheKey, mask)
+            }
         }
-
-        val pixels = IntArray(sampleSize * sampleSize)
-        scratch.getPixels(pixels, 0, sampleSize, 0, 0, sampleSize, sampleSize)
-        scratch.recycle()
-
-        val alphaMask = AutoMonochromeEngine.extractSilhouetteAlpha(pixels, sampleSize, sampleSize)
         val tintedPixels = AutoMonochromeEngine.tintMask(alphaMask, style.glyphColor)
         val glyphBmp = Bitmap.createBitmap(tintedPixels, sampleSize, sampleSize, Bitmap.Config.ARGB_8888)
 
@@ -605,7 +648,8 @@ class IconPipeline(
             ?: runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
             ?: return null
 
-        val themed = if (style.themedIcons) renderThemedOrNull(rawDrawable, safeSize, style) else null
+        val scSilKey = "$packageName/sc::$shortcutId@$userSerial"
+        val themed = if (style.themedIcons) renderThemedOrNull(rawDrawable, safeSize, style, scSilKey) else null
         val base = themed ?: renderFullColorShaped(rawDrawable, safeSize, style.shape)
 
         if (!showParentBadge || parentEntry == null) {
@@ -677,6 +721,13 @@ class IconPipeline(
         private const val PRIORITY_UI = 0
         private const val PRIORITY_PREWARM = 1
 
+        private fun bucketSizePx(sizePx: Int): Int = when {
+            sizePx <= 64 -> 64
+            sizePx <= 112 -> 112
+            sizePx <= 176 -> 176
+            else -> 256
+        }
+
         fun buildCacheKey(
             storageKey: String,
             packageName: String,
@@ -686,7 +737,7 @@ class IconPipeline(
         ): IconCacheKey = IconCacheKey(
             storageKey = storageKey,
             packageName = packageName,
-            sizePx = sizePx,
+            sizePx = bucketSizePx(sizePx),
             paused = paused,
             shape = style.shape,
             themedIcons = style.themedIcons,

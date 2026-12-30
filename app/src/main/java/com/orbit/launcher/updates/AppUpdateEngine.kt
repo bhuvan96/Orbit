@@ -15,12 +15,14 @@ import com.orbit.launcher.core.OrbitLog
 import com.orbit.launcher.core.OrbitStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -33,6 +35,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -51,6 +56,8 @@ class AppUpdateEngine(
     private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
+    private val checkInFlight = AtomicBoolean(false)
+
     @Volatile
     private var activeDownloadJob: Job? = null
 
@@ -65,11 +72,14 @@ class AppUpdateEngine(
         if (current is AppUpdateState.Checking ||
             current is AppUpdateState.Downloading ||
             current is AppUpdateState.ReadyToInstall ||
-            current is AppUpdateState.Available
+            current is AppUpdateState.Available ||
+            current is AppUpdateState.NeedsToken
         ) {
             return
         }
-        val elapsed = nowMsProvider() - tokenStore.lastCheckAtMs()
+        val now = nowMsProvider()
+        if (now < tokenStore.backoffUntilMs()) return
+        val elapsed = now - tokenStore.lastCheckAtMs()
         if (elapsed in 0 until CHECK_INTERVAL_MS) return
         if (!hasValidatedInternet()) return
         scope.launch { checkForUpdates(force = false) }
@@ -77,38 +87,73 @@ class AppUpdateEngine(
 
     suspend fun checkForUpdates(force: Boolean = true): AppUpdateState {
         val current = _state.value
-        if (current is AppUpdateState.Checking || current is AppUpdateState.Downloading) {
-            return current
-        }
+        if (current is AppUpdateState.Downloading) return current
+        if (!checkInFlight.compareAndSet(false, true)) return _state.value
+        val previousState = _state.value
         _state.value = AppUpdateState.Checking
-        val result = withContext(Dispatchers.IO) { fetchLatestReleaseState(force) }
-        _state.value = result
-        return result
+        return try {
+            val result = withContext(Dispatchers.IO) { fetchLatestReleaseState(force, previousState) }
+            _state.value = result
+            result
+        } finally {
+            checkInFlight.set(false)
+        }
     }
 
-    private fun fetchLatestReleaseState(force: Boolean): AppUpdateState {
+    private fun fetchLatestReleaseState(force: Boolean, previousState: AppUpdateState): AppUpdateState {
         val repo = tokenStore.repoSlug()
         val token = tokenStore.readToken()
         val apiUrl = "https://api.github.com/repos/$repo/releases?per_page=10"
+        val etag = if (!force) tokenStore.lastEtag() else null
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("X-GitHub-Api-Version", GITHUB_API_VERSION)
-                setRequestProperty("User-Agent", "OrbitLauncher/$currentVersionName (Android)")
-                if (!token.isNullOrBlank()) {
-                    setRequestProperty("Authorization", "Bearer $token")
-                }
+            conn = openFollowingSafeRedirects(
+                initialUrl = apiUrl,
+                authToken = token,
+                acceptHeader = "application/vnd.github+json",
+                readTimeoutMs = READ_TIMEOUT_MS,
+                ifNoneMatch = etag,
+                includeApiVersion = true
+            )
+            if (conn == null) {
+                val now = nowMsProvider()
+                tokenStore.setBackoffUntilMs(now + ERROR_BACKOFF_MS)
+                return if (force) AppUpdateState.Error("Blocked or invalid GitHub API redirect.")
+                else AppUpdateState.Idle
             }
             val code = conn.responseCode
             val now = nowMsProvider()
             when (code) {
+                HttpURLConnection.HTTP_NOT_MODIFIED -> {
+                    tokenStore.recordCheckNow(now)
+                    when (previousState) {
+                        is AppUpdateState.Available,
+                        is AppUpdateState.ReadyToInstall -> previousState
+                        else -> lastCandidateRelease?.takeIf {
+                            GitHubReleaseParser.isNewerVersion(it.versionName, currentVersionName)
+                        }?.let { rel ->
+                            val cachedApk = findVerifiedCachedApk(rel)
+                            if (cachedApk != null) {
+                                AppUpdateState.ReadyToInstall(
+                                    release = rel,
+                                    apkFilePath = cachedApk.file.absolutePath,
+                                    verifiedSha256 = cachedApk.sha256,
+                                    signatureMatchesInstalled = cachedApk.signatureMatchesInstalled,
+                                    sha256MatchedExpected = cachedApk.sha256MatchedExpected
+                                )
+                            } else {
+                                AppUpdateState.Available(rel, currentVersionName, now)
+                            }
+                        } ?: AppUpdateState.UpToDate(currentVersionName, now)
+                    }
+                }
                 in 200..299 -> {
-                    val body = readBoundedUtf8(conn)
+                    val (body, truncated) = readBoundedUtf8(conn)
+                    if (truncated) {
+                        tokenStore.setBackoffUntilMs(now + ERROR_BACKOFF_MS)
+                        return AppUpdateState.Error("GitHub release metadata exceeded size limit.")
+                    }
+                    conn.getHeaderField("ETag")?.let { tokenStore.saveEtag(it) }
                     tokenStore.recordCheckNow(now)
                     val newest = GitHubReleaseParser.parseNewestApkRelease(body)
                     if (newest != null && GitHubReleaseParser.isNewerVersion(newest.versionName, currentVersionName)) {
@@ -119,7 +164,8 @@ class AppUpdateEngine(
                                 release = newest,
                                 apkFilePath = cachedApk.file.absolutePath,
                                 verifiedSha256 = cachedApk.sha256,
-                                signatureMatchesInstalled = cachedApk.signatureMatchesInstalled
+                                signatureMatchesInstalled = cachedApk.signatureMatchesInstalled,
+                                sha256MatchedExpected = cachedApk.sha256MatchedExpected
                             )
                         } else {
                             AppUpdateState.Available(newest, currentVersionName, now)
@@ -129,23 +175,36 @@ class AppUpdateEngine(
                         AppUpdateState.UpToDate(currentVersionName, now)
                     }
                 }
-                401 -> AppUpdateState.NeedsToken(
-                    repo = repo,
-                    message = "Saved GitHub token was rejected or expired. Update your read-only token."
-                )
-                404 -> AppUpdateState.NeedsToken(
-                    repo = repo,
-                    message = if (token.isNullOrBlank()) {
-                        "Private repository detected — add a read-only GitHub token to check for updates."
-                    } else {
-                        "Repository not found or token lacks Contents (Read-only) access to $repo."
-                    }
-                )
+                401 -> {
+                    tokenStore.setBackoffUntilMs(now + AUTH_BACKOFF_MS)
+                    AppUpdateState.NeedsToken(
+                        repo = repo,
+                        message = "Saved GitHub token was rejected or expired. Update your read-only token."
+                    )
+                }
+                404 -> {
+                    tokenStore.setBackoffUntilMs(now + AUTH_BACKOFF_MS)
+                    AppUpdateState.NeedsToken(
+                        repo = repo,
+                        message = if (token.isNullOrBlank()) {
+                            "Private repository detected — add a read-only GitHub token to check for updates."
+                        } else {
+                            "Repository not found or token lacks Contents (Read-only) access to $repo."
+                        }
+                    )
+                }
                 403 -> {
                     val remaining = conn.getHeaderField("X-RateLimit-Remaining")
                     if (remaining == "0") {
+                        val backoffMs = parseRateLimitBackoffMs(
+                            resetEpochSec = conn.getHeaderField("X-RateLimit-Reset"),
+                            retryAfterSec = conn.getHeaderField("Retry-After"),
+                            nowMs = now
+                        )
+                        tokenStore.setBackoffUntilMs(now + backoffMs)
                         AppUpdateState.Error("GitHub API rate limit reached. Try again later or add a read-only token.")
                     } else {
+                        tokenStore.setBackoffUntilMs(now + AUTH_BACKOFF_MS)
                         AppUpdateState.NeedsToken(
                             repo = repo,
                             message = "GitHub access denied — ensure your token has Contents (Read-only) access to $repo."
@@ -154,6 +213,7 @@ class AppUpdateEngine(
                 }
                 else -> {
                     OrbitLog.w(TAG, "Release check HTTP $code")
+                    tokenStore.setBackoffUntilMs(now + ERROR_BACKOFF_MS)
                     if (force) AppUpdateState.Error("GitHub returned HTTP $code. Try again shortly.")
                     else AppUpdateState.Idle
                 }
@@ -162,6 +222,7 @@ class AppUpdateEngine(
             throw ce
         } catch (t: Throwable) {
             OrbitLog.w(TAG, "Release check failed: ${t.javaClass.simpleName}")
+            tokenStore.setBackoffUntilMs(nowMsProvider() + ERROR_BACKOFF_MS)
             if (force) AppUpdateState.Error("Could not reach GitHub. Check your internet connection.")
             else AppUpdateState.Idle
         } finally {
@@ -169,20 +230,37 @@ class AppUpdateEngine(
         }
     }
 
+    private fun parseRateLimitBackoffMs(resetEpochSec: String?, retryAfterSec: String?, nowMs: Long): Long {
+        retryAfterSec?.trim()?.toLongOrNull()?.takeIf { it > 0L }?.let { sec ->
+            return (sec * 1000L).coerceIn(ERROR_BACKOFF_MS, MAX_RATE_LIMIT_BACKOFF_MS)
+        }
+        resetEpochSec?.trim()?.toLongOrNull()?.takeIf { it > 0L }?.let { epochSec ->
+            val delta = epochSec * 1000L - nowMs
+            if (delta > 0L) return delta.coerceIn(ERROR_BACKOFF_MS, MAX_RATE_LIMIT_BACKOFF_MS)
+        }
+        return DEFAULT_RATE_LIMIT_BACKOFF_MS
+    }
+
     fun startDownload(scope: CoroutineScope, release: AppUpdateRelease) {
         activeDownloadJob?.cancel()
         lastCandidateRelease = release
-        activeDownloadJob = scope.launch(Dispatchers.IO) {
+        var launchedJob: Job? = null
+        launchedJob = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val dir = apkUpdatesDir()
             if (!dir.exists() && !dir.mkdirs()) {
                 _state.value = AppUpdateState.Error("Could not create update cache folder.")
                 return@launch
             }
             val safeTag = AppUpdateSecurity.sanitizeFileToken(release.tagName)
-            val partFile = File(dir, "orbit-$safeTag.apk.part")
+            val uniqueId = UUID.randomUUID().toString().take(8)
+            val partFile = File(dir, "orbit-$safeTag-$uniqueId.apk.part")
             val finalFile = File(dir, "orbit-$safeTag.apk")
-            partFile.delete()
-            var conn: HttpURLConnection? = null
+            val connRef = AtomicReference<HttpURLConnection?>(null)
+            val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    runCatching { connRef.get()?.disconnect() }
+                }
+            }
             try {
                 val token = tokenStore.readToken()
                 val useApiAsset = !token.isNullOrBlank() &&
@@ -193,7 +271,7 @@ class AppUpdateEngine(
                     return@launch
                 }
 
-                conn = openFollowingSafeRedirects(
+                val conn = openFollowingSafeRedirects(
                     initialUrl = initialUrl,
                     authToken = if (useApiAsset) token else null,
                     acceptHeader = if (useApiAsset) "application/octet-stream" else "*/*"
@@ -202,6 +280,8 @@ class AppUpdateEngine(
                     _state.value = AppUpdateState.Error("Could not follow GitHub download redirect.")
                     return@launch
                 }
+                connRef.set(conn)
+                coroutineContext.ensureActive()
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     _state.value = if (code == 401 || code == 403 || code == 404) {
@@ -262,11 +342,12 @@ class AppUpdateEngine(
                     _state.value = AppUpdateState.Error("SHA-256 verification failed. The download may be corrupted.")
                     return@launch
                 }
+                val shaMatched = expectedSha != null && computedSha == expectedSha
 
                 val apkCheck = verifyDownloadedApk(partFile)
                 if (apkCheck == null) {
                     partFile.delete()
-                    _state.value = AppUpdateState.Error("Downloaded file is not a valid Orbit APK.")
+                    _state.value = AppUpdateState.Error("Downloaded file is not a valid newer Orbit APK.")
                     return@launch
                 }
 
@@ -285,32 +366,40 @@ class AppUpdateEngine(
                     release = release,
                     apkFilePath = finalFile.absolutePath,
                     verifiedSha256 = computedSha,
-                    signatureMatchesInstalled = apkCheck.signatureMatchesInstalled
+                    signatureMatchesInstalled = apkCheck.signatureMatchesInstalled,
+                    sha256MatchedExpected = shaMatched
                 )
             } catch (ce: CancellationException) {
                 partFile.delete()
-                val fallback = lastCandidateRelease
-                _state.value = if (fallback != null) {
-                    AppUpdateState.Available(fallback, currentVersionName, nowMsProvider())
-                } else {
-                    AppUpdateState.Idle
+                if (activeDownloadJob === launchedJob) {
+                    val fallback = lastCandidateRelease
+                    _state.value = if (fallback != null) {
+                        AppUpdateState.Available(fallback, currentVersionName, nowMsProvider())
+                    } else {
+                        AppUpdateState.Idle
+                    }
                 }
                 throw ce
             } catch (t: Throwable) {
                 partFile.delete()
                 OrbitLog.w(TAG, "APK download failed: ${t.javaClass.simpleName}")
-                _state.value = AppUpdateState.Error("Download failed. Check your connection and try again.")
+                if (activeDownloadJob === launchedJob) {
+                    _state.value = AppUpdateState.Error("Download failed. Check your connection and try again.")
+                }
             } finally {
-                conn?.disconnect()
+                cancelHandle.dispose()
+                connRef.getAndSet(null)?.disconnect()
             }
         }
+        activeDownloadJob = launchedJob
+        launchedJob.start()
     }
 
     fun cancelDownload() {
         val job = activeDownloadJob
         activeDownloadJob = null
         job?.cancel()
-        deletePartFiles()
+        CoroutineScope(Dispatchers.IO).launch { deletePartFiles() }
         val fallback = lastCandidateRelease
         _state.value = if (fallback != null) {
             AppUpdateState.Available(fallback, currentVersionName, nowMsProvider())
@@ -385,7 +474,8 @@ class AppUpdateEngine(
     private data class CachedApkMatch(
         val file: File,
         val sha256: String,
-        val signatureMatchesInstalled: Boolean
+        val signatureMatchesInstalled: Boolean,
+        val sha256MatchedExpected: Boolean
     )
 
     private data class ApkVerification(
@@ -407,7 +497,12 @@ class AppUpdateEngine(
             file.delete()
             return null
         }
-        return CachedApkMatch(file, sha, check.signatureMatchesInstalled)
+        return CachedApkMatch(
+            file = file,
+            sha256 = sha,
+            signatureMatchesInstalled = check.signatureMatchesInstalled,
+            sha256MatchedExpected = expected != null && sha == expected
+        )
     }
 
     private fun verifyDownloadedApk(file: File): ApkVerification? {
@@ -416,12 +511,23 @@ class AppUpdateEngine(
         val archiveInfo = runCatching { pm.getPackageArchiveInfo(file.absolutePath, flags) }.getOrNull()
             ?: return null
         if (archiveInfo.packageName != context.packageName) return null
+        val archiveVer = archiveInfo.versionName?.let { SemanticVersion.parse(it) }
+        val installedVer = SemanticVersion.parse(currentVersionName)
+        if (archiveVer != null && installedVer != null && archiveVer <= installedVer) {
+            return null
+        }
         val installedInfo = runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull()
-            ?: return ApkVerification(signatureMatchesInstalled = true)
+            ?: return ApkVerification(signatureMatchesInstalled = false)
         val archiveCerts = signingCertDigests(archiveInfo)
         val installedCerts = signingCertDigests(installedInfo)
+        val eitherMultiSigner = archiveInfo.signingInfo?.hasMultipleSigners() == true ||
+            installedInfo.signingInfo?.hasMultipleSigners() == true
         val matches = archiveCerts.isNotEmpty() && installedCerts.isNotEmpty() &&
-            archiveCerts.intersect(installedCerts).isNotEmpty()
+            if (eitherMultiSigner) {
+                archiveCerts == installedCerts
+            } else {
+                archiveCerts.intersect(installedCerts).isNotEmpty()
+            }
         return ApkVerification(signatureMatchesInstalled = matches)
     }
 
@@ -440,7 +546,10 @@ class AppUpdateEngine(
     private fun openFollowingSafeRedirects(
         initialUrl: String,
         authToken: String?,
-        acceptHeader: String
+        acceptHeader: String,
+        readTimeoutMs: Int = DOWNLOAD_READ_TIMEOUT_MS,
+        ifNoneMatch: String? = null,
+        includeApiVersion: Boolean = false
     ): HttpURLConnection? {
         var currentUrl = initialUrl
         var sendAuth = !authToken.isNullOrBlank()
@@ -456,13 +565,18 @@ class AppUpdateEngine(
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = DOWNLOAD_READ_TIMEOUT_MS
+                readTimeout = readTimeoutMs
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "OrbitLauncher/$currentVersionName (Android)")
                 setRequestProperty("Accept", acceptHeader)
+                if (!ifNoneMatch.isNullOrBlank() && currentHost == initialHost) {
+                    setRequestProperty("If-None-Match", ifNoneMatch)
+                }
+                if (includeApiVersion && currentHost == "api.github.com") {
+                    setRequestProperty("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                }
                 if (sendAuth && !authToken.isNullOrBlank()) {
                     setRequestProperty("Authorization", "Bearer $authToken")
-                    setRequestProperty("X-GitHub-Api-Version", GITHUB_API_VERSION)
                 }
             }
             val code = conn.responseCode
@@ -478,19 +592,21 @@ class AppUpdateEngine(
         return null
     }
 
-    private fun readBoundedUtf8(conn: HttpURLConnection): String {
-        BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+    internal fun readBoundedUtf8(conn: HttpURLConnection): Pair<String, Boolean> =
+        readBoundedUtf8(conn.inputStream, MAX_API_RESPONSE_CHARS)
+
+    internal fun readBoundedUtf8(stream: java.io.InputStream, maxChars: Int = MAX_API_RESPONSE_CHARS): Pair<String, Boolean> {
+        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
             val sb = StringBuilder(4096)
             val buf = CharArray(2048)
             var total = 0
             while (true) {
                 val read = reader.read(buf)
-                if (read <= 0) break
+                if (read <= 0) return sb.toString() to false
                 total += read
-                if (total > MAX_API_RESPONSE_CHARS) break
+                if (total > maxChars) return sb.toString() to true
                 sb.append(buf, 0, read)
             }
-            return sb.toString()
         }
     }
 
@@ -546,6 +662,10 @@ class AppUpdateEngine(
         private const val MAX_APK_BYTES = 150L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
         private const val CACHE_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val ERROR_BACKOFF_MS = 15L * 60L * 1000L
+        private const val AUTH_BACKOFF_MS = 60L * 60L * 1000L
+        private const val DEFAULT_RATE_LIMIT_BACKOFF_MS = 30L * 60L * 1000L
+        private const val MAX_RATE_LIMIT_BACKOFF_MS = 2L * 60L * 60L * 1000L
         const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private val HEX_CHARS = "0123456789abcdef".toCharArray()

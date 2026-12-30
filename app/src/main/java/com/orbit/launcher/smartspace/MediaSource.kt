@@ -10,6 +10,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import com.orbit.launcher.core.PendingIntentHelper
 import kotlinx.coroutines.CoroutineScope
@@ -62,13 +63,28 @@ class MediaSource(private val context: Context) {
     private val listenerComponent = ComponentName(context, OrbitNotificationListener::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val mediaThreadLock = Any()
+    private var mediaThread: HandlerThread? = null
+    private var mediaHandler: Handler? = null
+
+    private fun ensureMediaHandler(): Handler = synchronized(mediaThreadLock) {
+        mediaHandler?.let { return@synchronized it }
+        val thread = HandlerThread("orbit-media").apply { start() }
+        val handler = Handler(thread.looper)
+        mediaThread = thread
+        mediaHandler = handler
+        handler
+    }
 
     private val _media = MutableStateFlow<MediaInfo?>(null)
     val media: StateFlow<MediaInfo?> = _media.asStateFlow()
 
+    @Volatile
     private var activeController: MediaController? = null
     @Volatile
     private var active = false
+    @Volatile
+    private var artDecodingEnabled = false
 
     @Volatile
     private var startJob: Job? = null
@@ -95,29 +111,45 @@ class MediaSource(private val context: Context) {
         attachBestSession(controllers.orEmpty())
     }
 
+    fun setArtDecodingEnabled(enabled: Boolean) {
+        if (artDecodingEnabled == enabled) return
+        artDecodingEnabled = enabled
+        val handler = mediaHandler
+        if (enabled && active) {
+            handler?.post { publishFromController() }
+        } else if (!enabled) {
+            if (handler != null) {
+                handler.post { if (!artDecodingEnabled) releaseArtFromSnapshot() }
+            } else {
+                releaseArtFromSnapshot()
+            }
+        }
+    }
+
     fun onActive() {
         if (active) return
         active = true
+        val handler = ensureMediaHandler()
         startJob?.cancel()
         startJob = scope.launch {
             if (!OrbitNotificationListener.isEnabled(context)) {
-                _media.value = null
+                if (_media.value != null) _media.value = null
                 return@launch
             }
             val sm = sessionManager ?: return@launch
             val sessions = runCatching {
-                sm.addOnActiveSessionsChangedListener(sessionsListener, listenerComponent, mainHandler)
+                sm.addOnActiveSessionsChangedListener(sessionsListener, listenerComponent, handler)
                 sm.getActiveSessions(listenerComponent)
             }.getOrNull()
 
-            mainHandler.post {
+            handler.post {
                 if (!active) {
                     runCatching { sm.removeOnActiveSessionsChangedListener(sessionsListener) }
                     return@post
                 }
                 if (sessions != null) {
                     attachBestSession(sessions)
-                } else {
+                } else if (_media.value != null) {
                     _media.value = null
                 }
             }
@@ -131,15 +163,34 @@ class MediaSource(private val context: Context) {
         runCatching {
             sessionManager?.removeOnActiveSessionsChangedListener(sessionsListener)
         }
-        detachController()
-        releaseArtFromSnapshot()
+        val handler = mediaHandler
+        if (handler != null) {
+            handler.post {
+                if (!active) {
+                    detachController()
+                    releaseArtFromSnapshot()
+                }
+            }
+        } else {
+            detachController()
+            releaseArtFromSnapshot()
+        }
     }
 
     fun trimMemory(level: Int) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            cachedArtKey = null
-            cachedArtBitmap = null
-            releaseArtFromSnapshot()
+            val handler = mediaHandler
+            if (handler != null) {
+                handler.post {
+                    cachedArtKey = null
+                    cachedArtBitmap = null
+                    releaseArtFromSnapshot()
+                }
+            } else {
+                cachedArtKey = null
+                cachedArtBitmap = null
+                releaseArtFromSnapshot()
+            }
         }
     }
 
@@ -169,7 +220,7 @@ class MediaSource(private val context: Context) {
             delay(MediaOptimisticToggle.OPTIMISTIC_WINDOW_MS + 50L)
             optimisticPlaying = null
             optimisticUntilMs = 0L
-            mainHandler.post { publishFromController() }
+            (mediaHandler ?: mainHandler).post { publishFromController() }
         }
     }
 
@@ -209,7 +260,8 @@ class MediaSource(private val context: Context) {
 
         detachController()
         activeController = best
-        best?.registerCallback(controllerCallback, mainHandler)
+        val handler = ensureMediaHandler()
+        best?.registerCallback(controllerCallback, handler)
         publishFromController()
     }
 
@@ -229,7 +281,7 @@ class MediaSource(private val context: Context) {
     private fun publishFromController() {
         val c = activeController
         if (c == null) {
-            _media.value = null
+            if (_media.value != null) _media.value = null
             return
         }
         val meta = c.metadata
@@ -240,12 +292,14 @@ class MediaSource(private val context: Context) {
         if (title.isEmpty()) {
             cachedArtKey = null
             cachedArtBitmap = null
-            _media.value = null
+            if (_media.value != null) _media.value = null
             return
         }
 
         val trackKey = "${c.packageName}|$title|$artist"
-        val art = if (trackKey == cachedArtKey && cachedArtBitmap?.isRecycled != true) {
+        val art = if (!artDecodingEnabled) {
+            null
+        } else if (trackKey == cachedArtKey && cachedArtBitmap?.isRecycled != true) {
             cachedArtBitmap
         } else {
             (meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
@@ -269,7 +323,7 @@ class MediaSource(private val context: Context) {
 
         val sessionActivity = runCatching { c.sessionActivity }.getOrNull()
 
-        _media.value = MediaInfo(
+        val nextInfo = MediaInfo(
             packageName = c.packageName,
             title = title,
             artist = artist,
@@ -277,5 +331,8 @@ class MediaSource(private val context: Context) {
             art = art,
             sessionActivity = sessionActivity
         )
+        if (_media.value != nextInfo) {
+            _media.value = nextInfo
+        }
     }
 }

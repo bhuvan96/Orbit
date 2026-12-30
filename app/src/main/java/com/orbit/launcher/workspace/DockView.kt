@@ -757,7 +757,10 @@ class DockView @JvmOverloads constructor(
 
         lastDockSignature = sig
         lastResolvedSlots = slots
-        dockRow.removeAllViews()
+        val previousTiles = ArrayList<IconTileView>(dockRow.childCount)
+        for (i in 0 until dockRow.childCount) {
+            (dockRow.getChildAt(i) as? IconTileView)?.let { previousTiles += it }
+        }
         dockTiles.clear()
         dockTileItems.clear()
         armedDockIdx = -1
@@ -909,7 +912,15 @@ class DockView @JvmOverloads constructor(
                 tile.alpha = 0f
             }
             dockTiles += tile
-            dockRow.addView(tile, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        }
+        val orderUnchanged = previousTiles.size == dockTiles.size &&
+            dockTiles.indices.all { i -> previousTiles[i] === dockTiles[i] }
+        if (!orderUnchanged) {
+            dockRow.removeAllViews()
+            for (tile in dockTiles) {
+                (tile.parent as? android.view.ViewGroup)?.removeView(tile)
+                dockRow.addView(tile, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            }
         }
         dockTilePool.keys.retainAll(activePoolKeys)
     }

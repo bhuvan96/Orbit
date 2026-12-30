@@ -188,6 +188,65 @@ object ExpressionEngine {
         "nzst" to "Pacific/Auckland"
     )
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val TEMP_UNITS = setOf("c", "f", "k")
+
+    private val LENGTH_TO_METERS = mapOf(
+        "mm" to 0.001, "cm" to 0.01, "m" to 1.0, "km" to 1000.0,
+        "in" to 0.0254, "ft" to 0.3048, "yd" to 0.9144, "mi" to 1609.344
+    )
+    private val MASS_TO_GRAMS = mapOf(
+        "mg" to 0.001, "g" to 1.0, "kg" to 1000.0, "oz" to 28.349523125, "lb" to 453.59237
+    )
+    private val VOL_TO_ML = mapOf(
+        "ml" to 1.0, "l" to 1000.0, "gal" to 3785.411784,
+        "tsp" to 4.92892159375, "tbsp" to 14.78676478125, "floz" to 29.5735295625,
+        "cup" to 236.5882365, "pt" to 473.176473, "qt" to 946.352946
+    )
+    private val SPEED_TO_MPS = mapOf(
+        "m/s" to 1.0, "km/h" to (1.0 / 3.6), "mph" to 0.44704, "knots" to 0.5144444444
+    )
+    private val AREA_TO_SQM = mapOf(
+        "sqm" to 1.0, "sqft" to 0.09290304, "acres" to 4046.8564224, "ha" to 10000.0
+    )
+    private val DURATION_TO_SEC = mapOf(
+        "sec" to 1.0, "min" to 60.0, "hr" to 3600.0, "day" to 86400.0, "week" to 604800.0
+    )
+    private val DATA_TO_KB = mapOf(
+        "kb" to 1.0, "mb" to 1024.0, "gb" to 1024.0 * 1024.0, "tb" to 1024.0 * 1024.0 * 1024.0
+    )
+
+    private val ZONE_ID_BY_CITY: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        buildMap {
+            for (id in ZoneId.getAvailableZoneIds()) {
+                val city = id.substringAfterLast('/').lowercase(Locale.US)
+                putIfAbsent(city, id)
+            }
+        }
+    }
+
+    private fun mightBeExpression(q: String): Boolean {
+        for (i in 0 until q.length) {
+            if (q[i].isDigit()) return true
+        }
+        val lower = q.lowercase(Locale.US)
+        return lower.startsWith("timer") ||
+            lower.startsWith("alarm") ||
+            lower.startsWith("next ") ||
+            lower.startsWith("this ") ||
+            lower.startsWith("today") ||
+            lower.startsWith("days ") ||
+            lower.startsWith("tip ") ||
+            lower.startsWith("time ") ||
+            lower.startsWith("now ") ||
+            lower == "unix" ||
+            lower == "epoch" ||
+            lower == "timestamp" ||
+            lower == "week number" ||
+            lower == "week num" ||
+            lower == "iso week"
+    }
+
     fun evaluate(
         rawQuery: String,
         now: Instant = Instant.now(),
@@ -195,7 +254,7 @@ object ExpressionEngine {
         fxRates: CachedFxRates? = null
     ): ExpressionMatch? {
         val q = rawQuery.trim()
-        if (q.isEmpty()) return null
+        if (q.isEmpty() || !mightBeExpression(q)) return null
 
         parseTimer(q)?.let { return it }
         parseAlarm(q)?.let { return it }
@@ -410,7 +469,6 @@ object ExpressionEngine {
 
     private fun parseDateAndEpoch(q: String, now: Instant, localZone: ZoneId): ExpressionMatch.Answer? {
         val lower = q.lowercase(Locale.US)
-        val today = ZonedDateTime.ofInstant(now, localZone).toLocalDate()
 
         if (lower == "unix" || lower == "epoch" || lower == "timestamp") {
             return ExpressionMatch.Answer(
@@ -420,6 +478,7 @@ object ExpressionEngine {
         }
 
         if (lower == "week number" || lower == "week num" || lower == "iso week") {
+            val today = ZonedDateTime.ofInstant(now, localZone).toLocalDate()
             val isoWeek = today.get(WeekFields.ISO.weekOfWeekBasedYear())
             val isoYear = today.get(WeekFields.ISO.weekBasedYear())
             return ExpressionMatch.Answer(
@@ -429,6 +488,7 @@ object ExpressionEngine {
         }
 
         DATE_OFFSET_REGEX.matchEntire(q)?.let { m ->
+            val today = ZonedDateTime.ofInstant(now, localZone).toLocalDate()
             val sign = if (m.groupValues[1] == "+") 1L else -1L
             val amount = m.groupValues[2].toLongOrNull() ?: return null
             if (amount > 100_000L) return null
@@ -455,6 +515,7 @@ object ExpressionEngine {
         }
 
         DAYS_UNTIL_REGEX.matchEntire(q)?.let { m ->
+            val today = ZonedDateTime.ofInstant(now, localZone).toLocalDate()
             val target = parseFlexibleDate(m.groupValues[1], today, rollForwardIfPast = true) ?: return null
             val days = ChronoUnit.DAYS.between(today, target)
             val label = when (days) {
@@ -470,6 +531,7 @@ object ExpressionEngine {
         }
 
         DAYS_BETWEEN_REGEX.matchEntire(q)?.let { m ->
+            val today = ZonedDateTime.ofInstant(now, localZone).toLocalDate()
             val start = parseFlexibleDate(m.groupValues[1], today, rollForwardIfPast = false) ?: return null
             val end = parseFlexibleDate(m.groupValues[2], today, rollForwardIfPast = false) ?: return null
             val days = abs(ChronoUnit.DAYS.between(start, end))
@@ -530,7 +592,7 @@ object ExpressionEngine {
         if (from == to) return null
 
         // Temperature
-        if (from in setOf("c", "f", "k") && to in setOf("c", "f", "k")) {
+        if (from in TEMP_UNITS && to in TEMP_UNITS) {
             val celsius = when (from) {
                 "c" -> value
                 "f" -> (value - 32.0) * 5.0 / 9.0
@@ -552,7 +614,7 @@ object ExpressionEngine {
     }
 
     private fun normalizeUnit(raw: String): String = when (
-        raw.lowercase(Locale.US).replace("°", "").replace(Regex("\\s+"), "")
+        raw.lowercase(Locale.US).replace("°", "").replace(WHITESPACE_REGEX, "")
     ) {
         "c", "celsius" -> "c"
         "f", "fahrenheit" -> "f"
@@ -600,54 +662,26 @@ object ExpressionEngine {
     }
 
     private fun convertLinearFactor(from: String, to: String): Double? {
-        val lengthToMeters = mapOf(
-            "mm" to 0.001, "cm" to 0.01, "m" to 1.0, "km" to 1000.0,
-            "in" to 0.0254, "ft" to 0.3048, "yd" to 0.9144, "mi" to 1609.344
-        )
-        if (from in lengthToMeters && to in lengthToMeters) {
-            return lengthToMeters.getValue(from) / lengthToMeters.getValue(to)
+        if (from in LENGTH_TO_METERS && to in LENGTH_TO_METERS) {
+            return LENGTH_TO_METERS.getValue(from) / LENGTH_TO_METERS.getValue(to)
         }
-
-        val massToGrams = mapOf(
-            "mg" to 0.001, "g" to 1.0, "kg" to 1000.0, "oz" to 28.349523125, "lb" to 453.59237
-        )
-        if (from in massToGrams && to in massToGrams) {
-            return massToGrams.getValue(from) / massToGrams.getValue(to)
+        if (from in MASS_TO_GRAMS && to in MASS_TO_GRAMS) {
+            return MASS_TO_GRAMS.getValue(from) / MASS_TO_GRAMS.getValue(to)
         }
-
-        val volToMl = mapOf(
-            "ml" to 1.0, "l" to 1000.0, "gal" to 3785.411784,
-            "tsp" to 4.92892159375, "tbsp" to 14.78676478125, "floz" to 29.5735295625,
-            "cup" to 236.5882365, "pt" to 473.176473, "qt" to 946.352946
-        )
-        if (from in volToMl && to in volToMl) {
-            return volToMl.getValue(from) / volToMl.getValue(to)
+        if (from in VOL_TO_ML && to in VOL_TO_ML) {
+            return VOL_TO_ML.getValue(from) / VOL_TO_ML.getValue(to)
         }
-
-        val speedToMps = mapOf(
-            "m/s" to 1.0, "km/h" to (1.0 / 3.6), "mph" to 0.44704, "knots" to 0.5144444444
-        )
-        if (from in speedToMps && to in speedToMps) {
-            return speedToMps.getValue(from) / speedToMps.getValue(to)
+        if (from in SPEED_TO_MPS && to in SPEED_TO_MPS) {
+            return SPEED_TO_MPS.getValue(from) / SPEED_TO_MPS.getValue(to)
         }
-
-        val areaToSqm = mapOf(
-            "sqm" to 1.0, "sqft" to 0.09290304, "acres" to 4046.8564224, "ha" to 10000.0
-        )
-        if (from in areaToSqm && to in areaToSqm) {
-            return areaToSqm.getValue(from) / areaToSqm.getValue(to)
+        if (from in AREA_TO_SQM && to in AREA_TO_SQM) {
+            return AREA_TO_SQM.getValue(from) / AREA_TO_SQM.getValue(to)
         }
-
-        val durationToSec = mapOf(
-            "sec" to 1.0, "min" to 60.0, "hr" to 3600.0, "day" to 86400.0, "week" to 604800.0
-        )
-        if (from in durationToSec && to in durationToSec) {
-            return durationToSec.getValue(from) / durationToSec.getValue(to)
+        if (from in DURATION_TO_SEC && to in DURATION_TO_SEC) {
+            return DURATION_TO_SEC.getValue(from) / DURATION_TO_SEC.getValue(to)
         }
-
-        val dataToKb = mapOf("kb" to 1.0, "mb" to 1024.0, "gb" to 1024.0 * 1024.0, "tb" to 1024.0 * 1024.0 * 1024.0)
-        if (from in dataToKb && to in dataToKb) {
-            return dataToKb.getValue(from) / dataToKb.getValue(to)
+        if (from in DATA_TO_KB && to in DATA_TO_KB) {
+            return DATA_TO_KB.getValue(from) / DATA_TO_KB.getValue(to)
         }
         return null
     }
@@ -728,9 +762,9 @@ object ExpressionEngine {
     private fun resolveZone(raw: String): ZoneId? {
         val alias = ZONE_ALIASES[raw]
         if (alias != null) return runCatching { ZoneId.of(alias) }.getOrNull()
-        return ZoneId.getAvailableZoneIds()
-            .firstOrNull { it.substringAfterLast('/').equals(raw.replace(' ', '_'), ignoreCase = true) }
-            ?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+        val cityKey = raw.replace(' ', '_').lowercase(Locale.US)
+        val id = ZONE_ID_BY_CITY[cityKey] ?: return null
+        return runCatching { ZoneId.of(id) }.getOrNull()
     }
 
     private fun parseMath(q: String): ExpressionMatch.Answer? {
@@ -741,7 +775,7 @@ object ExpressionEngine {
         // Reject queries containing letters
         if (q.any { it.isLetter() }) return null
 
-        val value = runCatching { MathParser(q).parseExpression() }.getOrNull() ?: return null
+        val value = MathParser(q).parseExpression()
         if (!value.isFinite()) return null
         val formatted = formatNumber(value)
         return ExpressionMatch.Answer(formatted, q)
@@ -753,17 +787,18 @@ object ExpressionEngine {
         fun parseExpression(): Double {
             val result = parseAddSub()
             skipWhitespace()
-            if (pos != input.length) throw IllegalArgumentException("Unexpected trailing char")
+            if (pos != input.length) return Double.NaN
             return result
         }
 
         private fun parseAddSub(): Double {
             var x = parseMulDiv()
+            if (x.isNaN()) return Double.NaN
             while (true) {
                 skipWhitespace()
                 x = when (peek()) {
-                    '+' -> { pos++; x + parseMulDiv() }
-                    '-' -> { pos++; x - parseMulDiv() }
+                    '+' -> { pos++; val rhs = parseMulDiv(); if (rhs.isNaN()) return Double.NaN else x + rhs }
+                    '-' -> { pos++; val rhs = parseMulDiv(); if (rhs.isNaN()) return Double.NaN else x - rhs }
                     else -> return x
                 }
             }
@@ -771,20 +806,21 @@ object ExpressionEngine {
 
         private fun parseMulDiv(): Double {
             var x = parsePower()
+            if (x.isNaN()) return Double.NaN
             while (true) {
                 skipWhitespace()
                 x = when (peek()) {
-                    '*' -> { pos++; x * parsePower() }
+                    '*' -> { pos++; val rhs = parsePower(); if (rhs.isNaN()) return Double.NaN else x * rhs }
                     '/' -> {
                         pos++
                         val d = parsePower()
-                        if (d == 0.0) return Double.NaN
+                        if (d.isNaN() || d == 0.0) return Double.NaN
                         x / d
                     }
                     '%' -> {
                         pos++
                         val d = parsePower()
-                        if (d == 0.0) return Double.NaN
+                        if (d.isNaN() || d == 0.0) return Double.NaN
                         x % d
                     }
                     else -> return x
@@ -794,10 +830,12 @@ object ExpressionEngine {
 
         private fun parsePower(): Double {
             val base = parseUnary()
+            if (base.isNaN()) return Double.NaN
             skipWhitespace()
             return if (peek() == '^') {
                 pos++
-                base.pow(parsePower())
+                val exp = parsePower()
+                if (exp.isNaN()) Double.NaN else base.pow(exp)
             } else {
                 base
             }
@@ -807,7 +845,7 @@ object ExpressionEngine {
             skipWhitespace()
             return when (peek()) {
                 '+' -> { pos++; parseUnary() }
-                '-' -> { pos++; -parseUnary() }
+                '-' -> { pos++; val v = parseUnary(); if (v.isNaN()) Double.NaN else -v }
                 else -> parsePrimary()
             }
         }
@@ -817,8 +855,9 @@ object ExpressionEngine {
             if (peek() == '(') {
                 pos++
                 val v = parseAddSub()
+                if (v.isNaN()) return Double.NaN
                 skipWhitespace()
-                if (peek() != ')') throw IllegalArgumentException("Missing ')'")
+                if (peek() != ')') return Double.NaN
                 pos++
                 return v
             }
@@ -826,8 +865,8 @@ object ExpressionEngine {
             while (pos < input.length && (input[pos].isDigit() || input[pos] == '.')) {
                 pos++
             }
-            if (pos == start) throw IllegalArgumentException("Expected number")
-            return input.substring(start, pos).toDouble()
+            if (pos == start) return Double.NaN
+            return input.substring(start, pos).toDoubleOrNull() ?: Double.NaN
         }
 
         private fun peek(): Char = if (pos < input.length) input[pos] else '\u0000'

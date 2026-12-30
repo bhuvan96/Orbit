@@ -5,6 +5,7 @@ import com.orbit.launcher.core.AppRoutineHistogram
 import com.orbit.launcher.core.OrbitLayout
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitPrefs
+import com.orbit.launcher.core.homeRenderSlice
 
 /**
  * Classifies how much home-screen UI work a [RenderPayloadSnapshot] requires when
@@ -48,15 +49,20 @@ internal class HomeResumeFilter {
         val prev = lastAppliedKey
         if (!hasHomePages || prev == null) return HomeRenderAction.FULL
         if (prev == next) return HomeRenderAction.SKIP
-        val workspaceUnchanged = prev.prefs == next.prefs &&
+        val workspaceUnchanged = prev.prefs.homeRenderSlice == next.prefs.homeRenderSlice &&
             prev.layout == next.layout &&
             prev.catalog == next.catalog &&
             prev.badges == next.badges &&
             prev.palette == next.palette
-        return if (workspaceUnchanged) {
-            HomeRenderAction.DOCK_AND_DRAWER_ONLY
+        if (!workspaceUnchanged) return HomeRenderAction.FULL
+        val dockAndDrawerUnchanged = prev.counts == next.counts &&
+            prev.recentLaunches == next.recentLaunches &&
+            prev.routineStats == next.routineStats &&
+            prev.prefs.appAliases == next.prefs.appAliases
+        return if (dockAndDrawerUnchanged) {
+            HomeRenderAction.SKIP
         } else {
-            HomeRenderAction.FULL
+            HomeRenderAction.DOCK_AND_DRAWER_ONLY
         }
     }
 

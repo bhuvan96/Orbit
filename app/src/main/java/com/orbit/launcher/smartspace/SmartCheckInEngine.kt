@@ -506,11 +506,13 @@ object SmartCheckInEngine {
         return "${days}d"
     }
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     private fun cleanSnippet(raw: String, maxChars: Int): String {
         val normalized = raw
             .replace('\n', ' ')
             .replace('\r', ' ')
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
         if (normalized.length <= maxChars) return normalized
         return normalized.take((maxChars - 1).coerceAtLeast(1)).trimEnd() + "…"

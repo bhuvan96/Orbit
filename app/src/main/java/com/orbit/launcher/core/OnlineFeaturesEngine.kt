@@ -341,14 +341,27 @@ class OnlineFeaturesEngine(
     fun requestWeatherRefreshAsync(scope: CoroutineScope, force: Boolean = true): Job =
         scope.launch { refreshWeatherIfNeeded(force = force) }
 
+    @Volatile
+    private var cachedNetworkAvailable: Boolean = false
+
+    @Volatile
+    private var cachedNetworkAtMs: Long = 0L
+
     fun isNetworkAvailable(): Boolean {
-        return runCatching {
-            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
-            val active = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(active) ?: return false
+        val now = System.currentTimeMillis()
+        if (cachedNetworkAtMs > 0L && (now - cachedNetworkAtMs) in 0L until 2_000L) {
+            return cachedNetworkAvailable
+        }
+        val available = runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
+            val active = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
         }.getOrDefault(false)
+        cachedNetworkAvailable = available
+        cachedNetworkAtMs = now
+        return available
     }
 
     /**

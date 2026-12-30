@@ -73,6 +73,7 @@ class CommandPaletteOverlay @JvmOverloads constructor(
     private var closing = false
     private var suppressTextWatcher = false
     private val stripTilePool = ArrayList<IconTileView>(4)
+    private var lastStripSignature: Any? = null
     var onBlurProgress: ((Float) -> Unit)? = null
     var onClosed: (() -> Unit)? = null
     var onSaveClipToNote: ((String) -> Unit)? = null
@@ -444,10 +445,16 @@ class CommandPaletteOverlay @JvmOverloads constructor(
         pipeline: IconPipeline?
     ) {
         if (apps.isEmpty()) {
+            lastStripSignature = null
             recentCard.visibility = GONE
             recentRow.removeAllViews()
             return
         }
+        val sig = Triple(title, palette.hashCode(), apps.map { it.entry.key.storageKey })
+        if (sig == lastStripSignature && recentCard.visibility == VISIBLE && recentRow.childCount == apps.size) {
+            return
+        }
+        lastStripSignature = sig
         recentHeader.text = title
         recentCard.visibility = VISIBLE
         while (stripTilePool.size < apps.size) {

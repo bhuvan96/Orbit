@@ -389,9 +389,11 @@ internal class HomePagerController(
                 if (feedPageEnabled && position == 0) {
                     flushFeedDataIfNeeded()
                     graph.smartspace.audioOutputSource.acquireUiDiscovery("feed")
+                    graph.smartspace.mediaSource.setArtDecodingEnabled(true)
                     feedPane.onFeedVisible()
                 } else {
                     graph.smartspace.audioOutputSource.releaseUiDiscovery("feed")
+                    graph.smartspace.mediaSource.setArtDecodingEnabled(false)
                     feedPane.onFeedHidden()
                 }
                 if (position >= homeStart && !indicatorScrubActive) {

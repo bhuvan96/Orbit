@@ -54,7 +54,8 @@ data class OemCompatSnapshot(
     val isThreeButtonNav: Boolean,
     val isCurvedEdgeSuspected: Boolean,
     val batteryGuide: OemBatteryGuide,
-    val gestureAdvisory: String?
+    val gestureAdvisory: String?,
+    val oemHardwareBlurEligible: Boolean = true
 )
 
 /**
@@ -228,6 +229,9 @@ object OemCompatProfile {
         // or snap back when driven by third-party launchers.
         val allowWallpaperZoomOut = !hasLiveWallpaper && family != OemFamily.SAMSUNG
 
+        val oemHardwareBlurEligible =
+            !isLowRamDevice && family != OemFamily.XIAOMI && family != OemFamily.VIVO
+
         val cleanManufacturer = (manufacturer?.trim()?.takeIf { it.isNotEmpty() } ?: family.displayName)
             .replaceFirstChar { it.uppercaseChar() }
 
@@ -245,7 +249,8 @@ object OemCompatProfile {
             isThreeButtonNav = isThreeButtonNav,
             isCurvedEdgeSuspected = isCurvedEdgeSuspected,
             batteryGuide = batteryGuideFor(family),
-            gestureAdvisory = gestureAdvisoryFor(family, isThreeButtonNav)
+            gestureAdvisory = gestureAdvisoryFor(family, isThreeButtonNav),
+            oemHardwareBlurEligible = oemHardwareBlurEligible
         )
     }
 
@@ -326,11 +331,55 @@ object OemCompatProfile {
         else -> null
     }
 
+    private const val SNAPSHOT_CACHE_TTL_MS = 5_000L
+
+    @Volatile
+    private var cachedHasAmbientSong: Boolean? = null
+
+    @Volatile
+    private var cachedDynamicColorAvailable: Boolean? = null
+
+    @Volatile
+    private var cachedSnapshot: OemCompatSnapshot? = null
+
+    @Volatile
+    private var cachedSnapshotAtMs: Long = 0L
+
+    @Volatile
+    private var cachedSnapshotBuildKey: String? = null
+
+    /** Zero-IPC static heuristic for curved-display OEM devices. */
+    fun isCurvedEdgeSuspected(): Boolean {
+        val family = classifyFamily(Build.MANUFACTURER, Build.BRAND)
+        return family == OemFamily.SAMSUNG ||
+            family == OemFamily.ONEPLUS_OPPO ||
+            family == OemFamily.XIAOMI ||
+            family == OemFamily.VIVO
+    }
+
+    fun invalidateCache() {
+        cachedHasAmbientSong = null
+        cachedDynamicColorAvailable = null
+        cachedSnapshot = null
+        cachedSnapshotAtMs = 0L
+        cachedSnapshotBuildKey = null
+    }
+
     /** Runtime snapshot inspecting the live Android device. Zero dangerous permissions required. */
     fun current(context: Context): OemCompatSnapshot {
         val appCtx = context.applicationContext
         val am = appCtx.getSystemService(ActivityManager::class.java)
         val isLowRam = runCatching { am?.isLowRamDevice == true }.getOrDefault(false)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val buildKey = "${Build.MANUFACTURER}|${Build.BRAND}|${Build.MODEL}|$isLowRam"
+        val existing = cachedSnapshot
+        if (now > 0L &&
+            existing != null &&
+            cachedSnapshotBuildKey == buildKey &&
+            now - cachedSnapshotAtMs in 0L until SNAPSHOT_CACHE_TTL_MS
+        ) {
+            return existing
+        }
 
         val wm = appCtx.getSystemService(WindowManager::class.java)
         val crossWindowBlur = runCatching {
@@ -345,18 +394,20 @@ object OemCompatProfile {
             powerMgr?.isIgnoringBatteryOptimizations(appCtx.packageName) == true
         }.getOrDefault(false)
 
-        val hasAmbientSongDetection = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                appCtx.packageManager.getPackageInfo(
-                    PIXEL_AMBIENT_PACKAGE,
-                    PackageManager.PackageInfoFlags.of(0)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                appCtx.packageManager.getPackageInfo(PIXEL_AMBIENT_PACKAGE, 0)
-            }
-            true
-        }.getOrDefault(false)
+        val hasAmbientSongDetection = cachedHasAmbientSong ?: run {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appCtx.packageManager.getPackageInfo(
+                        PIXEL_AMBIENT_PACKAGE,
+                        PackageManager.PackageInfoFlags.of(0)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    appCtx.packageManager.getPackageInfo(PIXEL_AMBIENT_PACKAGE, 0)
+                }
+                true
+            }.getOrDefault(false).also { cachedHasAmbientSong = it }
+        }
 
         val navModeResId = appCtx.resources.getIdentifier("config_navBarInteractionMode", "integer", "android")
         val navMode = if (navModeResId != 0) {
@@ -366,15 +417,11 @@ object OemCompatProfile {
         }
         val isThreeButtonNav = navMode == 0
 
-        val dynamicColorAvailable = runCatching {
-            appCtx.getColor(android.R.color.system_accent1_500) != 0
-        }.getOrDefault(false)
-
-        val family = classifyFamily(Build.MANUFACTURER, Build.BRAND)
-        val isCurvedEdgeSuspected = family == OemFamily.SAMSUNG ||
-            family == OemFamily.ONEPLUS_OPPO ||
-            family == OemFamily.XIAOMI ||
-            family == OemFamily.VIVO
+        val dynamicColorAvailable = cachedDynamicColorAvailable ?: run {
+            runCatching {
+                appCtx.getColor(android.R.color.system_accent1_500) != 0
+            }.getOrDefault(false).also { cachedDynamicColorAvailable = it }
+        }
 
         return resolve(
             manufacturer = Build.MANUFACTURER,
@@ -386,8 +433,12 @@ object OemCompatProfile {
             isBatteryUnrestricted = isBatteryUnrestricted,
             hasAmbientSongDetection = hasAmbientSongDetection,
             isThreeButtonNav = isThreeButtonNav,
-            isCurvedEdgeSuspected = isCurvedEdgeSuspected
-        )
+            isCurvedEdgeSuspected = isCurvedEdgeSuspected()
+        ).also {
+            cachedSnapshot = it
+            cachedSnapshotAtMs = now
+            cachedSnapshotBuildKey = buildKey
+        }
     }
 
     fun isCloneProfile(userHandle: UserHandle, baseLabel: String?, badgedLabel: String?, isManaged: Boolean, api35UserType: String? = null): Boolean {

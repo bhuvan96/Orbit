@@ -211,6 +211,7 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         card.translationX = 0f
         card.translationY = originRect?.let { (it.centerY() - resources.displayMetrics.heightPixels / 2f) * 0.3f } ?: dp(40).toFloat()
         visibility = VISIBLE
+        card.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         PlatformCapabilities.requestHighRefreshRate(this)
 
         SpringPhysics.animate(
@@ -228,7 +229,10 @@ class PopupWidgetOverlay @JvmOverloads constructor(
             0f,
             dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY,
             stiffness = SpringForce.STIFFNESS_MEDIUM,
-            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+            onEnd = {
+                card.setLayerType(View.LAYER_TYPE_NONE, null)
+                PlatformCapabilities.clearRefreshRateHint(this)
+            }
         )
         return true
     }
@@ -237,6 +241,7 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         if (visibility != VISIBLE || closing) return
         closing = true
         scrim.isClickable = false
+        card.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         PlatformCapabilities.requestHighRefreshRate(this)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_X, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
         SpringPhysics.animate(card, DynamicAnimation.SCALE_Y, 0.88f, stiffness = SpringForce.STIFFNESS_HIGH)
@@ -247,6 +252,7 @@ class PopupWidgetOverlay @JvmOverloads constructor(
             stiffness = SpringForce.STIFFNESS_HIGH,
             onUpdate = { v -> if (closing) onBlurProgress?.invoke(v.coerceIn(0f, 1f)) },
             onEnd = { canceled ->
+                card.setLayerType(View.LAYER_TYPE_NONE, null)
                 PlatformCapabilities.clearRefreshRateHint(this)
                 if (!canceled && closing) {
                     closing = false
@@ -271,6 +277,7 @@ class PopupWidgetOverlay @JvmOverloads constructor(
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
         SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
         SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_Y)
+        card.setLayerType(View.LAYER_TYPE_NONE, null)
         PlatformCapabilities.clearRefreshRateHint(this)
         closing = false
         visibility = GONE
@@ -286,6 +293,7 @@ class PopupWidgetOverlay @JvmOverloads constructor(
 
     fun onPredictiveBackStart() {
         if (!isOpen) return
+        card.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         PlatformCapabilities.requestHighRefreshRate(this)
         SpringPhysics.cancel(this, DynamicAnimation.ALPHA)
         SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
@@ -322,7 +330,10 @@ class PopupWidgetOverlay @JvmOverloads constructor(
             DynamicAnimation.TRANSLATION_X,
             0f,
             stiffness = SpringForce.STIFFNESS_MEDIUM,
-            onEnd = { PlatformCapabilities.clearRefreshRateHint(this) }
+            onEnd = {
+                card.setLayerType(View.LAYER_TYPE_NONE, null)
+                PlatformCapabilities.clearRefreshRateHint(this)
+            }
         )
     }
 

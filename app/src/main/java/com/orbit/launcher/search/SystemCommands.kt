@@ -19,13 +19,21 @@ data class SystemCommandSpec(
     val title: String,
     val subtitle: String,
     val keywords: List<String>
-)
+) {
+    val searchTerms: List<String> = buildList(1 + keywords.size) {
+        add(title.lowercase())
+        for (kw in keywords) add(kw.lowercase())
+    }
+    val searchWords: List<String> = searchTerms.flatMap { term ->
+        term.split(SystemCommands.wordSplitRegex).filter { it.isNotEmpty() }
+    }
+}
 
 object SystemCommands {
 
     private val torchStateByCamera = ConcurrentHashMap<String, Boolean>()
     private val torchCallbackRegistered = AtomicBoolean(false)
-    private val wordSplitRegex = Regex("[^a-z0-9]+")
+    internal val wordSplitRegex = Regex("[^a-z0-9]+")
 
     private val torchCallback = object : CameraManager.TorchCallback() {
         override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
@@ -52,10 +60,14 @@ object SystemCommands {
         }
     }
 
-    private fun matchesPrefixOrWordStart(text: String, q: String): Boolean {
-        val lower = text.lowercase()
-        if (lower.startsWith(q)) return true
-        return lower.split(wordSplitRegex).any { it.startsWith(q) }
+    private fun matchesPreNormalized(spec: SystemCommandSpec, q: String): Boolean {
+        for (term in spec.searchTerms) {
+            if (term.startsWith(q)) return true
+        }
+        for (word in spec.searchWords) {
+            if (word.startsWith(q)) return true
+        }
+        return false
     }
 
     private val commands = listOf(
@@ -88,10 +100,7 @@ object SystemCommands {
         val q = query.trim().lowercase()
         if (q.length < 2) return emptyList()
         return commands.asSequence()
-            .filter { spec ->
-                matchesPrefixOrWordStart(spec.title, q) ||
-                    spec.keywords.any { matchesPrefixOrWordStart(it, q) }
-            }
+            .filter { spec -> matchesPreNormalized(spec, q) }
             .take(3)
             .map { SearchResult.SystemCommand("cmd_${it.id}", it.title, it.subtitle, it.id) }
             .toList()

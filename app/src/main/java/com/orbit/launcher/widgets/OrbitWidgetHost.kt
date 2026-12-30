@@ -26,6 +26,31 @@ import kotlin.math.abs
 
 class OrbitWidgetHost(context: Context, hostId: Int = HOST_ID) : AppWidgetHost(context, hostId) {
 
+    private val listenLock = Any()
+    private var listenRefCount = 0
+
+    fun acquireListening() {
+        val shouldStart = synchronized(listenLock) {
+            listenRefCount++ == 0
+        }
+        if (shouldStart) {
+            runCatching { startListening() }
+        }
+    }
+
+    fun releaseListening() {
+        val shouldStop = synchronized(listenLock) {
+            if (listenRefCount <= 0) {
+                false
+            } else {
+                --listenRefCount == 0
+            }
+        }
+        if (shouldStop) {
+            runCatching { stopListening() }
+        }
+    }
+
     override fun onCreateView(
         context: Context,
         appWidgetId: Int,
@@ -225,6 +250,14 @@ class OrbitWidgetHostView(context: Context) : AppWidgetHostView(context) {
     fun cancelLongPressCheck() {
         longPressArmed = false
         cancelPendingLongPress()
+    }
+
+    fun clearCallbacks() {
+        cancelLongPressCheck()
+        onWidgetLongPress = null
+        onWidgetLongPressArmed = null
+        onWidgetLongPressRelease = null
+        onWidgetDragAway = null
     }
 
     private fun cancelPendingLongPress() {

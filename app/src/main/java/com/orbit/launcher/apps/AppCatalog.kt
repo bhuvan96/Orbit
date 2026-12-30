@@ -55,7 +55,11 @@ data class CatalogSnapshot(
     val hasWorkProfile: Boolean = false,
     val hasPrivateSpace: Boolean = false,
     val isPrivateSpaceLocked: Boolean = false,
-    val hasClonedApps: Boolean = false
+    val hasClonedApps: Boolean = false,
+    val packageSet: Set<String> = apps.mapTo(HashSet()) { it.key.packageName },
+    val firstAppByPackage: Map<String, AppEntry> = buildMap(apps.size) {
+        for (app in apps) putIfAbsent(app.key.packageName, app)
+    }
 )
 
 /**
@@ -230,7 +234,7 @@ class AppCatalog(private val context: Context) {
         }
         val uid = CloneProfileHeuristics.parseUserId(user.toString())
         val baseLabel = sampleActivity?.label?.toString()
-        val badgedLabel = if (!baseLabel.isNullOrBlank()) {
+        val badgedLabel = if (api35Type.isNullOrBlank() && !baseLabel.isNullOrBlank()) {
             runCatching { context.packageManager.getUserBadgedLabel(baseLabel, user).toString() }.getOrNull()
         } else {
             null

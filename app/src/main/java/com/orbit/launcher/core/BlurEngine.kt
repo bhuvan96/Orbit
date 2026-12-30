@@ -117,7 +117,7 @@ class BlurEngine(
     private vararg val workspaceTargets: View
 ) {
     private val windowManager: WindowManager? = activity.getSystemService(WindowManager::class.java)
-    private val oemBlurTier: BlurCapabilityTier = OemCompatProfile.current(activity).blurTier
+    private val oemHardwareBlurEligible: Boolean = OemCompatProfile.current(activity).oemHardwareBlurEligible
     private var lastRadius = 0f
     private var lastWindowBlurPx = 0
     private var lastNotifiedProgress = 0f
@@ -139,7 +139,11 @@ class BlurEngine(
             style = blurStyle,
             blurEnabled = enabled,
             crossWindowBlurAvailable = crossWindowBlurAvailable,
-            oemTier = oemBlurTier
+            oemTier = if (oemHardwareBlurEligible) {
+                BlurCapabilityTier.FULL_HARDWARE_BLUR
+            } else {
+                BlurCapabilityTier.FROSTED_SCRIM_ONLY
+            }
         )
 
     fun attach() {

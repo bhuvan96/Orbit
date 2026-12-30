@@ -159,6 +159,26 @@ internal class HomeEditHeaderView(
         applyCardFrameVisual(editMode, editCardFocused, inWidgetPlacement, palette)
     }
 
+    fun updateStatusTextOnly(
+        editMode: Boolean,
+        canUndo: Boolean,
+        canRedo: Boolean,
+        totalPages: Int,
+        statusText: String?
+    ) {
+        val primary = isPrimaryPage()
+        val hasStatus = !statusText.isNullOrBlank()
+        cardMainPill.visibility = if (hasStatus) GONE else VISIBLE
+        editModeLabel.visibility = if (hasStatus) VISIBLE else GONE
+        if (hasStatus && editModeLabel.text != statusText) editModeLabel.text = statusText
+        val showUndo = editMode && canUndo && !hasStatus
+        val showRedo = editMode && canRedo && !hasStatus
+        editUndoBtn.visibility = if (showUndo) VISIBLE else GONE
+        editRedoBtn.visibility = if (showRedo) VISIBLE else GONE
+        cardPageBadge.visibility = if (!hasStatus && !(showUndo && showRedo)) VISIBLE else GONE
+        cardDeleteBtn.visibility = if (!hasStatus && !primary && totalPages > 1) VISIBLE else GONE
+    }
+
     fun applyPalette(
         palette: OrbitPalette,
         editMode: Boolean,

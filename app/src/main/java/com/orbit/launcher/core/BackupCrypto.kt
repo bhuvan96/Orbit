@@ -24,15 +24,17 @@ data class EncryptedOrbitBackupEnvelope(
 )
 
 /**
- * Pure-JVM password-based backup encryption using PBKDF2WithHmacSHA256 (210k iterations)
- * and AES-256-GCM (128-bit auth tag). Safe for both Android runtime and JVM unit tests.
+ * Pure-JVM password-based backup encryption using PBKDF2WithHmacSHA256 (310k iterations)
+ * and AES-256-GCM (128-bit auth tag) with v2 header AAD binding. Safe for both Android
+ * runtime and JVM unit tests. Reads legacy v1 envelopes cleanly.
  */
 object BackupCrypto {
 
     const val FORMAT_ID = "orbit-encrypted-backup"
-    const val ENVELOPE_VERSION = 1
+    const val LEGACY_ENVELOPE_VERSION = 1
+    const val ENVELOPE_VERSION = 2
     const val KDF_ALG = "PBKDF2WithHmacSHA256"
-    const val DEFAULT_ITERATIONS = 210_000
+    const val DEFAULT_ITERATIONS = 310_000
     const val MIN_ITERATIONS = 100_000
     const val MAX_ITERATIONS = 1_000_000
     const val SALT_BYTES = 16
@@ -55,7 +57,8 @@ object BackupCrypto {
         if (raw.length < 32 || !raw.contains("\"$FORMAT_ID\"")) return false
         return runCatching {
             val env = json.decodeFromString<EncryptedOrbitBackupEnvelope>(raw)
-            env.format == FORMAT_ID && env.version == ENVELOPE_VERSION
+            env.format == FORMAT_ID &&
+                (env.version == LEGACY_ENVELOPE_VERSION || env.version == ENVELOPE_VERSION)
         }.getOrDefault(false)
     }
 
@@ -71,6 +74,9 @@ object BackupCrypto {
         val safeIterations = iterations.coerceIn(MIN_ITERATIONS, MAX_ITERATIONS)
         val salt = ByteArray(SALT_BYTES).also { secureRandom.nextBytes(it) }
         val iv = ByteArray(IV_BYTES).also { secureRandom.nextBytes(it) }
+        val enc = Base64.getEncoder()
+        val saltB64 = enc.encodeToString(salt)
+        val ivB64 = enc.encodeToString(iv)
         val keyBytes = deriveKey(passphrase, salt, safeIterations)
         return try {
             val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
@@ -79,15 +85,24 @@ object BackupCrypto {
                 SecretKeySpec(keyBytes, "AES"),
                 GCMParameterSpec(TAG_BITS, iv)
             )
+            cipher.updateAAD(
+                buildAad(
+                    format = FORMAT_ID,
+                    version = ENVELOPE_VERSION,
+                    kdf = KDF_ALG,
+                    iterations = safeIterations,
+                    saltB64 = saltB64,
+                    exportedAtMs = nowMs
+                )
+            )
             val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-            val enc = Base64.getEncoder()
             val envelope = EncryptedOrbitBackupEnvelope(
                 format = FORMAT_ID,
                 version = ENVELOPE_VERSION,
                 kdf = KDF_ALG,
                 iterations = safeIterations,
-                saltB64 = enc.encodeToString(salt),
-                ivB64 = enc.encodeToString(iv),
+                saltB64 = saltB64,
+                ivB64 = ivB64,
                 ciphertextB64 = enc.encodeToString(ct),
                 exportedAtMs = nowMs
             )
@@ -102,7 +117,8 @@ object BackupCrypto {
         val envelope = runCatching {
             json.decodeFromString<EncryptedOrbitBackupEnvelope>(rawEnvelope)
         }.getOrNull() ?: return null
-        if (envelope.format != FORMAT_ID || envelope.version != ENVELOPE_VERSION) return null
+        if (envelope.format != FORMAT_ID) return null
+        if (envelope.version != LEGACY_ENVELOPE_VERSION && envelope.version != ENVELOPE_VERSION) return null
         if (envelope.kdf != KDF_ALG) return null
         if (envelope.iterations !in MIN_ITERATIONS..MAX_ITERATIONS) return null
 
@@ -120,6 +136,18 @@ object BackupCrypto {
                 SecretKeySpec(keyBytes, "AES"),
                 GCMParameterSpec(TAG_BITS, iv)
             )
+            if (envelope.version == ENVELOPE_VERSION) {
+                cipher.updateAAD(
+                    buildAad(
+                        format = envelope.format,
+                        version = envelope.version,
+                        kdf = envelope.kdf,
+                        iterations = envelope.iterations,
+                        saltB64 = envelope.saltB64,
+                        exportedAtMs = envelope.exportedAtMs
+                    )
+                )
+            }
             val plain = cipher.doFinal(ciphertext)
             plain.toString(Charsets.UTF_8)
         } catch (_: Throwable) {
@@ -128,6 +156,15 @@ object BackupCrypto {
             keyBytes.fill(0)
         }
     }
+
+    private fun buildAad(
+        format: String,
+        version: Int,
+        kdf: String,
+        iterations: Int,
+        saltB64: String,
+        exportedAtMs: Long
+    ): ByteArray = "$format|$version|$kdf|$iterations|$saltB64|$exportedAtMs".toByteArray(Charsets.UTF_8)
 
     private fun deriveKey(passphrase: CharArray, salt: ByteArray, iterations: Int): ByteArray {
         val spec = PBEKeySpec(passphrase, salt, iterations, KEY_BITS)

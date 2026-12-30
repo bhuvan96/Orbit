@@ -39,6 +39,8 @@ class UpdateTokenStore internal constructor(
         prefs.edit()
             .putString(KEY_PAT_ENC, encrypted)
             .putString(KEY_PAT_HINT, preview)
+            .remove(KEY_LAST_ETAG)
+            .remove(KEY_BACKOFF_UNTIL_MS)
             .apply()
         return true
     }
@@ -47,6 +49,8 @@ class UpdateTokenStore internal constructor(
         prefs.edit()
             .remove(KEY_PAT_ENC)
             .remove(KEY_PAT_HINT)
+            .remove(KEY_LAST_ETAG)
+            .remove(KEY_BACKOFF_UNTIL_MS)
             .apply()
     }
 
@@ -65,6 +69,8 @@ class UpdateTokenStore internal constructor(
             .putString(KEY_UPDATE_REPO, clean)
             .remove(KEY_LAST_CHECK_MS)
             .remove(KEY_DISMISSED_TAG)
+            .remove(KEY_LAST_ETAG)
+            .remove(KEY_BACKOFF_UNTIL_MS)
             .apply()
         return true
     }
@@ -72,7 +78,32 @@ class UpdateTokenStore internal constructor(
     fun lastCheckAtMs(): Long = prefs.getLong(KEY_LAST_CHECK_MS, 0L)
 
     fun recordCheckNow(nowMs: Long) {
-        prefs.edit().putLong(KEY_LAST_CHECK_MS, nowMs).apply()
+        prefs.edit()
+            .putLong(KEY_LAST_CHECK_MS, nowMs)
+            .remove(KEY_BACKOFF_UNTIL_MS)
+            .apply()
+    }
+
+    fun lastEtag(): String? =
+        prefs.getString(KEY_LAST_ETAG, null)?.takeIf { it.isNotBlank() }
+
+    fun saveEtag(etag: String?) {
+        val clean = etag?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean != null) {
+            prefs.edit().putString(KEY_LAST_ETAG, clean).apply()
+        } else {
+            prefs.edit().remove(KEY_LAST_ETAG).apply()
+        }
+    }
+
+    fun backoffUntilMs(): Long = prefs.getLong(KEY_BACKOFF_UNTIL_MS, 0L)
+
+    fun setBackoffUntilMs(untilMs: Long) {
+        prefs.edit().putLong(KEY_BACKOFF_UNTIL_MS, untilMs.coerceAtLeast(0L)).apply()
+    }
+
+    fun clearBackoff() {
+        prefs.edit().remove(KEY_BACKOFF_UNTIL_MS).apply()
     }
 
     fun dismissedBannerTag(): String? =
@@ -99,6 +130,8 @@ class UpdateTokenStore internal constructor(
         private const val KEY_PAT_HINT = "github_pat_hint"
         private const val KEY_UPDATE_REPO = "update_repo"
         private const val KEY_LAST_CHECK_MS = "last_check_ms"
+        private const val KEY_LAST_ETAG = "last_etag"
+        private const val KEY_BACKOFF_UNTIL_MS = "backoff_until_ms"
         private const val KEY_DISMISSED_TAG = "dismissed_banner_tag"
         private const val MAX_TOKEN_CHARS = 512
     }

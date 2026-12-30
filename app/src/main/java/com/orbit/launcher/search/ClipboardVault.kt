@@ -46,9 +46,11 @@ class ClipboardVault(private val maxItems: Int = 8) {
             lastCapturedClipTimestamp = clipTimestamp
         }
         if (clip.itemCount <= 0) return false
-        val text = clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+        val text = clip.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+        if (text.length !in 2..280) return false
+        if (clipTimestamp == 0L && entries.firstOrNull()?.text == text) return false
         recordText(text, nowMs)
-        return text.length in 2..280
+        return true
     }
 
     private fun isTextClip(desc: ClipDescription): Boolean =

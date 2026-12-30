@@ -45,6 +45,16 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        localeFilters += setOf("en")
+    }
+
+    packaging {
+        resources {
+            excludes += listOf("DebugProbesKt.bin", "META-INF/*.kotlin_module")
+        }
+    }
+
     if (hasReleaseSigning) {
         signingConfigs {
             create("release") {
@@ -97,6 +107,7 @@ dependencies {
     implementation(libs.androidx.dynamicanimation)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 

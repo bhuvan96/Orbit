@@ -44,6 +44,17 @@ internal class AppDrawerListAdapter(
 
         override fun areContentsTheSame(oldItem: DrawerRow, newItem: DrawerRow): Boolean =
             oldItem == newItem
+
+        override fun getChangePayload(oldItem: DrawerRow, newItem: DrawerRow): Any? {
+            if (oldItem is DrawerRow.App && newItem is DrawerRow.App &&
+                oldItem.entry == newItem.entry &&
+                oldItem.hasPopupWidget == newItem.hasPopupWidget &&
+                oldItem.badgeCount != newItem.badgeCount
+            ) {
+                return BADGE_ONLY
+            }
+            return null
+        }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DrawerVH {
@@ -63,8 +74,32 @@ internal class AppDrawerListAdapter(
         holder.bind(row.entry, row.badgeCount, row.hasPopupWidget)
     }
 
+    override fun onBindViewHolder(holder: DrawerVH, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it === BADGE_ONLY }) {
+            val row = getItem(position) as DrawerRow.App
+            holder.bindBadgeOnly(row.badgeCount)
+            return
+        }
+        super.onBindViewHolder(holder, position, payloads)
+    }
+
     inner class DrawerVH(private val tile: IconTileView) : RecyclerView.ViewHolder(tile) {
+        private var boundEntry: AppEntry? = null
+
+        init {
+            tile.onLongPressArmed = {
+                val entry = boundEntry
+                if (entry != null && isDrawerOpen() && canBeginDrag()) {
+                    onArmTile(entry, tile)
+                }
+            }
+            tile.onClick = { boundEntry?.let { onAppClick(it, tile) } }
+            tile.onLongPress = { boundEntry?.let { onAppLongPress(it, tile) } }
+            tile.onSwipeUp = { boundEntry?.let { onAppSwipeUp(it, tile) } }
+        }
+
         fun bind(entry: AppEntry, badgeCount: Int, hasPopupWidget: Boolean) {
+            boundEntry = entry
             val pipeline = iconPipelineProvider() ?: return
             tile.bindApp(
                 entry = entry,
@@ -78,18 +113,16 @@ internal class AppDrawerListAdapter(
                 onSurfaceLabel = true
             )
             tile.enableLongPressDrag = canBeginDrag()
-            tile.onLongPressArmed = {
-                if (isDrawerOpen() && canBeginDrag()) {
-                    onArmTile(entry, tile)
-                }
-            }
-            tile.onClick = { onAppClick(entry, tile) }
-            tile.onLongPress = { onAppLongPress(entry, tile) }
-            tile.onSwipeUp = { onAppSwipeUp(entry, tile) }
+        }
+
+        fun bindBadgeOnly(badgeCount: Int) {
+            tile.updateBadgeCount(badgeCount, paletteProvider())
         }
     }
 
     companion object {
+        private val BADGE_ONLY = Any()
+
         /**
          * Shared horizontal pooled IconTileView strip binder used by both Frequent/Smart strip
          * and inline search app matches.
@@ -113,13 +146,17 @@ internal class AppDrawerListAdapter(
             onSwipeUp: (AppEntry, IconTileView) -> Unit
         ): Boolean {
             if (entries.isEmpty() || iconPipeline == null) {
-                row.removeAllViews()
+                if (row.childCount > 0) row.removeAllViews()
                 return false
             }
             while (pool.size < entries.size) {
                 pool += IconTileView(context)
             }
-            row.removeAllViews()
+            val canReuse = row.childCount == entries.size &&
+                entries.indices.all { idx -> row.getChildAt(idx) === pool[idx] }
+            if (!canReuse) {
+                row.removeAllViews()
+            }
             entries.forEachIndexed { idx, entry ->
                 val tile = pool[idx]
                 tile.cancelPendingLongPress()
@@ -145,10 +182,13 @@ internal class AppDrawerListAdapter(
                 tile.onClick = { onClick(entry, tile) }
                 tile.onLongPress = { onLongPress(entry, tile) }
                 tile.onSwipeUp = { onSwipeUp(entry, tile) }
-                row.addView(
-                    tile,
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                )
+                if (!canReuse) {
+                    (tile.parent as? ViewGroup)?.removeView(tile)
+                    row.addView(
+                        tile,
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                }
             }
             return true
         }

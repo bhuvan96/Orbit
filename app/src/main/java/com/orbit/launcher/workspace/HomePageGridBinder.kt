@@ -3,6 +3,7 @@ package com.orbit.launcher.workspace
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.view.View
+import android.view.ViewGroup
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
@@ -86,7 +87,7 @@ internal class HomePageGridBinder(
         onBeginLargeFolderDrag: (WorkspaceItem.Folder, LargeFolderTileView, Float, Float, Float, Float) -> Boolean,
         onRemoveItem: (WorkspaceItem) -> Unit,
         hasAnchoredPopupHandler: Boolean,
-        onTileLongPressArmed: (Int, WorkspaceItem, AppEntry?, IconTileView) -> Unit,
+        onTileLongPressArmed: (Int, WorkspaceItem, AppEntry?, IconTileView?) -> Unit,
         onTileLongPressRelease: () -> Unit,
         onRestorePendingWidget: (HomeWidgetItem) -> Unit = {}
     ): GridRenderOutput? {
@@ -174,7 +175,7 @@ internal class HomePageGridBinder(
             return null
         }
 
-        unifiedGrid.removeAllViews()
+        val desiredChildren = LinkedHashMap<View, HomeCellGrid.CellLayoutParams>(effectiveWidgets.size + slotEntries.size)
         val activeWidgetKeys = effectiveWidgets.mapTo(HashSet()) { it.id }
         widgetViews.keys.retainAll(activeWidgetKeys)
         boundWidgetsById.keys.retainAll(activeWidgetKeys)
@@ -250,7 +251,7 @@ internal class HomePageGridBinder(
                 onBeginWidgetDrag(boundWidgetsById[wid] ?: w, wv, rawX, rawY, offX, offY)
             }
             wv.setEditBorderVisible(editMode, palette)
-            unifiedGrid.addView(wv, HomeCellGrid.CellLayoutParams(w.row, w.col, w.rowSpan, w.colSpan, true, showWidgetLabels))
+            desiredChildren[wv] = HomeCellGrid.CellLayoutParams(w.row, w.col, w.rowSpan, w.colSpan, true, showWidgetLabels)
         }
 
         val itemsOut = ArrayList<WorkspaceItem>(slotEntries.size)
@@ -277,11 +278,11 @@ internal class HomePageGridBinder(
                 lfView.alpha = if (item.id in externalHiddenItemIds) 0f else 1f
                 lfView.onDirectAppClick = onAppClick
                 lfView.onOpenFolderClick = { anchor -> onFolderClick(item, anchor) }
-                lfView.onFolderLongPressArmed = { _, _ -> onTileLongPressArmed(-1, item, null, IconTileView(context)) }
+                lfView.onFolderLongPressArmed = { _, _ -> onTileLongPressArmed(-1, item, null, null) }
                 lfView.onFolderLongPressRelease = onTileLongPressRelease
                 lfView.onFolderDragAway = { rawX, rawY, offX, offY -> onBeginLargeFolderDrag(item, lfView, rawX, rawY, offX, offY) }
                 lfView.onRemoveClick = { onRemoveItem(item) }
-                unifiedGrid.addView(lfView, HomeCellGrid.CellLayoutParams(row, col, 2, 2, true))
+                desiredChildren[lfView] = HomeCellGrid.CellLayoutParams(row, col, 2, 2, true)
                 continue
             }
 
@@ -330,12 +331,38 @@ internal class HomePageGridBinder(
             if (!editMode) tile.updateBadgeCount(badgeCountFor(item, badges, smartResByFolderId), palette)
             tile.alpha = expectedTileAlpha(item, resolvedApp, prefs)
 
-            unifiedGrid.addView(tile, HomeCellGrid.CellLayoutParams(row, col))
+            desiredChildren[tile] = HomeCellGrid.CellLayoutParams(row, col)
             itemsOut += item
             slotsOut += slotIdx
             tilesOut += tile
             slotLookupMap[slotIdx] = renderedIdx
         }
+
+        for (i in unifiedGrid.childCount - 1 downTo 0) {
+            val child = unifiedGrid.getChildAt(i)
+            if (!desiredChildren.containsKey(child)) {
+                unifiedGrid.removeViewAt(i)
+            }
+        }
+        for ((view, lp) in desiredChildren) {
+            if (view.parent !== unifiedGrid) {
+                (view.parent as? ViewGroup)?.removeView(view)
+                unifiedGrid.addView(view, lp)
+            } else {
+                val cur = view.layoutParams as? HomeCellGrid.CellLayoutParams
+                if (cur == null ||
+                    cur.row != lp.row ||
+                    cur.col != lp.col ||
+                    cur.rowSpan != lp.rowSpan ||
+                    cur.colSpan != lp.colSpan ||
+                    cur.isWidget != lp.isWidget ||
+                    cur.reserveBottomLabelBand != lp.reserveBottomLabelBand
+                ) {
+                    view.layoutParams = lp
+                }
+            }
+        }
+
         tilePool.keys.retainAll(activeTileIds)
         largeFolderViews.keys.retainAll(activeLargeFolderIds)
         unifiedGrid.requestLayout()

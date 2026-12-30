@@ -145,34 +145,26 @@ class CompulsiveCheckDetector {
         val prevEntered = activeEnteredAtMs
         if (prev == cleanNew) return null
 
+        val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
         val safeLimitMin = dailyLimitMinutes.coerceIn(MIN_DAILY_LIMIT_MINUTES, MAX_DAILY_LIMIT_MINUTES)
         val limitMs = safeLimitMin * 60_000L
 
-        // Accumulate active session time spent in `prev` (ignoring tiny <3s blips & capping stale screen-off gaps)
-        if (!prev.isNullOrBlank() &&
-            prevEntered > 0L &&
-            !isExempt(prev, orbitPackage, hiddenApps, permanentMindfulPackages, dynamicExemptPackages)
-        ) {
-            val rawDuration = nowMs - prevEntered
-            if (rawDuration >= MIN_TRACKED_SESSION_MS) {
-                val clampedDuration = rawDuration.coerceAtMost(MAX_SINGLE_SESSION_MS)
-                val updated = (trackedTodayMs[prev] ?: 0L) + clampedDuration
-                trackedTodayMs[prev] = updated
-                if (updated >= limitMs && nowMs >= (snoozedUntil[prev] ?: 0L)) {
-                    val spentMin = (updated / 60_000L).toInt().coerceAtLeast(safeLimitMin)
-                    autoMindful[prev] = ActiveAutoMindful(
-                        spentMinutes = spentMin,
-                        limitMinutes = safeLimitMin,
-                        expiresAtMs = nowMs + AUTO_MINDFUL_DURATION_MS
-                    )
-                }
-            }
-        }
+        flushActiveDurationLocked(
+            prev = prev,
+            prevEntered = prevEntered,
+            nowMs = nowMs,
+            orbitPackage = orbitPackage,
+            hiddenPkgs = hiddenPkgs,
+            permanentMindfulPackages = permanentMindfulPackages,
+            dynamicExemptPackages = dynamicExemptPackages,
+            safeLimitMin = safeLimitMin,
+            limitMs = limitMs
+        )
 
         activePkg = cleanNew
         activeEnteredAtMs = nowMs
 
-        if (isExempt(cleanNew, orbitPackage, hiddenApps, permanentMindfulPackages, dynamicExemptPackages)) {
+        if (isExemptWithSet(cleanNew, orbitPackage, hiddenPkgs, permanentMindfulPackages, dynamicExemptPackages)) {
             return null
         }
 
@@ -196,6 +188,82 @@ class CompulsiveCheckDetector {
             )
         }
         return null
+    }
+
+    @Synchronized
+    fun onScreenOff(
+        nowMs: Long,
+        enabled: Boolean,
+        orbitPackage: String,
+        hiddenApps: Set<String>,
+        permanentMindfulPackages: Set<String>,
+        dailyLimitMinutes: Int = DEFAULT_DAILY_LIMIT_MINUTES,
+        dynamicExemptPackages: Set<String> = emptySet()
+    ) {
+        if (!enabled) {
+            clearLocked()
+            return
+        }
+        rollDayIfNeededLocked(nowMs)
+        pruneExpiredLocked(nowMs)
+        val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
+        val safeLimitMin = dailyLimitMinutes.coerceIn(MIN_DAILY_LIMIT_MINUTES, MAX_DAILY_LIMIT_MINUTES)
+        val limitMs = safeLimitMin * 60_000L
+        flushActiveDurationLocked(
+            prev = activePkg,
+            prevEntered = activeEnteredAtMs,
+            nowMs = nowMs,
+            orbitPackage = orbitPackage,
+            hiddenPkgs = hiddenPkgs,
+            permanentMindfulPackages = permanentMindfulPackages,
+            dynamicExemptPackages = dynamicExemptPackages,
+            safeLimitMin = safeLimitMin,
+            limitMs = limitMs
+        )
+        activePkg = null
+        activeEnteredAtMs = 0L
+    }
+
+    private fun isExemptWithSet(
+        clean: String,
+        orbitPackage: String,
+        hiddenPkgs: Set<String>,
+        permanentMindfulPackages: Set<String>,
+        dynamicExemptPackages: Set<String>
+    ): Boolean = clean.isEmpty() ||
+        clean == orbitPackage ||
+        clean in hiddenPkgs ||
+        clean in EXEMPT_PACKAGES ||
+        clean in dynamicExemptPackages ||
+        clean in permanentMindfulPackages
+
+    private fun flushActiveDurationLocked(
+        prev: String?,
+        prevEntered: Long,
+        nowMs: Long,
+        orbitPackage: String,
+        hiddenPkgs: Set<String>,
+        permanentMindfulPackages: Set<String>,
+        dynamicExemptPackages: Set<String>,
+        safeLimitMin: Int,
+        limitMs: Long
+    ) {
+        if (prev.isNullOrBlank() || prevEntered <= 0L) return
+        if (isExemptWithSet(prev, orbitPackage, hiddenPkgs, permanentMindfulPackages, dynamicExemptPackages)) return
+        val rawDuration = nowMs - prevEntered
+        if (rawDuration >= MIN_TRACKED_SESSION_MS) {
+            val clampedDuration = rawDuration.coerceAtMost(MAX_SINGLE_SESSION_MS)
+            val updated = (trackedTodayMs[prev] ?: 0L) + clampedDuration
+            trackedTodayMs[prev] = updated
+            if (updated >= limitMs && nowMs >= (snoozedUntil[prev] ?: 0L)) {
+                val spentMin = (updated / 60_000L).toInt().coerceAtLeast(safeLimitMin)
+                autoMindful[prev] = ActiveAutoMindful(
+                    spentMinutes = spentMin,
+                    limitMinutes = safeLimitMin,
+                    expiresAtMs = nowMs + AUTO_MINDFUL_DURATION_MS
+                )
+            }
+        }
     }
 
     @Synchronized

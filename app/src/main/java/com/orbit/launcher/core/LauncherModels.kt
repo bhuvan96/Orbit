@@ -3,6 +3,7 @@ package com.orbit.launcher.core
 import com.orbit.launcher.edge.EdgeSide
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * Unique identifier for an app launch target across personal, work, and private profiles.
@@ -13,7 +14,8 @@ data class AppKey(
     val className: String,
     val userSerial: Long = 0L
 ) {
-    val storageKey: String get() = "$packageName/$className@$userSerial"
+    @Transient
+    val storageKey: String = "$packageName/$className@$userSerial"
 
     companion object {
         fun parse(raw: String): AppKey? {
@@ -312,16 +314,18 @@ data class HomePage(
         moveToHome: Boolean = false,
         newItemId: String = "",
         capacity: Int = 0,
-        blockedSlots: Set<Int> = emptySet()
+        blockedSlots: Set<Int> = emptySet(),
+        cols: Int = 4
     ): HomePage = HomePageEngine.removeAppFromFolder(
-        this, folderId, key, moveToHome, newItemId, capacity, blockedSlots
+        this, folderId, key, moveToHome, newItemId, capacity, blockedSlots, cols
     )
 
     fun ungroupFolder(
         folderId: String,
         capacity: Int = 0,
-        blockedSlots: Set<Int> = emptySet()
-    ): HomePage = HomePageEngine.ungroupFolder(this, folderId, capacity, blockedSlots)
+        blockedSlots: Set<Int> = emptySet(),
+        cols: Int = 4
+    ): HomePage = HomePageEngine.ungroupFolder(this, folderId, capacity, blockedSlots, cols)
 
     fun resolveSlots(capacity: Int, blockedSlots: Set<Int> = emptySet(), cols: Int = 4): Map<Int, WorkspaceItem> =
         HomePageEngine.resolveSlots(this, capacity, blockedSlots, cols)

@@ -92,6 +92,20 @@ object LiveActivityClassifier {
         "com.parcelapp"
     )
 
+    private val COPYABLE_LIVE_KINDS = setOf(
+        LiveActivityKind.RIDE,
+        LiveActivityKind.DELIVERY,
+        LiveActivityKind.FLIGHT,
+        LiveActivityKind.PACKAGE
+    )
+
+    private val NON_COPYABLE_LIVE_KINDS = setOf(
+        LiveActivityKind.GENERIC,
+        LiveActivityKind.CALL_OR_MEETING,
+        LiveActivityKind.TIMER,
+        LiveActivityKind.SPORTS
+    )
+
     private val PROMO_BLOCKLIST = listOf(
         "% off", "promo", "coupon", "deal", "flash sale", "subscribe", "limited time",
         "free delivery on your next", "miss you", "rate your", "how was your", "leave a tip",
@@ -246,13 +260,7 @@ object LiveActivityClassifier {
         }
 
         val progress = nativeProgress ?: inferStageProgress(domainKind, combined, lower)
-        val copyCode = if (domainKind in setOf(
-                LiveActivityKind.RIDE,
-                LiveActivityKind.DELIVERY,
-                LiveActivityKind.FLIGHT,
-                LiveActivityKind.PACKAGE
-            )
-        ) {
+        val copyCode = if (domainKind in COPYABLE_LIVE_KINDS) {
             extractCopyableCode(title, text, domainKind)
         } else {
             null
@@ -271,11 +279,7 @@ object LiveActivityClassifier {
         text: String?,
         kind: LiveActivityKind = LiveActivityKind.GENERIC
     ): CopyableLiveCode? {
-        if (kind == LiveActivityKind.GENERIC ||
-            kind == LiveActivityKind.CALL_OR_MEETING ||
-            kind == LiveActivityKind.TIMER ||
-            kind == LiveActivityKind.SPORTS
-        ) {
+        if (kind in NON_COPYABLE_LIVE_KINDS) {
             return null
         }
         val raw = listOfNotNull(title, text).joinToString(" ").trim()

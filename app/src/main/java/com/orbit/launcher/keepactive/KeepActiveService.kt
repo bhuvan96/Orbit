@@ -52,11 +52,12 @@ class KeepActiveService : Service() {
     private var launchGraceUntilMs = 0L
     private var sessionGeneration = 0L
     private var lastNotifTimeLabel = ""
+    @Volatile
+    private var channelsEnsured = false
 
     private var showShieldRunnable: Runnable? = null
     private var pulseDispatchRunnable: Runnable? = null
     private var pulseWatchdogRunnable: Runnable? = null
-    private var lockOnFinishRunnable: Runnable? = null
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -64,6 +65,13 @@ class KeepActiveService : Service() {
             val now = System.currentTimeMillis()
             if (now >= s.expiresAtMs) {
                 finishSession(reason = FinishReason.COMPLETED)
+                return
+            }
+
+            if (s.status != KeepActiveStatus.RUNNING) {
+                val waitMs = (s.expiresAtMs - now).coerceAtLeast(1_000L)
+                mainHandler.removeCallbacks(this)
+                mainHandler.postDelayed(this, waitMs)
                 return
             }
 
@@ -216,6 +224,8 @@ class KeepActiveService : Service() {
     ) {
         // Cancel any pending callbacks (including any previous session's 450ms lockScreen runnable!)
         sessionGeneration += 1L
+        globalLockGeneration.incrementAndGet()
+        cancelPendingLockRunnable(mainHandler)
         val gen = sessionGeneration
         cancelAllPendingCallbacks(includeLockOnFinish = true)
         pulseInFlight = false
@@ -260,7 +270,9 @@ class KeepActiveService : Service() {
         KeepActiveRegistry.update(session)
         lastNotifTimeLabel = KeepActivePolicy.formatRemainingMinutesLabel(session.remainingMs(now))
 
-        acquireBoundedWakeLock(durationMs)
+        if (shieldOverlay?.isShowing != true) {
+            acquireBoundedWakeLock(durationMs)
+        }
         registerSafetyObservers()
 
         if (pocketShieldEnabled) {
@@ -283,6 +295,7 @@ class KeepActiveService : Service() {
                 val now = System.currentTimeMillis()
                 val shown = overlay.show(active, now)
                 if (shown) {
+                    releaseWakeLock()
                     val updated = active.copy(shieldActive = true)
                     currentSession = updated
                     KeepActiveRegistry.update(updated)
@@ -304,7 +317,7 @@ class KeepActiveService : Service() {
         )
         currentSession = updated
         KeepActiveRegistry.update(updated)
-        if (updated.status == KeepActiveStatus.RUNNING) {
+        if (updated.status == KeepActiveStatus.RUNNING && shieldOverlay?.isShowing != true) {
             acquireBoundedWakeLock((newExpires - now).coerceAtLeast(60_000L))
         }
         shieldOverlay?.updateStatus(updated, now)
@@ -317,11 +330,15 @@ class KeepActiveService : Service() {
         val now = System.currentTimeMillis()
         if (shieldOverlay?.isShowing == true) {
             dismissShieldOnly()
+            if (s.status == KeepActiveStatus.RUNNING) {
+                acquireBoundedWakeLock(s.remainingMs(now).coerceAtLeast(60_000L))
+            }
         } else {
             if (s.status != KeepActiveStatus.RUNNING) return
             val overlay = ensureShieldOverlay()
             val shown = overlay.show(s, now)
             if (shown) {
+                releaseWakeLock()
                 val updated = s.copy(shieldActive = true)
                 currentSession = updated
                 KeepActiveRegistry.update(updated)
@@ -500,10 +517,11 @@ class KeepActiveService : Service() {
 
     private fun finishSession(reason: FinishReason, batteryPercent: Int = 0) {
         val finished = currentSession
-        val finishGen = ++sessionGeneration
+        sessionGeneration += 1L
         currentSession = null
         pulseInFlight = false
         cancelAllPendingCallbacks(includeLockOnFinish = true)
+        val finishGen = globalLockGeneration.incrementAndGet()
         KeepActiveRegistry.update(null)
 
         shieldOverlay?.dismiss()
@@ -511,7 +529,7 @@ class KeepActiveService : Service() {
         releaseWakeLock()
         unregisterSafetyObservers()
 
-        if (finished != null && reason != FinishReason.USER_STOPPED) {
+        if (finished != null && reason != FinishReason.USER_STOPPED && finished.status == KeepActiveStatus.RUNNING) {
             val wentHome = OrbitAccessibilityService.goHome()
             if (!wentHome) {
                 runCatching {
@@ -526,18 +544,7 @@ class KeepActiveService : Service() {
             postCompletionNotification(finished, reason, batteryPercent)
 
             if (finished.lockOnFinish && OrbitAccessibilityService.isRunning()) {
-                val lockR = Runnable {
-                    lockOnFinishRunnable = null
-                    // Guard against locking a brand-new session started right after finishing!
-                    if (sessionGeneration == finishGen &&
-                        currentSession == null &&
-                        KeepActiveRegistry.session.value == null
-                    ) {
-                        OrbitAccessibilityService.lockScreen()
-                    }
-                }
-                lockOnFinishRunnable = lockR
-                mainHandler.postDelayed(lockR, 450L)
+                scheduleLockOnFinish(mainHandler, finishGen, 450L)
             }
         }
 
@@ -561,8 +568,8 @@ class KeepActiveService : Service() {
         showShieldRunnable = null
         cancelPulseRunnables()
         if (includeLockOnFinish) {
-            lockOnFinishRunnable?.let { mainHandler.removeCallbacks(it) }
-            lockOnFinishRunnable = null
+            globalLockGeneration.incrementAndGet()
+            cancelPendingLockRunnable(mainHandler)
         }
     }
 
@@ -755,6 +762,7 @@ class KeepActiveService : Service() {
     }
 
     private fun ensureChannels() {
+        if (channelsEnsured) return
         val nm = getSystemService(NotificationManager::class.java) ?: return
         if (nm.getNotificationChannel(CHANNEL_ONGOING) == null) {
             nm.createNotificationChannel(
@@ -778,6 +786,7 @@ class KeepActiveService : Service() {
                 }
             )
         }
+        channelsEnsured = true
     }
 
     override fun onDestroy() {
@@ -820,6 +829,29 @@ class KeepActiveService : Service() {
         private const val CHANNEL_DONE = "orbit_keep_active_done"
         private const val ONGOING_NOTIF_ID = 5910
         private const val DONE_NOTIF_ID = 5911
+
+        private val globalLockGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+        @Volatile
+        private var pendingLockRunnable: Runnable? = null
+
+        private fun cancelPendingLockRunnable(handler: Handler) {
+            val r = pendingLockRunnable
+            pendingLockRunnable = null
+            if (r != null) handler.removeCallbacks(r)
+        }
+
+        private fun scheduleLockOnFinish(handler: Handler, expectedGen: Long, delayMs: Long) {
+            val lockR = Runnable {
+                pendingLockRunnable = null
+                if (globalLockGeneration.get() == expectedGen &&
+                    KeepActiveRegistry.session.value == null
+                ) {
+                    OrbitAccessibilityService.lockScreen()
+                }
+            }
+            pendingLockRunnable = lockR
+            handler.postDelayed(lockR, delayMs)
+        }
 
         fun start(
             context: Context,

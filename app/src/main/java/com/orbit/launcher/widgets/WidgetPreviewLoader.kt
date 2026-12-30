@@ -78,6 +78,51 @@ internal object WidgetPreviewLoader {
         }
     }
 
+    private val previewExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "orbit-widget-preview").apply { isDaemon = true }
+    }
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val layoutInflateQueue = ArrayDeque<() -> Unit>()
+    private var inflateFrameScheduled = false
+
+    private val inflateFrameCallback = android.view.Choreographer.FrameCallback {
+        inflateFrameScheduled = false
+        val task = layoutInflateQueue.removeFirstOrNull()
+        task?.invoke()
+        if (layoutInflateQueue.isNotEmpty()) {
+            scheduleNextLayoutInflation()
+        }
+    }
+
+    private fun scheduleNextLayoutInflation() {
+        if (inflateFrameScheduled) return
+        inflateFrameScheduled = true
+        android.view.Choreographer.getInstance().postFrameCallback(inflateFrameCallback)
+    }
+
+    private fun applyBitmapToStage(context: Context, stage: FrameLayout, bmp: Bitmap) {
+        val existingImg = if (stage.childCount == 1) stage.getChildAt(0) as? ImageView else null
+        if (existingImg != null) {
+            existingImg.scaleType = ImageView.ScaleType.FIT_CENTER
+            existingImg.alpha = 1f
+            existingImg.setImageBitmap(bmp)
+        } else {
+            stage.removeAllViews()
+            val img = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageBitmap(bmp)
+            }
+            stage.addView(
+                img,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+            )
+        }
+    }
+
     fun bindCachedPreview(
         context: Context,
         stage: FrameLayout,
@@ -88,32 +133,87 @@ internal object WidgetPreviewLoader {
     ) {
         val themeTag = if (isNightMode) "d" else "l"
         val key = "${choice.providerKey}_${widthPx}x${heightPx}_$themeTag"
+        stage.setTag(R.id.orbit_icon_tag, key)
+
         val cached = previewCache.get(key)
-        val bmp = cached ?: WidgetPickerSheet.renderPreviewBitmap(context, choice.info, widthPx, heightPx)?.also {
-            previewCacheNightMode = isNightMode
-            previewCache.put(key, it)
+        if (cached != null && !cached.isRecycled) {
+            applyBitmapToStage(context, stage, cached)
+            return
         }
-        if (bmp != null) {
-            val existingImg = if (stage.childCount == 1) stage.getChildAt(0) as? ImageView else null
-            if (existingImg != null) {
-                existingImg.setImageBitmap(bmp)
-            } else {
-                stage.removeAllViews()
-                val img = ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    setImageBitmap(bmp)
-                }
-                stage.addView(
-                    img,
-                    FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        Gravity.CENTER
-                    )
-                )
-            }
+
+        // Lightweight placeholder immediately so picker scrolling never blocks Main thread
+        val placeholderDrawable = ContextCompat.getDrawable(context, R.drawable.ic_widgets)
+        val existingImg = if (stage.childCount == 1) stage.getChildAt(0) as? ImageView else null
+        if (existingImg != null) {
+            existingImg.scaleType = ImageView.ScaleType.CENTER
+            existingImg.alpha = 0.35f
+            existingImg.setImageDrawable(placeholderDrawable)
         } else {
-            WidgetPickerSheet.populateVisualPreview(context, stage, choice.info)
+            stage.removeAllViews()
+            stage.addView(
+                ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER
+                    alpha = 0.35f
+                    setImageDrawable(placeholderDrawable)
+                },
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+            )
+        }
+
+        val appCtx = context.applicationContext
+        val stageRef = java.lang.ref.WeakReference(stage)
+        val hasPreviewLayout = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && choice.info.previewLayout != 0
+        if (hasPreviewLayout) {
+            layoutInflateQueue.addLast {
+                val target = stageRef.get() ?: return@addLast
+                if (target.getTag(R.id.orbit_icon_tag) != key || !target.isAttachedToWindow) return@addLast
+                val bmp = WidgetPickerSheet.renderPreviewBitmap(target.context, choice.info, widthPx, heightPx)
+                if (bmp != null) {
+                    previewCacheNightMode = isNightMode
+                    previewCache.put(key, bmp)
+                    if (target.getTag(R.id.orbit_icon_tag) == key) {
+                        applyBitmapToStage(target.context, target, bmp)
+                    }
+                } else {
+                    WidgetPickerSheet.populateVisualPreview(target.context, target, choice.info)
+                }
+            }
+            scheduleNextLayoutInflation()
+        } else {
+            previewExecutor.execute {
+                val density = appCtx.resources.displayMetrics.densityDpi
+                val drawable = runCatching {
+                    choice.info.loadPreviewImage(appCtx, density) ?: choice.info.loadIcon(appCtx, density)
+                }.getOrNull() ?: return@execute
+                val w = widthPx.coerceAtLeast(64)
+                val h = heightPx.coerceAtLeast(64)
+                val bmp = runCatching {
+                    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(out)
+                    val dw = drawable.intrinsicWidth.takeIf { it > 0 } ?: w
+                    val dh = drawable.intrinsicHeight.takeIf { it > 0 } ?: h
+                    val scale = minOf(w.toFloat() / dw.toFloat(), h.toFloat() / dh.toFloat())
+                    val rw = (dw * scale).toInt().coerceAtLeast(1)
+                    val rh = (dh * scale).toInt().coerceAtLeast(1)
+                    val left = (w - rw) / 2
+                    val top = (h - rh) / 2
+                    drawable.setBounds(left, top, left + rw, top + rh)
+                    drawable.draw(canvas)
+                    out
+                }.getOrNull() ?: return@execute
+                previewCacheNightMode = isNightMode
+                previewCache.put(key, bmp)
+                mainHandler.post {
+                    val target = stageRef.get() ?: return@post
+                    if (target.getTag(R.id.orbit_icon_tag) == key) {
+                        applyBitmapToStage(target.context, target, bmp)
+                    }
+                }
+            }
         }
     }
 

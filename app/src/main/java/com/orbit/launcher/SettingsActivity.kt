@@ -96,6 +96,7 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     private var pendingPlacePassImageCallback: ((Uri) -> Unit)? = null
     private var pendingExportPassphrase: CharArray? = null
     private var pendingExportIncludeVault: Boolean = false
+    private var pendingExportRequiresEncryption: Boolean = false
     private lateinit var pendingWidgetRestoreFlow: com.orbit.launcher.widgets.PendingWidgetRestoreFlow
     private var pendingInstallApkPath: String? = null
     private var pendingOpenUpdatesSheet: Boolean = false
@@ -246,10 +247,20 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     ) { uri ->
         val passphrase = pendingExportPassphrase
         val includeVault = pendingExportIncludeVault
+        val requiresEncryption = pendingExportRequiresEncryption
         pendingExportPassphrase = null
         pendingExportIncludeVault = false
+        pendingExportRequiresEncryption = false
         if (uri == null) {
             passphrase?.fill('\u0000')
+            return@registerForActivityResult
+        }
+        if (requiresEncryption && passphrase == null) {
+            Toast.makeText(
+                this@SettingsActivity,
+                "Encrypted export was interrupted — please try exporting again",
+                Toast.LENGTH_LONG
+            ).show()
             return@registerForActivityResult
         }
         lifecycleScope.launch {
@@ -317,6 +328,17 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            pendingExportRequiresEncryption = savedInstanceState.getBoolean(STATE_EXPORT_REQUIRES_ENC, false)
+            savedInstanceState.getString(STATE_CURRENT_PAGE)?.let { name ->
+                runCatching { currentPage = SettingsPage.valueOf(name) }
+            }
+            searchQuery = savedInstanceState.getString(STATE_SEARCH_QUERY, "")
+            savedInstanceState.getStringArrayList(STATE_EXPANDED_GROUPS)?.let {
+                expandedGroups.clear()
+                expandedGroups.addAll(it)
+            }
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         graph = (application as OrbitApp).graph
         pendingWidgetRestoreFlow = com.orbit.launcher.widgets.PendingWidgetRestoreFlow(
@@ -696,12 +718,14 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
                 pendingExportPassphrase?.fill('\u0000')
                 pendingExportPassphrase = null
                 pendingExportIncludeVault = false
+                pendingExportRequiresEncryption = false
                 exportBackupLauncher.launch(suggestedName)
             },
             onEncryptedExport = { passphrase, includeVault ->
                 pendingExportPassphrase?.fill('\u0000')
                 pendingExportPassphrase = passphrase
                 pendingExportIncludeVault = includeVault
+                pendingExportRequiresEncryption = true
                 exportBackupLauncher.launch("orbit-backup-encrypted.orbit.json")
             }
         )
@@ -759,7 +783,7 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
     override fun captureSafetySnapshot(reason: String) {
         lifecycleScope.launch {
             val saved = withContext(Dispatchers.IO) {
-                val json = graph.store.exportBackupJson(includePrivateVault = true)
+                val json = graph.store.exportBackupJson(includePrivateVault = false)
                 graph.safetyBackupStore.capture(reason = reason, backupJson = json)
             }
             if (reason == "Manual Snapshot") {
@@ -914,9 +938,21 @@ class SettingsActivity : AppCompatActivity(), SettingsHost {
         if (expanded) expandedGroups += groupId else expandedGroups -= groupId
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_EXPORT_REQUIRES_ENC, pendingExportRequiresEncryption)
+        outState.putString(STATE_CURRENT_PAGE, currentPage.name)
+        outState.putString(STATE_SEARCH_QUERY, searchQuery)
+        outState.putStringArrayList(STATE_EXPANDED_GROUPS, ArrayList(expandedGroups))
+    }
+
     companion object {
         const val EXTRA_INITIAL_PAGE = "orbit_initial_page"
         const val EXTRA_HIGHLIGHT_ITEM_ID = "orbit_highlight_item_id"
         const val EXTRA_OPEN_UPDATES = "orbit_open_updates"
+        private const val STATE_EXPORT_REQUIRES_ENC = "orbit_state_export_requires_enc"
+        private const val STATE_CURRENT_PAGE = "orbit_state_current_page"
+        private const val STATE_SEARCH_QUERY = "orbit_state_search_query"
+        private const val STATE_EXPANDED_GROUPS = "orbit_state_expanded_groups"
     }
 }

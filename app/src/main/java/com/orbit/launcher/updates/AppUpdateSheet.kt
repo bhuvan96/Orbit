@@ -323,6 +323,26 @@ object AppUpdateSheet {
         onExportBackupFirst: () -> Unit,
         onTokenSaved: () -> Unit
     ) {
+        if (state is AppUpdateState.Downloading) {
+            val existingCard = container.getChildAt(0) as? LinearLayout
+            val existingTitle = existingCard?.getTag(R.id.orbit_update_title_tag) as? TextView
+            val existingBody = existingCard?.getTag(R.id.orbit_update_body_tag) as? TextView
+            val existingBar = existingCard?.getTag(R.id.orbit_update_bar_tag) as? ProgressBar
+            val total = state.totalBytes
+            val pct = if (total > 0L) ((state.downloadedBytes * 100L) / total).toInt().coerceIn(0, 100) else 0
+            val progressText = if (total > 0L) {
+                "${formatMb(state.downloadedBytes)} / ${formatMb(total)} ($pct%)"
+            } else {
+                formatMb(state.downloadedBytes)
+            }
+            if (existingTitle != null && existingBody != null && existingBar != null) {
+                existingTitle.text = "Downloading ${state.release.tagName}…"
+                existingBody.text = progressText
+                existingBar.isIndeterminate = total <= 0L
+                existingBar.progress = pct
+                return
+            }
+        }
         container.removeAllViews()
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -419,18 +439,23 @@ object AppUpdateSheet {
             is AppUpdateState.Downloading -> {
                 val total = state.totalBytes
                 val pct = if (total > 0L) ((state.downloadedBytes * 100L) / total).toInt().coerceIn(0, 100) else 0
-                card.addView(statusTitle(activity, palette, "Downloading ${state.release.tagName}…"))
+                val titleView = statusTitle(activity, palette, "Downloading ${state.release.tagName}…")
                 val progressText = if (total > 0L) {
                     "${formatMb(state.downloadedBytes)} / ${formatMb(total)} ($pct%)"
                 } else {
                     formatMb(state.downloadedBytes)
                 }
-                card.addView(statusBody(activity, palette, progressText))
+                val bodyView = statusBody(activity, palette, progressText)
                 val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
                     isIndeterminate = total <= 0L
                     max = 100
                     progress = pct
                 }
+                card.setTag(R.id.orbit_update_title_tag, titleView)
+                card.setTag(R.id.orbit_update_body_tag, bodyView)
+                card.setTag(R.id.orbit_update_bar_tag, bar)
+                card.addView(titleView)
+                card.addView(bodyView)
                 card.addView(
                     bar,
                     LinearLayout.LayoutParams(
@@ -447,10 +472,15 @@ object AppUpdateSheet {
                 card.addView(statusTitle(activity, palette, "${state.release.title} ready to install"))
                 card.addView(
                     TextView(activity).apply {
-                        text = activity.getString(R.string.updates_sha_verified, state.verifiedSha256.take(12))
+                        val resId = if (state.sha256MatchedExpected) {
+                            R.string.updates_sha_verified
+                        } else {
+                            R.string.updates_sha_computed
+                        }
+                        text = activity.getString(resId, state.verifiedSha256.take(12))
                         textSize = 12f
                         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                        setTextColor(palette.primary)
+                        setTextColor(if (state.sha256MatchedExpected) palette.primary else palette.onSurfaceVariant)
                         setPadding(0, 0, 0, activity.dp(8))
                     }
                 )

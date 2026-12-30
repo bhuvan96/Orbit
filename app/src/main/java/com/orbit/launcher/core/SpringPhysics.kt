@@ -1,5 +1,6 @@
 package com.orbit.launcher.core
 
+import android.animation.ValueAnimator
 import android.view.View
 import androidx.annotation.IdRes
 import androidx.dynamicanimation.animation.DynamicAnimation
@@ -14,6 +15,19 @@ import com.orbit.launcher.R
  * using valid Android resource IDs for View tags.
  */
 object SpringPhysics {
+
+    private class SpringTag(
+        val anim: SpringAnimation,
+        var updateListener: DynamicAnimation.OnAnimationUpdateListener? = null,
+        var endListener: DynamicAnimation.OnAnimationEndListener? = null
+    ) {
+        fun stripUserListeners() {
+            updateListener?.let { anim.removeUpdateListener(it) }
+            updateListener = null
+            endListener?.let { anim.removeEndListener(it) }
+            endListener = null
+        }
+    }
 
     @IdRes
     internal fun tagIdFor(property: DynamicAnimation.ViewProperty): Int = when (property) {
@@ -34,9 +48,14 @@ object SpringPhysics {
         else -> R.id.orbit_spring_other
     }
 
+    private fun extractTag(view: View, tagKey: Int): SpringTag? = view.getTag(tagKey) as? SpringTag
+
     fun cancel(view: View, property: DynamicAnimation.ViewProperty) {
         val tagKey = tagIdFor(property)
-        (view.getTag(tagKey) as? SpringAnimation)?.cancel()
+        val tag = extractTag(view, tagKey) ?: return
+        view.setTag(tagKey, null)
+        tag.anim.cancel()
+        tag.stripUserListeners()
     }
 
     fun resetTransforms(view: View) {
@@ -61,7 +80,18 @@ object SpringPhysics {
         onEnd: ((Boolean) -> Unit)? = null
     ): SpringAnimation {
         val tagKey = tagIdFor(property)
-        (view.getTag(tagKey) as? SpringAnimation)?.cancel()
+        extractTag(view, tagKey)?.let { prev ->
+            view.setTag(tagKey, null)
+            prev.anim.cancel()
+            prev.stripUserListeners()
+        }
+
+        if (!areAnimatorsEnabledSafe()) {
+            property.setValue(view, target)
+            onUpdate?.invoke(target)
+            onEnd?.invoke(false)
+            return SpringAnimation(view, property, target)
+        }
 
         val anim = SpringAnimation(view, property, target).apply {
             spring = SpringForce(target).apply {
@@ -69,14 +99,24 @@ object SpringPhysics {
                 this.stiffness = stiffness
             }
             if (startVelocity != 0f) setStartVelocity(startVelocity)
-            if (onUpdate != null) {
-                addUpdateListener { _, value, _ -> onUpdate(value) }
-            }
-            if (onEnd != null) {
-                addEndListener { _, canceled, _, _ -> onEnd(canceled) }
-            }
         }
-        view.setTag(tagKey, anim)
+        val tag = SpringTag(anim)
+        if (onUpdate != null) {
+            val ul = DynamicAnimation.OnAnimationUpdateListener { _, value, _ -> onUpdate(value) }
+            tag.updateListener = ul
+            anim.addUpdateListener(ul)
+        }
+        val el = DynamicAnimation.OnAnimationEndListener { _, canceled, _, _ ->
+            if (view.getTag(tagKey) === tag) {
+                view.setTag(tagKey, null)
+            }
+            tag.stripUserListeners()
+            onEnd?.invoke(canceled)
+        }
+        tag.endListener = el
+        anim.addEndListener(el)
+
+        view.setTag(tagKey, tag)
         anim.start()
         return anim
     }
@@ -84,6 +124,7 @@ object SpringPhysics {
     /**
      * Updates an in-flight spring to [target] without canceling or zeroing velocity,
      * keeping rapid drag/landing retargets instantaneous and butter-smooth at 120Hz.
+     * Strips any previously attached user listeners so stale dismissal callbacks never fire.
      */
     fun animateRetargetable(
         view: View,
@@ -93,12 +134,30 @@ object SpringPhysics {
         stiffness: Float = 1600f
     ): SpringAnimation {
         val tagKey = tagIdFor(property)
-        val existing = view.getTag(tagKey) as? SpringAnimation
-        if (existing != null && existing.isRunning) {
-            existing.spring.dampingRatio = dampingRatio
-            existing.spring.stiffness = stiffness
-            existing.animateToFinalPosition(target)
-            return existing
+        val existing = extractTag(view, tagKey)
+        if (!areAnimatorsEnabledSafe()) {
+            if (existing != null) {
+                view.setTag(tagKey, null)
+                existing.anim.cancel()
+                existing.stripUserListeners()
+            }
+            property.setValue(view, target)
+            return SpringAnimation(view, property, target)
+        }
+        if (existing != null && existing.anim.isRunning) {
+            existing.stripUserListeners()
+            val cleanup = DynamicAnimation.OnAnimationEndListener { _, _, _, _ ->
+                if (view.getTag(tagKey) === existing) {
+                    view.setTag(tagKey, null)
+                }
+                existing.stripUserListeners()
+            }
+            existing.endListener = cleanup
+            existing.anim.addEndListener(cleanup)
+            existing.anim.spring.dampingRatio = dampingRatio
+            existing.anim.spring.stiffness = stiffness
+            existing.anim.animateToFinalPosition(target)
+            return existing.anim
         }
         return animate(
             view = view,
@@ -108,6 +167,9 @@ object SpringPhysics {
             stiffness = stiffness
         )
     }
+
+    private fun areAnimatorsEnabledSafe(): Boolean =
+        runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
 
     fun pressDown(view: View) {
         animate(

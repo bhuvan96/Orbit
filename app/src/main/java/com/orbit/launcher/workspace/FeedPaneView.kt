@@ -230,6 +230,7 @@ class FeedPaneView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        attachFeedWidgetCallbacks()
         if (feedVisible && windowVisibility == VISIBLE) controlsSection.renderTimerCard()
     }
 
@@ -241,6 +242,7 @@ class FeedPaneView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         controlsSection.cancelTimerTick()
+        clearFeedWidgetCallbacks()
         super.onDetachedFromWindow()
     }
 
@@ -344,12 +346,37 @@ class FeedPaneView @JvmOverloads constructor(
         }
     }
 
+    private fun attachFeedWidgetCallbacks() {
+        for (i in 1 until widgetCard.childCount) {
+            val hv = widgetCard.getChildAt(i) as? OrbitWidgetHostView ?: continue
+            hv.onWidgetLongPress = {
+                OrbitUi.createBottomSheet(context, palette, context.getString(R.string.ws_dashboard_widget)) { sheet, col ->
+                    col.addView(OrbitUi.sheetActionRow(context, palette, R.drawable.ic_widgets, context.getString(R.string.ws_replace_widget), pos = OrbitUi.SegmentPos.TOP, tintPrimary = true) {
+                        sheet.dismiss()
+                        onPickFeedWidget?.invoke()
+                    })
+                    col.addView(OrbitUi.sheetActionRow(context, palette, R.drawable.ic_delete, context.getString(R.string.ws_remove_widget), pos = OrbitUi.SegmentPos.BOTTOM, bottomMarginDp = 0) {
+                        sheet.dismiss()
+                        onRemoveFeedWidget?.invoke()
+                    })
+                }.show()
+            }
+        }
+    }
+
+    private fun clearFeedWidgetCallbacks() {
+        for (i in 1 until widgetCard.childCount) {
+            (widgetCard.getChildAt(i) as? OrbitWidgetHostView)?.clearCallbacks()
+        }
+    }
+
     fun updateFeedWidget(
         widgetId: Int,
         pendingBackup: com.orbit.launcher.core.WidgetProviderBackup? = null
     ) {
         if (widgetId == boundWidgetId && widgetId > 0 && widgetCard.childCount > 1) return
         boundWidgetId = widgetId
+        clearFeedWidgetCallbacks()
         while (widgetCard.childCount > 1) widgetCard.removeViewAt(1)
         if (widgetId <= 0) {
             widgetPlaceholder.visibility = VISIBLE
@@ -373,21 +400,10 @@ class FeedPaneView @JvmOverloads constructor(
             host.createView(context.applicationContext, widgetId, info) as OrbitWidgetHostView
         }.getOrNull() ?: return
 
-        hostView.onWidgetLongPress = {
-            OrbitUi.createBottomSheet(context, palette, context.getString(R.string.ws_dashboard_widget)) { sheet, col ->
-                col.addView(OrbitUi.sheetActionRow(context, palette, R.drawable.ic_widgets, context.getString(R.string.ws_replace_widget), pos = OrbitUi.SegmentPos.TOP, tintPrimary = true) {
-                    sheet.dismiss()
-                    onPickFeedWidget?.invoke()
-                })
-                col.addView(OrbitUi.sheetActionRow(context, palette, R.drawable.ic_delete, context.getString(R.string.ws_remove_widget), pos = OrbitUi.SegmentPos.BOTTOM, bottomMarginDp = 0) {
-                    sheet.dismiss()
-                    onRemoveFeedWidget?.invoke()
-                })
-            }.show()
-        }
         widgetPlaceholder.visibility = GONE
         widgetCard.layoutParams = widgetCard.layoutParams.apply { height = dp(200) }
         widgetCard.addView(hostView, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        attachFeedWidgetCallbacks()
         val wDp = ((resources.displayMetrics.widthPixels - dp(48)) / resources.displayMetrics.density).roundToInt()
         runCatching { hostView.updateAppWidgetSize(Bundle(), listOf(SizeF(wDp.toFloat(), 200f))) }
     }

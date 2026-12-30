@@ -133,6 +133,7 @@ class LauncherActivity : AppCompatActivity() {
 
     private val homeResumeFilter = HomeResumeFilter()
     private val homeIntentReturnPolicy = HomeIntentReturnPolicy()
+    private var lastUiNightMode: Int = -1
     private var promptedTimerNotificationPermission = false
     private var unregisterWallpaperColors: (() -> Unit)? = null
 
@@ -263,6 +264,7 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lastUiNightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         volumeControlStream = AudioManager.STREAM_MUSIC
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
@@ -279,6 +281,7 @@ class LauncherActivity : AppCompatActivity() {
         )
         stateBinder.observeState()
         unregisterWallpaperColors = OrbitTheme.addWallpaperColorsListener(this) {
+            if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.refreshWallpaperState()
             stateBinder.applyPaletteToAll()
         }
         setupBackNavigation()
@@ -804,6 +807,7 @@ class LauncherActivity : AppCompatActivity() {
         stateBinder.syncSmartspaceTimerHostActive()
         if (pagerController.isFeedVisibleNow()) {
             stateBinder.flushFeedDataIfNeeded()
+            graph.smartspace.mediaSource.setArtDecodingEnabled(true)
             feedPane.onFeedVisible()
         }
         schedulePostFirstFrameActivation()
@@ -829,6 +833,7 @@ class LauncherActivity : AppCompatActivity() {
         OrbitNotificationListener.requestRebindIfDisconnected(this)
         mindfulLaunchGate.handleMindfulNotificationIntent(intent)
         pagerController.primaryPageView()?.smartspaceView?.refreshDateHeader()
+        if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.refreshWallpaperState()
         if (::overlayCoordinator.isInitialized) overlayCoordinator.onResumeSync()
         refreshDefaultHomeBanner()
         refreshUpdateBanner()
@@ -866,6 +871,7 @@ class LauncherActivity : AppCompatActivity() {
             editBatchController.exitAllEditModes()
         }
         feedPane.onFeedHidden()
+        graph.smartspace.mediaSource.setArtDecodingEnabled(false)
         graph.smartspace.audioOutputSource.releaseUiDiscovery("feed")
         if (smartspaceActivated) {
             smartspaceActivated = false
@@ -879,7 +885,7 @@ class LauncherActivity : AppCompatActivity() {
         }
         if (widgetHostListening) {
             widgetHostListening = false
-            runCatching { graph.widgetHost.stopListening() }
+            graph.widgetHost.releaseListening()
         }
         blurEngine.clear()
         if (::wallpaperDepthEngine.isInitialized) wallpaperDepthEngine.clearZoom()
@@ -934,7 +940,11 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        OrbitTheme.invalidateCache()
+        val nextNight = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val nightChanged = lastUiNightMode == -1 || lastUiNightMode != nextNight
+        lastUiNightMode = nextNight
+        OrbitTheme.invalidateCache(clearWallpaperHint = nightChanged)
+        com.orbit.launcher.core.OemCompatProfile.invalidateCache()
         homeResumeFilter.invalidate()
         stateBinder.applyPaletteToAll()
         rootFrame.requestApplyInsets()
@@ -1129,7 +1139,7 @@ class LauncherActivity : AppCompatActivity() {
                 }
                 if (!widgetHostListening) {
                     widgetHostListening = true
-                    runCatching { graph.widgetHost.startListening() }
+                    graph.widgetHost.acquireListening()
                 }
                 if (pagerController.isFeedVisibleNow()) {
                     graph.smartspace.audioOutputSource.acquireUiDiscovery("feed")
@@ -1176,7 +1186,9 @@ class LauncherActivity : AppCompatActivity() {
         val screenshotRunnable = Runnable {
             pendingScreenshotCheckRunnable = null
             if (!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                graph.screenshotWatcher.checkLatestIfFresh()
+                if (!graph.screenshotRadarSource.didRecentlyCheckWithNoFresh(2_000L)) {
+                    graph.screenshotWatcher.checkLatestIfFresh()
+                }
             }
         }
         pendingScreenshotCheckRunnable = screenshotRunnable
@@ -1285,8 +1297,14 @@ class LauncherActivity : AppCompatActivity() {
         val rootLoc = IntArray(2)
         rootFrame.getLocationInWindow(rootLoc)
         val localRect = Rect(anchorRectInWindow).apply { offset(-rootLoc[0], -rootLoc[1]) }
-        val entry = graph.catalog.snapshot.value.apps.firstOrNull { it.key.packageName == packageName }
-        val iconBmp = entry?.let { graph.iconPipeline.loadSyncForDrawable(it, dp(32)) }
+        val entry = graph.catalog.snapshot.value.firstAppByPackage[packageName]
+        val iconSizePx = dp(32)
+        val iconBmp = entry?.let {
+            graph.iconPipeline.getCached(it, iconSizePx) ?: run {
+                graph.iconPipeline.prewarm(listOf(it), iconSizePx)
+                null
+            }
+        }
         smartspaceNotifOverlay.show(
             packageName = packageName,
             anchorRect = localRect,
@@ -1621,7 +1639,8 @@ class LauncherActivity : AppCompatActivity() {
                         moveToHome = true,
                         newItemId = "home_${UUID.randomUUID()}",
                         capacity = cols * rows,
-                        blockedSlots = p.allBlockedWidgetSlots(cols, rows)
+                        blockedSlots = p.allBlockedWidgetSlots(cols, rows),
+                        cols = cols
                     )
                 }
                 val updatedDock = cur.dock.mapNotNull { item ->

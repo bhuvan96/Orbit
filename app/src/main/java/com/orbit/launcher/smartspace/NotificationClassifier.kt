@@ -171,7 +171,8 @@ internal object NotificationClassifier {
         text: String,
         flags: Int,
         shortCriticalText: String?,
-        skipDomainCheck: Boolean = false
+        skipDomainCheck: Boolean = false,
+        skipCallCheck: Boolean = false
     ): Boolean {
         if (title.isBlank() && text.isBlank() && shortCriticalText.isNullOrBlank()) return false
         if (template.contains("MediaStyle", ignoreCase = true)) return false
@@ -179,7 +180,7 @@ internal object NotificationClassifier {
 
         // Check active calls/meetings BEFORE the generic foreground_service filter
         // because apps like Webex/Zoom/Teams often post active meetings on foreground-service channels.
-        if (isActiveMeetingOrCallNotification(
+        if (!skipCallCheck && isActiveMeetingOrCallNotification(
                 packageName = packageName,
                 category = category,
                 channelId = channelId,

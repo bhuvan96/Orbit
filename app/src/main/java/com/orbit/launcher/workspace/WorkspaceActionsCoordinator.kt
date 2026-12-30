@@ -775,7 +775,8 @@ internal class WorkspaceActionsCoordinator(
                 p.ungroupFolder(
                     folderId = folderId,
                     capacity = cols * rows,
-                    blockedSlots = p.allBlockedWidgetSlots(cols, rows)
+                    blockedSlots = p.allBlockedWidgetSlots(cols, rows),
+                    cols = cols
                 )
             }
             val updatedDock = cur.dock.flatMap { item ->

@@ -57,7 +57,7 @@ object AesGcmVaultFraming {
         if (!envelope.startsWith(PREFIX)) return null
         return runCatching {
             val packed = Base64.getDecoder().decode(envelope.substring(PREFIX.length))
-            if (packed.size <= IV_BYTES + 16) return null
+            if (packed.size < IV_BYTES + 16) return null
             val iv = packed.copyOfRange(0, IV_BYTES)
             val ct = packed.copyOfRange(IV_BYTES, packed.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -74,11 +74,20 @@ class AndroidKeyStoreVaultCipher(
     private val alias: String = DEFAULT_ALIAS
 ) : VaultCipher {
 
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     @Synchronized
-    private fun getOrCreateKey(): SecretKey {
+    private fun getOrCreateKey(forceReload: Boolean = false): SecretKey {
+        if (!forceReload) {
+            cachedKey?.let { return it }
+        }
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         val existing = ks.getKey(alias, null) as? SecretKey
-        if (existing != null) return existing
+        if (existing != null) {
+            cachedKey = existing
+            return existing
+        }
         val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
             alias,
@@ -90,19 +99,48 @@ class AndroidKeyStoreVaultCipher(
             .setRandomizedEncryptionRequired(true)
             .build()
         keyGen.init(spec)
-        return keyGen.generateKey()
+        return keyGen.generateKey().also { cachedKey = it }
     }
 
     override fun encrypt(plaintext: String): String {
-        val key = getOrCreateKey()
-        return AesGcmVaultFraming.encrypt(key, plaintext)
+        return try {
+            val key = getOrCreateKey()
+            AesGcmVaultFraming.encrypt(key, plaintext)
+        } catch (t: Throwable) {
+            if (isKeyInvalidationError(t)) {
+                cachedKey = null
+                val refreshed = getOrCreateKey(forceReload = true)
+                AesGcmVaultFraming.encrypt(refreshed, plaintext)
+            } else {
+                throw t
+            }
+        }
     }
 
     override fun decrypt(ciphertext: String): String? {
         return OrbitLog.runLogged(TAG, "decrypt") {
-            val key = getOrCreateKey()
-            AesGcmVaultFraming.decrypt(key, ciphertext)
+            try {
+                val key = getOrCreateKey()
+                AesGcmVaultFraming.decrypt(key, ciphertext)
+            } catch (t: Throwable) {
+                if (isKeyInvalidationError(t)) {
+                    cachedKey = null
+                    val refreshed = getOrCreateKey(forceReload = true)
+                    AesGcmVaultFraming.decrypt(refreshed, ciphertext)
+                } else {
+                    throw t
+                }
+            }
         }.getOrNull()
+    }
+
+    private fun isKeyInvalidationError(t: Throwable): Boolean {
+        val name = t.javaClass.simpleName
+        return name == "KeyPermanentlyInvalidatedException" ||
+            name == "InvalidKeyException" ||
+            name == "UnrecoverableKeyException" ||
+            t is java.security.InvalidKeyException ||
+            t is java.security.UnrecoverableKeyException
     }
 
     companion object {
@@ -120,9 +158,11 @@ class InMemoryVaultCipher(
     private val key: SecretKey = generateKey()
 ) : VaultCipher {
 
+    private val random = SecureRandom()
+
     override fun encrypt(plaintext: String): String {
         val iv = ByteArray(AesGcmVaultFraming.IV_BYTES)
-        SecureRandom().nextBytes(iv)
+        random.nextBytes(iv)
         return AesGcmVaultFraming.encrypt(key, plaintext, ivOverride = iv)
     }
 
@@ -145,21 +185,27 @@ object VaultCrypto {
     fun defaultCipher(): VaultCipher {
         cachedCipher?.let { return it }
         return synchronized(this) {
-            cachedCipher ?: createDefaultCipher().also { cachedCipher = it }
+            cachedCipher ?: createDefaultCipher()
         }
     }
 
     private fun createDefaultCipher(): VaultCipher {
-        val keystoreAvailable = runCatching {
-            val ks = KeyStore.getInstance(AndroidKeyStoreVaultCipher.KEYSTORE_PROVIDER)
-            ks.load(null)
-            true
-        }.getOrDefault(false)
-        return if (keystoreAvailable) {
-            AndroidKeyStoreVaultCipher()
+        val ks = try {
+            KeyStore.getInstance(AndroidKeyStoreVaultCipher.KEYSTORE_PROVIDER)
+        } catch (_: java.security.KeyStoreException) {
+            OrbitLog.w(TAG, "AndroidKeyStore provider unavailable; using in-memory cipher fallback")
+            return InMemoryVaultCipher().also { cachedCipher = it }
+        } catch (_: java.security.NoSuchProviderException) {
+            OrbitLog.w(TAG, "AndroidKeyStore provider unavailable; using in-memory cipher fallback")
+            return InMemoryVaultCipher().also { cachedCipher = it }
+        }
+        val loaded = runCatching { ks.load(null) }.isSuccess
+        return if (loaded) {
+            AndroidKeyStoreVaultCipher().also { cachedCipher = it }
         } else {
-            OrbitLog.w(TAG, "AndroidKeyStore unavailable; using in-memory cipher fallback")
-            InMemoryVaultCipher()
+            // Do not cache an ephemeral fallback on transient AndroidKeyStore load failure.
+            OrbitLog.w(TAG, "AndroidKeyStore transient load failure; returning uncached Keystore cipher")
+            AndroidKeyStoreVaultCipher()
         }
     }
 }

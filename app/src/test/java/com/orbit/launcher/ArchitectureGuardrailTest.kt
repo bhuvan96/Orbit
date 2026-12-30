@@ -164,4 +164,51 @@ class ArchitectureGuardrailTest {
             content.contains("com.android.vending.BILLING")
         )
     }
+
+    @Test
+    fun backupXmlRulesExcludeSensitiveAndDeviceLocalState() {
+        val requiredExclusions = listOf(
+            "place_passes",
+            "parked_car",
+            "orbit_mindful_timer.xml",
+            "orbit_smart_stack_overrides.xml"
+        )
+        val xmlDir = listOf(
+            java.io.File("src/main/res/xml"),
+            java.io.File("app/src/main/res/xml")
+        ).firstOrNull { it.isDirectory }
+        assertNotNull("Expected res/xml directory to exist", xmlDir)
+
+        for (fileName in listOf("backup_rules.xml", "data_extraction_rules.xml")) {
+            val file = java.io.File(xmlDir, fileName)
+            assertTrue("Expected $fileName to exist", file.exists())
+            val text = file.readText()
+            for (target in requiredExclusions) {
+                assertTrue(
+                    "$fileName must exclude $target",
+                    text.contains(target)
+                )
+            }
+        }
+    }
+
+    @Test
+    fun safetySnapshotExportsExcludePrivateVault() {
+        val rootDir = listOf(
+            java.io.File("src/main/java/com/orbit/launcher"),
+            java.io.File("app/src/main/java/com/orbit/launcher")
+        ).firstOrNull { it.isDirectory }
+        assertNotNull("Expected main launcher source directory to exist", rootDir)
+
+        val backupCoordinator = java.io.File(rootDir, "settings/BackupRestoreCoordinator.kt").readText()
+        assertTrue(
+            "BackupRestoreCoordinator must pass includePrivateVault = false for safety snapshots",
+            backupCoordinator.contains("includePrivateVault = false")
+        )
+        val settingsActivity = java.io.File(rootDir, "SettingsActivity.kt").readText()
+        assertTrue(
+            "SettingsActivity must pass includePrivateVault = false for safety snapshots",
+            settingsActivity.contains("includePrivateVault = false")
+        )
+    }
 }

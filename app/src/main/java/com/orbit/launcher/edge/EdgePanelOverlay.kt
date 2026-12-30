@@ -225,8 +225,9 @@ class EdgePanelOverlay(
             context = themedCtx,
             onWindowFocusGained = {
                 if (isAttached && !isDismissing) {
-                    graph.clipboardVault.captureFromClipboard(appContext)
-                    clipboardQueueView.refresh(themedCtx, palette)
+                    if (graph.clipboardVault.captureFromClipboard(appContext)) {
+                        clipboardQueueView.refresh(themedCtx, palette)
+                    }
                 }
             },
             onBackPressed = {
@@ -759,6 +760,10 @@ class EdgePanelOverlay(
         val dpShift = (24 * root.resources.displayMetrics.density) *
             if (activeSide == EdgeSide.RIGHT) 1f else -1f
 
+        SpringPhysics.cancel(root, DynamicAnimation.ALPHA)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_X)
+        SpringPhysics.cancel(card, DynamicAnimation.SCALE_Y)
+        SpringPhysics.cancel(card, DynamicAnimation.TRANSLATION_X)
         root.animate().alpha(0f).setDuration(130L).withEndAction { finishRemove() }.start()
         card.animate().translationX(dpShift).scaleX(0.94f).scaleY(0.94f).setDuration(130L).start()
     }

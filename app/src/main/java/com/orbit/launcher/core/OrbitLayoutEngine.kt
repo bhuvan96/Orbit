@@ -493,10 +493,11 @@ internal object OrbitLayoutEngine {
             .filterNot { it is WorkspaceItem.App && it.key == appKey }
             .toMutableList()
         val pagesList = layout.effectivePages().toMutableList()
+        val primaryIdx = layout.primaryPageIndex().coerceIn(0, pagesList.lastIndex)
         if (nextDock.size >= maxDockSlots && maxDockSlots > 0) {
             val evicted = nextDock.removeAt(nextDock.lastIndex).withSlot(-1)
-            val home0 = pagesList[0]
-            pagesList[0] = home0.copy(items = home0.items + evicted)
+            val homePrimary = pagesList[primaryIdx]
+            pagesList[primaryIdx] = homePrimary.copy(items = homePrimary.items + evicted)
         }
         val insertAt = dockInsertIndex.coerceIn(0, nextDock.size)
         nextDock.add(insertAt, WorkspaceItem.App(id = newItemId, key = appKey))
@@ -544,10 +545,11 @@ internal object OrbitLayoutEngine {
                 it.userSerial == shortcut.userSerial
         }.toMutableList()
         val pagesList = layout.effectivePages().toMutableList()
+        val primaryIdx = layout.primaryPageIndex().coerceIn(0, pagesList.lastIndex)
         while (nextDock.size >= maxDockSlots && maxDockSlots > 0) {
             val evicted = nextDock.removeAt(nextDock.lastIndex).withSlot(-1)
-            val home0 = pagesList[0]
-            pagesList[0] = home0.copy(items = home0.items + evicted)
+            val homePrimary = pagesList[primaryIdx]
+            pagesList[primaryIdx] = homePrimary.copy(items = homePrimary.items + evicted)
         }
         nextDock.add(shortcut.withSlot(-1))
         return layout.withPages(pagesList).copy(dock = nextDock)

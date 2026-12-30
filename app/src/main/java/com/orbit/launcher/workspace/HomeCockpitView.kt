@@ -416,8 +416,10 @@ class HomeCockpitView @JvmOverloads constructor(
     }
 
     fun setDragStatusText(status: String?) {
-        activeStatusText = status?.takeIf { it.isNotBlank() } ?: if (selectedBatchIds.isNotEmpty()) "${selectedBatchIds.size} selected" else null
-        refreshCardHeaderChrome()
+        val next = status?.takeIf { it.isNotBlank() } ?: if (selectedBatchIds.isNotEmpty()) "${selectedBatchIds.size} selected" else null
+        if (activeStatusText == next) return
+        activeStatusText = next
+        editHeaderView.updateStatusTextOnly(editMode, canUndoState, canRedoState, editTotalPages, activeStatusText)
     }
 
     fun submitSmartspace(cards: List<SmartspaceCard>) { if (isPrimaryPage) smartspaceView.submitCards(cards) }
@@ -544,8 +546,10 @@ class HomeCockpitView @JvmOverloads constructor(
             onBeginLargeFolderDrag = { f, v, rx, ry, ox, oy -> onBeginLargeFolderDrag?.invoke(f, v, rx, ry, ox, oy) == true },
             onRemoveItem = { onRemoveItem?.invoke(it) }, hasAnchoredPopupHandler = onItemLongPressArmed != null,
             onTileLongPressArmed = { idx, item, app, tile ->
-                if (idx < 0) onItemLongPressArmed?.invoke(item, app, largeFolderViews[item.id] ?: tile)
-                else if (!editMode && !isInWidgetPlacementMode() && touchMode == TouchMode.IDLE && idx in renderedTiles.indices) {
+                if (idx < 0) {
+                    val anchor = largeFolderViews[item.id] ?: tile
+                    if (anchor != null) onItemLongPressArmed?.invoke(item, app, anchor)
+                } else if (tile != null && !editMode && !isInWidgetPlacementMode() && touchMode == TouchMode.IDLE && idx in renderedTiles.indices) {
                     armedDragIndex = idx; touchMode = TouchMode.DRAG_ARMED
                     parent?.requestDisallowInterceptTouchEvent(true)
                     onItemLongPressArmed?.invoke(item, app, tile)

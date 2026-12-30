@@ -304,28 +304,32 @@ class OrbitAccessibilityService : AccessibilityService() {
             val started = runCatching {
                 svc.takeScreenshot(
                     Display.DEFAULT_DISPLAY,
-                    svc.mainExecutor,
+                    SCREENSHOT_EXECUTOR,
                     object : TakeScreenshotCallback {
+                        private fun postResult(result: ScreenCaptureResult) {
+                            svc.mainHandler.post { onResult(result) }
+                        }
+
                         override fun onSuccess(screenshot: ScreenshotResult) {
                             val buffer = screenshot.hardwareBuffer
                             val softBitmap = try {
                                 val hw = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
-                                    ?: return onResult(ScreenCaptureResult.Failure("Unable to decode captured screen"))
+                                    ?: return postResult(ScreenCaptureResult.Failure("Unable to decode captured screen"))
                                 try {
                                     hw.copy(Bitmap.Config.ARGB_8888, false)
                                 } finally {
                                     if (!hw.isRecycled) hw.recycle()
                                 }
                             } catch (t: Throwable) {
-                                onResult(ScreenCaptureResult.Failure(t.message ?: "Screen capture failed"))
+                                postResult(ScreenCaptureResult.Failure(t.message ?: "Screen capture failed"))
                                 return
                             } finally {
                                 runCatching { buffer.close() }
                             }
                             if (softBitmap != null) {
-                                onResult(ScreenCaptureResult.Success(softBitmap))
+                                postResult(ScreenCaptureResult.Success(softBitmap))
                             } else {
-                                onResult(ScreenCaptureResult.Failure("Unable to copy screen bitmap"))
+                                postResult(ScreenCaptureResult.Failure("Unable to copy screen bitmap"))
                             }
                         }
 
@@ -336,7 +340,7 @@ class OrbitAccessibilityService : AccessibilityService() {
                             } else {
                                 "Screen capture unavailable (code $errorCode)"
                             }
-                            onResult(ScreenCaptureResult.Failure(msg, isSecureWindow = isSecure))
+                            postResult(ScreenCaptureResult.Failure(msg, isSecureWindow = isSecure))
                         }
                     }
                 )
@@ -345,6 +349,10 @@ class OrbitAccessibilityService : AccessibilityService() {
             if (!started) {
                 onResult(ScreenCaptureResult.Failure("Screen capture failed to start"))
             }
+        }
+
+        private val SCREENSHOT_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "orbit-a11y-shot").apply { isDaemon = true }
         }
 
         fun dispatchSafeMicroScroll(onComplete: ((Boolean) -> Unit)? = null): Boolean {

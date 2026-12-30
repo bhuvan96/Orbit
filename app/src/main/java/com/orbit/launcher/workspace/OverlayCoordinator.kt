@@ -409,6 +409,10 @@ class OverlayCoordinator(
         } else {
             View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
-        workspaceViews.forEach { it.importantForAccessibility = importance }
+        workspaceViews.forEach {
+            if (it.importantForAccessibility != importance) {
+                it.importantForAccessibility = importance
+            }
+        }
     }
 }

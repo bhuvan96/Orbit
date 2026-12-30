@@ -100,7 +100,8 @@ sealed interface AppUpdateState {
         val release: AppUpdateRelease,
         val apkFilePath: String,
         val verifiedSha256: String,
-        val signatureMatchesInstalled: Boolean
+        val signatureMatchesInstalled: Boolean,
+        val sha256MatchedExpected: Boolean = true
     ) : AppUpdateState
 
     data class NeedsToken(val repo: String, val message: String) : AppUpdateState

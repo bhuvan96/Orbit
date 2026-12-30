@@ -221,6 +221,27 @@ val OrbitPrefs.searchView: SearchPrefs
         weatherUseFahrenheit = weatherUseFahrenheit
     )
 
+data class HomePrefsRenderSlice(
+    val appearance: AppearancePrefs,
+    val layout: LayoutPrefs,
+    val focus: FocusPrefs,
+    val dockSearchAction: DockSearchAction,
+    val dockSearchProvider: DockSearchProvider,
+    val usageAccessEnabled: Boolean,
+    val smartspacePosition: SmartspacePosition
+)
+
+val OrbitPrefs.homeRenderSlice: HomePrefsRenderSlice
+    get() = HomePrefsRenderSlice(
+        appearance = appearanceView,
+        layout = layoutView,
+        focus = focusView,
+        dockSearchAction = dockSearchAction,
+        dockSearchProvider = dockSearchProvider,
+        usageAccessEnabled = usageAccessEnabled,
+        smartspacePosition = smartspacePosition
+    )
+
 /** Maps a [StateFlow] into a distinct [Flow] slice so collectors skip unrelated updates. */
 inline fun <T, R> StateFlow<T>.mapDistinct(crossinline transform: (T) -> R): Flow<R> =
     map { transform(it) }.distinctUntilChanged()

@@ -122,7 +122,7 @@ internal object BackupRestoreCoordinator {
             withContext(Dispatchers.IO) {
                 graph.safetyBackupStore.capture(
                     reason = "Before Backup Restore",
-                    backupJson = graph.store.exportBackupJson(includePrivateVault = true)
+                    backupJson = graph.store.exportBackupJson(includePrivateVault = false)
                 )
             }
         }

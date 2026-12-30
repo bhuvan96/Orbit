@@ -33,16 +33,31 @@ class ScreenshotRadarSource(context: Context) {
     private val _latestScreenshot = MutableStateFlow<FreshScreenshotItem?>(null)
     val latestScreenshot: StateFlow<FreshScreenshotItem?> = _latestScreenshot.asStateFlow()
 
+    @Volatile
+    private var lastCheckedAtMs: Long = 0L
+
+    @Volatile
+    private var lastResultFresh: Boolean = false
+
+    fun didRecentlyCheckWithNoFresh(windowMs: Long = 2_000L): Boolean {
+        val checkedAt = lastCheckedAtMs
+        return checkedAt > 0L && !lastResultFresh && (android.os.SystemClock.elapsedRealtime() - checkedAt) in 0L until windowMs
+    }
+
     fun refreshIfFresh(enabled: Boolean) {
         if (!enabled ||
             !ScreenshotHelper.hasMediaReadPermission(appContext)
         ) {
             if (_latestScreenshot.value != null) _latestScreenshot.value = null
+            lastResultFresh = false
             return
         }
         inspectJob?.cancel()
         inspectJob = scope.launch {
-            _latestScreenshot.value = queryLatestFreshScreenshot()
+            val fresh = queryLatestFreshScreenshot()
+            lastResultFresh = fresh != null
+            lastCheckedAtMs = android.os.SystemClock.elapsedRealtime()
+            _latestScreenshot.value = fresh
         }
     }
 
@@ -79,16 +94,34 @@ class ScreenshotRadarSource(context: Context) {
             MediaStore.Images.Media.DATE_ADDED,
             MediaStore.Images.Media.DATE_MODIFIED
         )
-        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
         val nowSec = System.currentTimeMillis() / 1000L
+        val minAddedSec = nowSec - MAX_AGE_SEC - 10L
+        val queryArgs = android.os.Bundle().apply {
+            putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, 5)
+            putString(
+                android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${MediaStore.Images.Media.DATE_ADDED} >= ?"
+            )
+            putStringArray(
+                android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                arrayOf(minAddedSec.toString())
+            )
+            putStringArray(
+                android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                arrayOf(MediaStore.Images.Media.DATE_ADDED)
+            )
+            putInt(
+                android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION,
+                android.content.ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
+            )
+        }
 
         return runCatching {
             resolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                null,
-                null,
-                sortOrder
+                queryArgs,
+                null
             )?.use { cursor ->
                 val idxId = cursor.getColumnIndex(MediaStore.Images.Media._ID)
                 val idxName = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)

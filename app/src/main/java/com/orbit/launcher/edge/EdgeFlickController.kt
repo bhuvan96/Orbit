@@ -174,8 +174,7 @@ class EdgeFlickController(
             ContextThemeWrapper(appContext, R.style.Theme_Orbit_Settings)
         )
         val palette = OrbitTheme.resolve(themedCtx)
-        val oemSnapshot = com.orbit.launcher.core.OemCompatProfile.current(appContext)
-        val curvedInsetDp = if (oemSnapshot.isCurvedEdgeSuspected) 3 else 0
+        val curvedInsetDp = if (com.orbit.launcher.core.OemCompatProfile.isCurvedEdgeSuspected()) 3 else 0
 
         val screenInteractive = powerManager?.isInteractive ?: true
         val keyguardLocked = keyguardManager?.isKeyguardLocked ?: false
@@ -408,66 +407,69 @@ class EdgeFlickController(
         if (!prefs.edgeFlickCmdTabEnabled) return
 
         val nowMs = System.currentTimeMillis()
-        val usage = hydrateSwitchTrackerFromUsageIfNeeded(nowMs, forceRefresh = true)
+        ioScope.launch {
+            val usage = hydrateSwitchTrackerFromUsageIfNeeded(nowMs, forceRefresh = true)
+            mainHandler.post {
+                val hiddenApps = graph.store.prefs.value.hiddenApps
+                val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
+                val (trackerCurr, trackerPrev) = appSwitchTracker.lastTwoPackages(hiddenApps)
+                val storeRecentPkgs = graph.store.recentLaunches.value
+                    .asSequence()
+                    .filter { it !in hiddenApps }
+                    .map { it.substringBefore('/').substringBefore('|').trim() }
+                    .filter { pkg -> isSwitchableAppPackage(pkg) && pkg !in hiddenPkgs }
+                    .toList()
 
-        val hiddenApps = prefs.hiddenApps
-        val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
-        val (trackerCurr, trackerPrev) = appSwitchTracker.lastTwoPackages(hiddenApps)
-        val storeRecentPkgs = graph.store.recentLaunches.value
-            .asSequence()
-            .filter { it !in hiddenApps }
-            .map { it.substringBefore('/').substringBefore('|').trim() }
-            .filter { pkg -> isSwitchableAppPackage(pkg) && pkg !in hiddenPkgs }
-            .toList()
+                val resolution = EdgeFlickPolicy.resolveCmdTabTarget(
+                    accessibilityPkg = lastSwitchableForegroundPackage?.takeIf { it !in hiddenPkgs },
+                    accessibilityMs = lastSwitchableForegroundMs,
+                    usageTimelineLatestPkg = usage.latestTimelinePkg,
+                    usageTimelineLatestMs = usage.latestTimelineMs,
+                    trackerCurrentPkg = trackerCurr,
+                    trackerPreviousPkg = trackerPrev,
+                    usageOrderedRecentsMostRecentFirst = usage.orderedRecentsMostRecentFirst,
+                    storeRecentPackagesMostRecentFirst = storeRecentPkgs
+                )
+                val targetPkg = resolution.targetPackage
 
-        val resolution = EdgeFlickPolicy.resolveCmdTabTarget(
-            accessibilityPkg = lastSwitchableForegroundPackage?.takeIf { it !in hiddenPkgs },
-            accessibilityMs = lastSwitchableForegroundMs,
-            usageTimelineLatestPkg = usage.latestTimelinePkg,
-            usageTimelineLatestMs = usage.latestTimelineMs,
-            trackerCurrentPkg = trackerCurr,
-            trackerPreviousPkg = trackerPrev,
-            usageOrderedRecentsMostRecentFirst = usage.orderedRecentsMostRecentFirst,
-            storeRecentPackagesMostRecentFirst = storeRecentPkgs
-        )
-        val targetPkg = resolution.targetPackage
-
-        if (targetPkg == null) {
-            val msg = if (!UsageAccessSource.hasPermission(appContext)) {
-                if (!OrbitAccessibilityService.isRunning()) {
-                    "Grant Usage Access or Orbit Accessibility for Edge Cmd+Tab"
-                } else {
-                    "Grant Usage Access for Edge Cmd+Tab"
+                if (targetPkg == null) {
+                    val msg = if (!UsageAccessSource.hasPermission(appContext)) {
+                        if (!OrbitAccessibilityService.isRunning()) {
+                            "Grant Usage Access or Orbit Accessibility for Edge Cmd+Tab"
+                        } else {
+                            "Grant Usage Access for Edge Cmd+Tab"
+                        }
+                    } else {
+                        "Switch between two apps once to use Edge Cmd+Tab"
+                    }
+                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                    return@post
                 }
-            } else {
-                "Switch between two apps once to use Edge Cmd+Tab"
-            }
-            Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
-            return
-        }
 
-        val entry = findLaunchEntry(targetPkg, hiddenApps)
-        val switched = if (entry != null) {
-            graph.appLauncher.launchFromOverlay(entry)
-        } else {
-            val launchIntent = appContext.packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            }
-            launchIntent != null && graph.appLauncher.safeStartIntent(launchIntent)
-        }
+                val entry = findLaunchEntry(targetPkg, hiddenApps)
+                val switched = if (entry != null) {
+                    graph.appLauncher.launchFromOverlay(entry)
+                } else {
+                    val launchIntent = appContext.packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                    }
+                    launchIntent != null && graph.appLauncher.safeStartIntent(launchIntent)
+                }
 
-        if (switched) {
-            appSwitchTracker.recordForeground(
-                packageName = targetPkg,
-                nowMs = nowMs,
-                orbitPackage = appContext.packageName,
-                hiddenApps = hiddenApps
-            )
-            currentForegroundPackage = targetPkg
-            lastSwitchableForegroundPackage = targetPkg
-            lastSwitchableForegroundMs = nowMs
-        } else {
-            Toast.makeText(appContext, R.string.ws_unable_to_switch_to_previous_app, Toast.LENGTH_SHORT).show()
+                if (switched) {
+                    appSwitchTracker.recordForeground(
+                        packageName = targetPkg,
+                        nowMs = nowMs,
+                        orbitPackage = appContext.packageName,
+                        hiddenApps = hiddenApps
+                    )
+                    currentForegroundPackage = targetPkg
+                    lastSwitchableForegroundPackage = targetPkg
+                    lastSwitchableForegroundMs = nowMs
+                } else {
+                    Toast.makeText(appContext, R.string.ws_unable_to_switch_to_previous_app, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -801,9 +803,9 @@ class EdgeFlickController(
         val clean = pkg.trim()
         if (clean.isEmpty() || clean == appContext.packageName) return false
         if (clean in NON_SWITCHABLE_SYSTEM_PACKAGES) return false
-        val apps = graph.catalog.snapshot.value.apps
-        if (apps.isNotEmpty()) {
-            return apps.any { it.key.packageName == clean }
+        val snapshot = graph.catalog.snapshot.value
+        if (snapshot.apps.isNotEmpty()) {
+            return clean in snapshot.packageSet
         }
         return appContext.packageManager.getLaunchIntentForPackage(clean) != null
     }

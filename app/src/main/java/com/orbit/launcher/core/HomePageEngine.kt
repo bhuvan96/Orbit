@@ -127,7 +127,8 @@ internal object HomePageEngine {
         moveToHome: Boolean = false,
         newItemId: String = "",
         capacity: Int = 0,
-        blockedSlots: Set<Int> = emptySet()
+        blockedSlots: Set<Int> = emptySet(),
+        cols: Int = 4
     ): HomePage {
         val items = page.items
         val next = ArrayList<WorkspaceItem>(items.size + 2)
@@ -167,7 +168,7 @@ internal object HomePageEngine {
         if (removedApp && moveToHome && next.none { it is WorkspaceItem.App && it.key == key }) {
             val id = newItemId.ifBlank { "home_${key.packageName}" }
             val assignedSlot = if (capacity > 0) {
-                val occupied = HomePage(id, next).resolveSlots(capacity, blockedSlots).keys
+                val occupied = HomePage(id, next).resolveSlots(capacity, blockedSlots, cols).keys
                 nearestFreeUnblockedSlot(folderSlot.coerceAtLeast(0), occupied, capacity, blockedSlots) ?: -1
             } else -1
             next += WorkspaceItem.App(id = id, key = key, slot = assignedSlot)
@@ -179,7 +180,8 @@ internal object HomePageEngine {
         page: HomePage,
         folderId: String,
         capacity: Int = 0,
-        blockedSlots: Set<Int> = emptySet()
+        blockedSlots: Set<Int> = emptySet(),
+        cols: Int = 4
     ): HomePage {
         val items = page.items
         val folderIdx = items.indexOfFirst { it is WorkspaceItem.Folder && it.id == folderId }
@@ -190,7 +192,7 @@ internal object HomePageEngine {
 
         val occupied = if (capacity > 0) {
             val withoutFolder = page.copy(items = items.filterNot { it.id == folderId })
-            withoutFolder.resolveSlots(capacity, blockedSlots).keys.toMutableSet()
+            withoutFolder.resolveSlots(capacity, blockedSlots, cols).keys.toMutableSet()
         } else {
             mutableSetOf()
         }
@@ -612,12 +614,25 @@ internal object HomePageEngine {
 
     fun effectiveWidgets(page: HomePage, cols: Int, rows: Int): List<HomeWidgetItem> {
         if (page.widgets.isNotEmpty()) {
+            var needsClamp = false
+            for (w in page.widgets) {
+                val cs = w.colSpan.coerceIn(1, cols)
+                val rs = w.rowSpan.coerceIn(1, rows)
+                val c = w.col.coerceIn(0, (cols - cs).coerceAtLeast(0))
+                val r = w.row.coerceIn(0, (rows - rs).coerceAtLeast(0))
+                if (c != w.col || r != w.row || cs != w.colSpan || rs != w.rowSpan) {
+                    needsClamp = true
+                    break
+                }
+            }
+            if (!needsClamp) return page.widgets
             return page.widgets.map { w ->
                 val cs = w.colSpan.coerceIn(1, cols)
                 val rs = w.rowSpan.coerceIn(1, rows)
                 val c = w.col.coerceIn(0, (cols - cs).coerceAtLeast(0))
                 val r = w.row.coerceIn(0, (rows - rs).coerceAtLeast(0))
-                w.copy(col = c, row = r, colSpan = cs, rowSpan = rs)
+                if (c == w.col && r == w.row && cs == w.colSpan && rs == w.rowSpan) w
+                else w.copy(col = c, row = r, colSpan = cs, rowSpan = rs)
             }
         }
         val widgetStack = page.widgetStack
@@ -671,7 +686,7 @@ internal object HomePageEngine {
         val cs = colSpan.coerceIn(1, cols)
         val rs = rowSpan.coerceIn(1, rows)
         val otherWidgets = allBlockedWidgetSlots(page, cols, rows, excludeWidgetId)
-        val appOccupied = resolveSlots(page, cols * rows, otherWidgets).keys
+        val appOccupied = resolveSlots(page, cols * rows, otherWidgets, cols).keys
 
         var bestCol = 0
         var bestRow = 0

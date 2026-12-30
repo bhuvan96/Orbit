@@ -34,7 +34,13 @@ data class SettingsSearchItem(
     val keywords: List<String>,
     val tier: SettingTier = SettingTier.BASIC,
     val quickToggle: SettingQuickToggle? = null
-)
+) {
+    val titleLower: String = title.lowercase()
+    val subtitleLower: String = subtitle.lowercase()
+    val categoryLower: String = category.title.lowercase()
+    val keywordsLower: List<String> = keywords.map { it.lowercase() }
+    val titleWords: List<String> = titleLower.split(' ', '-', '/', '&', '×')
+}
 
 /**
  * Complete declarative catalog of Orbit settings controls for instant Hub search.
@@ -621,13 +627,14 @@ object SettingsRegistry {
 object SettingsSearchEngine {
 
     val SUGGESTED_QUERIES = listOf("grid", "blur", "edge", "place", "smartspace", "backup")
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun visibleItems(): List<SettingsSearchItem> = SettingsRegistry.allItems
 
     fun search(query: String, maxResults: Int = 18): List<SettingsSearchItem> {
         val trimmed = query.trim().lowercase()
         if (trimmed.isEmpty()) return emptyList()
-        val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tokens = trimmed.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
 
         return visibleItems()
@@ -649,16 +656,16 @@ object SettingsSearchEngine {
         fullQuery: String,
         tokens: List<String>
     ): Int {
-        val titleLower = item.title.lowercase()
-        val subtitleLower = item.subtitle.lowercase()
-        val categoryLower = item.category.title.lowercase()
-        val keywordsLower = item.keywords.map { it.lowercase() }
+        val titleLower = item.titleLower
+        val subtitleLower = item.subtitleLower
+        val categoryLower = item.categoryLower
+        val keywordsLower = item.keywordsLower
 
         var total = 0
         for (token in tokens) {
             val tokenScore = when {
                 titleLower.startsWith(token) -> 120
-                containsWordStart(titleLower, token) -> 95
+                item.titleWords.any { it.startsWith(token) } -> 95
                 keywordsLower.any { it.startsWith(token) } -> 85
                 keywordsLower.any { it.contains(token) } -> 65
                 titleLower.contains(token) -> 55
@@ -672,10 +679,5 @@ object SettingsSearchEngine {
         if (titleLower.contains(fullQuery)) total += 60
         if (keywordsLower.any { it == fullQuery }) total += 80
         return total
-    }
-
-    private fun containsWordStart(haystack: String, token: String): Boolean {
-        val words = haystack.split(' ', '-', '/', '&', '×')
-        return words.any { it.startsWith(token) }
     }
 }

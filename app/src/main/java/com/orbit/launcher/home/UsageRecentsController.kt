@@ -38,18 +38,20 @@ internal class UsageRecentsController(
         if (currentPrefs.usageAccessEnabled && UsageAccessSource.hasPermission(context)) {
             scope.launch {
                 val recentLaunchesOrder = graph.store.recentLaunches.value
-                val recentEntries = withContext(Dispatchers.IO) {
+                val (rawEntries, recentEntries) = withContext(Dispatchers.IO) {
                     val entries = UsageAccessSource.getRecentForegroundEntries(context, limit = 24)
-                    RecentLaunchMerger.mapForegroundEntriesToStorageKeys(
+                    val mapped = RecentLaunchMerger.mapForegroundEntriesToStorageKeys(
                         entries = entries,
                         catalogApps = graph.catalog.snapshot.value.apps,
                         launcherRecentsOrder = recentLaunchesOrder
                     )
+                    entries to mapped
                 }
                 if (!graph.store.prefs.value.usageAccessEnabled) {
                     if (clearCacheAndReset()) onEntriesChanged()
                     return@launch
                 }
+                graph.smartspace.updateRecentAppForeground(rawEntries)
                 if (recentEntries != usageRecentEntries) {
                     usageRecentEntries = recentEntries
                     onEntriesChanged()
@@ -61,7 +63,6 @@ internal class UsageRecentsController(
     }
 
     fun clearCacheAndReset(): Boolean {
-        UsageAccessSource.clearCache()
         if (usageRecentEntries.isEmpty()) return false
         usageRecentEntries = emptyList()
         return true

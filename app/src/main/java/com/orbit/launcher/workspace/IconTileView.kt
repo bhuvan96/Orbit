@@ -134,7 +134,9 @@ class IconTileView @JvmOverloads constructor(
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val swipeTriggerPx = 28f * resources.displayMetrics.density
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler get() = SHARED_MAIN_HANDLER
+    private var lastSizedPx = -1
+    private var lastSizedInnerPx = -1
 
     private var downX = 0f
     private var downY = 0f
@@ -275,7 +277,7 @@ class IconTileView @JvmOverloads constructor(
             gravity = Gravity.CENTER
             includeFontPadding = true
             setPadding(0, 0, 0, dp(2))
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            typeface = MEDIUM_TYPEFACE
         }
         addView(
             labelView,
@@ -474,6 +476,9 @@ class IconTileView @JvmOverloads constructor(
     }
 
     private fun applyIconFrameSizing(px: Int, innerPx: Int = px) {
+        if (lastSizedPx == px && lastSizedInnerPx == innerPx) return
+        lastSizedPx = px
+        lastSizedInnerPx = innerPx
         iconView.layoutParams = (iconView.layoutParams as FrameLayout.LayoutParams).apply {
             width = innerPx
             height = innerPx
@@ -778,6 +783,13 @@ class IconTileView @JvmOverloads constructor(
             arcRect.set(inset, inset, w - inset, h - inset)
             canvas.drawOval(arcRect, trackPaint)
             canvas.drawArc(arcRect, -90f, 360f * progress, false, arcPaint)
+        }
+    }
+
+    companion object {
+        private val SHARED_MAIN_HANDLER = Handler(Looper.getMainLooper())
+        private val MEDIUM_TYPEFACE: android.graphics.Typeface by lazy {
+            android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
     }
 }

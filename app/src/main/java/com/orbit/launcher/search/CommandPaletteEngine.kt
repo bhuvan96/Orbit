@@ -324,13 +324,14 @@ class CommandPaletteEngine(
                 localCombined.isNotEmpty() &&
                 localCombined.all { it is SearchResult.WebSearch }
             if (localAsyncItems.isNotEmpty()) {
+                val sortedLocal = sortAndBudget(localCombined)
                 withContext(mainDispatcher) {
                     if (generation == activeGen) {
                         if (!googleOnly && !isExplicitWebOnly) {
                             lastOnlineCoreQuery = ""
                             lastOnlineSuggestions = emptyList()
                         }
-                        onResults(sortAndBudget(localCombined))
+                        onResults(sortedLocal)
                     }
                 }
             }
@@ -349,6 +350,8 @@ class CommandPaletteEngine(
                 }.awaitAll().flatten()
             }
             ensureActive()
+            val payload = if (onlineItems.isEmpty()) localCombined else localCombined + onlineItems
+            val sortedFinal = sortAndBudget(payload)
             withContext(mainDispatcher) {
                 if (generation == activeGen) {
                     val freshWebSuggestions = onlineItems
@@ -368,8 +371,7 @@ class CommandPaletteEngine(
                         localAsyncItems.isEmpty() && carriedWebSuggestions.isNotEmpty()
                     }
                     if (shouldEmit) {
-                        val payload = if (onlineItems.isEmpty()) localCombined else localCombined + onlineItems
-                        onResults(sortAndBudget(payload))
+                        onResults(sortedFinal)
                     }
                 }
             }

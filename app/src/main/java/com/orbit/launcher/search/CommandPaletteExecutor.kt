@@ -46,11 +46,12 @@ internal class CommandPaletteExecutor(
 
     fun findAppByPackage(packageName: String, userSerial: Long? = null): AppEntry? {
         if (packageName.isBlank()) return null
-        val apps = appCatalogProvider()?.snapshot?.value?.apps ?: return null
-        if (userSerial != null) {
-            apps.firstOrNull { it.key.packageName == packageName && it.key.userSerial == userSerial }?.let { return it }
+        val snapshot = appCatalogProvider()?.snapshot?.value ?: return null
+        if (userSerial == null) {
+            return snapshot.firstAppByPackage[packageName]
         }
-        return apps.firstOrNull { it.key.packageName == packageName }
+        snapshot.apps.firstOrNull { it.key.packageName == packageName && it.key.userSerial == userSerial }?.let { return it }
+        return snapshot.firstAppByPackage[packageName]
     }
 
     fun executeResult(item: SearchResult, anchor: View) {

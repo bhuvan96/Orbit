@@ -13,8 +13,11 @@ import com.orbit.launcher.smartspace.ActiveNotificationItem
 import com.orbit.launcher.smartspace.NotificationPriority
 import com.orbit.launcher.smartspace.OrbitNotificationListener
 
+import android.os.CancellationSignal
 import android.os.UserManager
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
+import kotlin.coroutines.resume
 
 data class ImmediateDeferredPreview(
     val results: List<SearchResult> = emptyList(),
@@ -57,14 +60,21 @@ data class ShortcutCandidate<T>(
     val appLabel: String,
     val isDynamicOrPinned: Boolean = false,
     val payload: T
-)
+) {
+    val shortcutLabelLower: String = shortcutLabel.trim().lowercase(Locale.US)
+    val appLabelLower: String = appLabel.trim().lowercase(Locale.US)
+    val combinedLower: String = "$appLabelLower $shortcutLabelLower".trim()
+    val shortcutWords: List<String> = shortcutLabelLower.split(ShortcutRanker.wordSplitRegex).filter { it.isNotEmpty() }
+    val combinedWords: List<String> =
+        (appLabelLower.split(ShortcutRanker.wordSplitRegex) + shortcutWords).filter { it.isNotEmpty() }
+}
 
 /**
  * Pure Kotlin ranking engine for app dynamic/manifest/pinned shortcuts.
  * Scores shortcut label, app label, and multi-token "app shortcut" queries.
  */
 object ShortcutRanker {
-    private val wordSplitRegex = Regex("[^\\p{L}\\p{N}]+")
+    internal val wordSplitRegex = Regex("[^\\p{L}\\p{N}]+")
 
     fun <T> rank(
         candidates: List<ShortcutCandidate<T>>,
@@ -77,17 +87,17 @@ object ShortcutRanker {
 
         val scored = ArrayList<Pair<Int, ShortcutCandidate<T>>>(candidates.size)
         for (c in candidates) {
-            val sLabel = c.shortcutLabel.trim().lowercase(Locale.US)
+            val sLabel = c.shortcutLabelLower
             if (sLabel.isEmpty()) continue
-            val aLabel = c.appLabel.trim().lowercase(Locale.US)
-            val combined = "$aLabel $sLabel".trim()
+            val aLabel = c.appLabelLower
+            val combined = c.combinedLower
 
             val baseScore = when {
                 sLabel == q -> 150
                 sLabel.startsWith(q) -> 120
                 combined.startsWith(q) -> 110
-                sLabel.split(wordSplitRegex).any { it.startsWith(q) } -> 95
-                queryTokens.size >= 2 && allTokensMatch(queryTokens, aLabel, sLabel) -> 90
+                c.shortcutWords.any { it.startsWith(q) } -> 95
+                queryTokens.size >= 2 && allTokensMatch(queryTokens, c.combinedWords) -> 90
                 sLabel.contains(q) -> 70
                 aLabel.isNotEmpty() && aLabel.startsWith(q) -> 55
                 else -> 0
@@ -99,7 +109,7 @@ object ShortcutRanker {
 
         scored.sortWith(
             compareByDescending<Pair<Int, ShortcutCandidate<T>>> { it.first }
-                .thenBy { it.second.shortcutLabel.lowercase(Locale.US) }
+                .thenBy { it.second.shortcutLabelLower }
         )
 
         val out = ArrayList<ShortcutCandidate<T>>(limit)
@@ -114,11 +124,8 @@ object ShortcutRanker {
         return out
     }
 
-    private fun allTokensMatch(tokens: List<String>, appLabel: String, shortcutLabel: String): Boolean {
-        val words = (appLabel.split(wordSplitRegex) + shortcutLabel.split(wordSplitRegex))
-            .filter { it.isNotEmpty() }
-        return tokens.all { tok -> words.any { it.startsWith(tok) } }
-    }
+    private fun allTokensMatch(tokens: List<String>, words: List<String>): Boolean =
+        tokens.all { tok -> words.any { it.startsWith(tok) } }
 }
 
 /**
@@ -130,6 +137,7 @@ internal class ShortcutCandidateCache<T>(
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private val lock = Any()
+    private val loadLock = Any()
     private var cached: List<ShortcutCandidate<T>>? = null
     private var cachedAtMs: Long = 0L
 
@@ -141,12 +149,21 @@ internal class ShortcutCandidateCache<T>(
                 return current
             }
         }
-        val fresh = loader()
-        synchronized(lock) {
-            cached = fresh
-            cachedAtMs = clockMs()
+        return synchronized(loadLock) {
+            val innerNow = clockMs()
+            synchronized(lock) {
+                val current = cached
+                if (current != null && (innerNow - cachedAtMs) in 0L until ttlMs) {
+                    return@synchronized current
+                }
+            }
+            val fresh = loader()
+            synchronized(lock) {
+                cached = fresh
+                cachedAtMs = clockMs()
+            }
+            fresh
         }
-        return fresh
     }
 
     fun invalidate() {
@@ -170,15 +187,34 @@ class ShortcutSearchProvider(
     private val userManager = context.getSystemService(UserManager::class.java)
     private val cache = ShortcutCandidateCache<android.content.pm.ShortcutInfo>()
 
+    @Volatile
+    private var cachedHasPerm: Boolean? = null
+
+    @Volatile
+    private var cachedHasPermAtMs: Long = 0L
+
     fun invalidateCache() {
+        cachedHasPerm = null
+        cachedHasPermAtMs = 0L
         cache.invalidate()
+    }
+
+    private fun hasShortcutHostPermissionCached(la: LauncherApps): Boolean {
+        val now = System.currentTimeMillis()
+        val prev = cachedHasPerm
+        if (prev != null && (now - cachedHasPermAtMs) in 0L until PERM_CACHE_TTL_MS) {
+            return prev
+        }
+        val fresh = runCatching { la.hasShortcutHostPermission() }.getOrDefault(false)
+        cachedHasPerm = fresh
+        cachedHasPermAtMs = now
+        return fresh
     }
 
     override suspend fun search(query: String): List<SearchResult> {
         val la = launcherApps ?: return emptyList()
         if (query.trim().length < 2) return emptyList()
-        val hasPerm = runCatching { la.hasShortcutHostPermission() }.getOrDefault(false)
-        if (!hasPerm) return emptyList()
+        if (!hasShortcutHostPermissionCached(la)) return emptyList()
 
         val candidates = cache.getOrLoad { queryAllShortcuts(la) }
         return ShortcutRanker.rank(candidates, query, limit = 4).map { c ->
@@ -190,6 +226,10 @@ class ShortcutSearchProvider(
                 userSerial = c.userSerial
             )
         }
+    }
+
+    companion object {
+        private const val PERM_CACHE_TTL_MS = 10_000L
     }
 
     private fun queryAllShortcuts(la: LauncherApps): List<ShortcutCandidate<android.content.pm.ShortcutInfo>> {
@@ -482,39 +522,46 @@ class ContactSearchProvider(private val context: Context) : AsyncSearchProvider 
             return emptyList()
         }
 
-        val raw = ArrayList<RawContact>(24)
-        val projection = arrayOf(
-            ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
-            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
-            ContactsContract.CommonDataKinds.Phone.NUMBER,
-            ContactsContract.CommonDataKinds.Phone.STARRED
-        )
-        runCatching {
-            val filterUri = Uri.withAppendedPath(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI,
-                Uri.encode(q)
+        return suspendCancellableCoroutine { cont ->
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { signal.cancel() }
+            val raw = ArrayList<RawContact>(24)
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.STARRED
             )
-            context.contentResolver.query(
-                filterUri,
-                projection,
-                null,
-                null,
-                "${ContactsContract.CommonDataKinds.Phone.STARRED} DESC, ${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} ASC"
-            )?.use { cursor ->
-                val idxId = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
-                val idxName = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY)
-                val idxNum = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                val idxStar = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.STARRED)
-                while (cursor.moveToNext() && raw.size < 30) {
-                    val name = if (idxName >= 0) cursor.getString(idxName).orEmpty() else ""
-                    val num = if (idxNum >= 0) cursor.getString(idxNum).orEmpty() else ""
-                    val cid = if (idxId >= 0) cursor.getString(idxId).orEmpty() else name
-                    val starred = idxStar >= 0 && cursor.getInt(idxStar) == 1
-                    if (name.isBlank() || num.isBlank()) continue
-                    raw += RawContact(cid, name, num, starred)
+            runCatching {
+                val filterUri = Uri.withAppendedPath(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI,
+                    Uri.encode(q)
+                )
+                context.contentResolver.query(
+                    filterUri,
+                    projection,
+                    null,
+                    null,
+                    "${ContactsContract.CommonDataKinds.Phone.STARRED} DESC, ${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} ASC",
+                    signal
+                )?.use { cursor ->
+                    val idxId = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+                    val idxName = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY)
+                    val idxNum = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    val idxStar = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.STARRED)
+                    while (!signal.isCanceled && cursor.moveToNext() && raw.size < 30) {
+                        val name = if (idxName >= 0) cursor.getString(idxName).orEmpty() else ""
+                        val num = if (idxNum >= 0) cursor.getString(idxNum).orEmpty() else ""
+                        val cid = if (idxId >= 0) cursor.getString(idxId).orEmpty() else name
+                        val starred = idxStar >= 0 && cursor.getInt(idxStar) == 1
+                        if (name.isBlank() || num.isBlank()) continue
+                        raw += RawContact(cid, name, num, starred)
+                    }
                 }
             }
+            if (cont.isActive) {
+                cont.resume(if (signal.isCanceled) emptyList() else ContactMatcher.filterAndDedupe(raw, q))
+            }
         }
-        return ContactMatcher.filterAndDedupe(raw, q)
     }
 }

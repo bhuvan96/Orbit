@@ -151,6 +151,8 @@ class EdgeFlickHandleView(
         mainHandler.postDelayed(restorePulseRunnable, 450L)
     }
 
+    private var lastExclusionRect: Rect? = null
+
     /**
      * Re-applies bounded system gesture exclusion (clamped strictly <= 200dp per Android's cap)
      * whenever the handle's vertical position, height, or side changes.
@@ -159,10 +161,21 @@ class EdgeFlickHandleView(
         if (width <= 0 || height <= 0) return
         val clampedH = PhoneMetricsEngine.clampGestureExclusionHeightPx(height, density)
         val topOffset = ((height - clampedH) / 2).coerceAtLeast(0)
-        ViewCompat.setSystemGestureExclusionRects(
-            this,
-            listOf(Rect(0, topOffset, width, topOffset + clampedH))
-        )
+        val nextRect = Rect(0, topOffset, width, topOffset + clampedH)
+        if (nextRect == lastExclusionRect) return
+        lastExclusionRect = nextRect
+        ViewCompat.setSystemGestureExclusionRects(this, listOf(nextRect))
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == View.GONE || visibility == View.INVISIBLE) {
+            mainHandler.removeCallbacks(restorePulseRunnable)
+            SpringPhysics.cancel(pillView, DynamicAnimation.SCALE_X)
+            SpringPhysics.cancel(pillView, DynamicAnimation.ALPHA)
+            SpringPhysics.cancel(pillView, DynamicAnimation.TRANSLATION_X)
+            SpringPhysics.cancel(pillView, DynamicAnimation.TRANSLATION_Y)
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -181,6 +194,7 @@ class EdgeFlickHandleView(
 
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacks(restorePulseRunnable)
+        lastExclusionRect = null
         SpringPhysics.cancel(pillView, DynamicAnimation.SCALE_X)
         SpringPhysics.cancel(pillView, DynamicAnimation.ALPHA)
         SpringPhysics.cancel(pillView, DynamicAnimation.TRANSLATION_X)

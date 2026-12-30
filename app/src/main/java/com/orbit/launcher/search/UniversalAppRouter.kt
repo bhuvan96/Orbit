@@ -182,6 +182,17 @@ data class InstalledAssistantApp(
  */
 object UniversalAppRouter {
 
+    @Volatile
+    private var cachedWeatherEntry: Pair<java.lang.ref.WeakReference<PackageManager>, List<InstalledWeatherApp>>? = null
+
+    @Volatile
+    private var cachedAssistantEntry: Pair<java.lang.ref.WeakReference<PackageManager>, List<InstalledAssistantApp>>? = null
+
+    fun invalidateCache() {
+        cachedWeatherEntry = null
+        cachedAssistantEntry = null
+    }
+
     /**
      * Opens the user's preferred Weather app, falling back cleanly across standard
      * CATEGORY_APP_WEATHER, OEM weather apps (Samsung, Xiaomi, OnePlus, Oppo, Nothing,
@@ -246,6 +257,10 @@ object UniversalAppRouter {
      */
     fun discoverWeatherApps(context: Context): List<InstalledWeatherApp> {
         val pm = context.packageManager
+        val cached = cachedWeatherEntry
+        if (cached != null && cached.first.get() === pm && cached.second.isNotEmpty()) {
+            return cached.second
+        }
         val found = LinkedHashMap<String, String>()
 
         val catIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_WEATHER)
@@ -285,6 +300,11 @@ object UniversalAppRouter {
         return found.entries
             .map { InstalledWeatherApp(it.key, it.value) }
             .sortedBy { it.label.lowercase() }
+            .also { result ->
+                if (result.isNotEmpty()) {
+                    cachedWeatherEntry = java.lang.ref.WeakReference(pm) to result
+                }
+            }
     }
 
     /**
@@ -355,6 +375,10 @@ object UniversalAppRouter {
      */
     fun discoverAssistantApps(context: Context): List<InstalledAssistantApp> {
         val pm = context.packageManager
+        val cached = cachedAssistantEntry
+        if (cached != null && cached.first.get() === pm && cached.second.isNotEmpty()) {
+            return cached.second
+        }
         val assistIntent = Intent(Intent.ACTION_ASSIST)
         val resolved = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -389,7 +413,11 @@ object UniversalAppRouter {
             rawAssistants = raw,
             hasStandaloneGemini = hasStandaloneGemini,
             orbitPackage = context.packageName
-        )
+        ).also { result ->
+            if (result.isNotEmpty()) {
+                cachedAssistantEntry = java.lang.ref.WeakReference(pm) to result
+            }
+        }
     }
 
     /**
@@ -427,9 +455,52 @@ object UniversalAppRouter {
         onShowPicker: ((List<InstalledAssistantApp>) -> Unit)? = null,
         onLaunched: ((InstalledAssistantApp) -> Unit)? = null
     ): Boolean {
+        val preferred = preferredAssistantId.trim()
+        if (preferred.isNotEmpty()) {
+            val cachedMatch = cachedAssistantEntry
+                ?.takeIf { it.first.get() === context.packageManager }
+                ?.second
+                ?.firstOrNull { it.id == preferred || it.packageName == preferred }
+            if (cachedMatch != null && launchAssistantApp(context, cachedMatch)) {
+                onLaunched?.invoke(cachedMatch)
+                return true
+            }
+            if (preferred == GoogleSearchHelper.GEMINI_APP_PACKAGE || preferred == GoogleSearchHelper.GOOGLE_APP_PACKAGE) {
+                if (GoogleSearchHelper.openGemini(context)) {
+                    val geminiEntry = InstalledAssistantApp(
+                        id = GoogleSearchHelper.GEMINI_APP_PACKAGE,
+                        label = "Gemini",
+                        packageName = preferred,
+                        activityName = null,
+                        isGemini = true
+                    )
+                    onLaunched?.invoke(geminiEntry)
+                    return true
+                }
+            } else {
+                val launch = runCatching {
+                    context.packageManager.getLaunchIntentForPackage(preferred)
+                }.getOrNull()?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (launch != null && runCatching { context.startActivity(launch) }.isSuccess) {
+                    val label = runCatching {
+                        val ai = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            context.packageManager.getApplicationInfo(preferred, PackageManager.ApplicationInfoFlags.of(0))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            context.packageManager.getApplicationInfo(preferred, 0)
+                        }
+                        context.packageManager.getApplicationLabel(ai).toString().trim()
+                    }.getOrNull().orEmpty().ifEmpty { preferred }
+                    onLaunched?.invoke(InstalledAssistantApp(preferred, label, preferred, null, isGemini = false))
+                    return true
+                }
+            }
+        }
+
         val assistants = discoverAssistantApps(context)
 
-        val preferred = preferredAssistantId.trim()
         if (preferred.isNotEmpty()) {
             val match = assistants.firstOrNull { it.id == preferred || it.packageName == preferred }
             if (match != null && launchAssistantApp(context, match)) {

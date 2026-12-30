@@ -65,6 +65,8 @@ internal class ExternalDragPreviewController(
     private val localPt = FloatArray(2)
 
     private var extCellRects: List<DragSlotRect> = emptyList()
+    private var extCellRectsKey: String = ""
+    private var lastPartedKey: String = ""
     private var extHoveredCell = -1
     private var extHoveredMerge = false
     private var extMergeCandidateCell = -1
@@ -89,21 +91,27 @@ internal class ExternalDragPreviewController(
         dropHighlightView.setSilhouette(bitmap, isMultiCell)
     }
 
-    private fun buildAllCellRects(): List<DragSlotRect> {
-        val fallbackGridW = (hostView.width - hostView.dp(20)).coerceAtLeast(hostView.dp(200)).toFloat()
+    private fun ensureCellRects(): List<DragSlotRect> {
         val cols = currentColsProvider()
         val capacity = currentCapacityProvider()
+        val key = "${hostView.width}|${hostView.height}|$cols|$capacity|${unifiedGrid.width}|${unifiedGrid.height}|${unifiedGrid.top}"
+        if (extCellRects.isNotEmpty() && extCellRectsKey == key) {
+            return extCellRects
+        }
+        val fallbackGridW = (hostView.width - hostView.dp(20)).coerceAtLeast(hostView.dp(200)).toFloat()
         val out = ArrayList<DragSlotRect>(capacity)
         for (slot in 0 until capacity) {
             val row = slot / cols
             val col = slot % cols
             out += unifiedGrid.cellRectInAncestor(row, col, hostView, fallbackGridW)
         }
+        extCellRects = out
+        extCellRectsKey = key
         return out
     }
 
     fun getCellWindowTopLeft(slotIndex: Int): Pair<Float, Float>? {
-        val rect = extCellRects.getOrNull(slotIndex) ?: buildAllCellRects().getOrNull(slotIndex) ?: return null
+        val rect = ensureCellRects().getOrNull(slotIndex) ?: return null
         return HomeCellGrid.mapLocalPointToWindow(hostView, rect.left, rect.top)
     }
 
@@ -134,11 +142,13 @@ internal class ExternalDragPreviewController(
         excludeWidgetId: String? = null,
         excludeFolderId: String? = null
     ) {
+        val partedKey = "$row|$col|$colSpan|$rowSpan|${excludeWidgetId.orEmpty()}|${excludeFolderId.orEmpty()}"
+        if (partedKey == lastPartedKey) return
         val cols = currentColsProvider().coerceAtLeast(1)
         val rows = currentRowsProvider().coerceAtLeast(1)
-        val cells = buildAllCellRects()
+        val cells = ensureCellRects()
         if (cells.isEmpty()) return
-        extCellRects = cells
+        lastPartedKey = partedKey
 
         val movingSpanSlots = HashSet<Int>(colSpan * rowSpan)
         for (r in row until (row + rowSpan).coerceAtMost(rows)) {
@@ -193,8 +203,7 @@ internal class ExternalDragPreviewController(
         val safeColSpan = colSpan.coerceIn(1, cols)
         val safeRowSpan = rowSpan.coerceIn(1, rows)
 
-        val cells = buildAllCellRects()
-        extCellRects = cells
+        val cells = ensureCellRects()
         if (cells.isEmpty()) return null
 
         val firstCell = cells.first()
@@ -349,8 +358,7 @@ internal class ExternalDragPreviewController(
         val localX = localPt[0]
         val localY = localPt[1]
 
-        val cells = buildAllCellRects()
-        extCellRects = cells
+        val cells = ensureCellRects()
         extMergeSourceId = sourceItemId
         if (cells.isEmpty()) {
             extDropTarget = ExternalDropTarget(slotIndex = 0, isMerge = false, targetItemId = null)
@@ -710,6 +718,8 @@ internal class ExternalDragPreviewController(
         extHoveredMerge = false
         extMergeCandidateCell = -1
         extCellRects = emptyList()
+        extCellRectsKey = ""
+        lastPartedKey = ""
         extDropTarget = null
         if (isEditModeProvider()) {
             setDragStatusText(null)
@@ -759,6 +769,7 @@ internal class ExternalDragPreviewController(
     }
 
     private fun resetTilePreviewPositions() {
+        lastPartedKey = ""
         val renderedTiles = renderedTilesProvider()
         for (i in renderedTiles.indices) {
             val child = renderedTiles[i]

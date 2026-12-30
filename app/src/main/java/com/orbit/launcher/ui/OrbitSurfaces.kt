@@ -71,12 +71,12 @@ object OrbitSurfaces {
                 else -> 0xA6
             }
             OrbitUi.OverlayScrimStyle.MODAL_CARD -> when {
-                !blurActive -> if (palette.isNightMode) 0xCC else 0xBC
+                !effectiveBlur -> if (palette.isNightMode) 0xCC else 0xBC
                 palette.isNightMode -> 0x82
                 else -> 0x68
             }
             OrbitUi.OverlayScrimStyle.ANCHORED_POPUP -> when {
-                !blurActive -> if (palette.isNightMode) 0x6E else 0x52
+                !effectiveBlur -> if (palette.isNightMode) 0x6E else 0x52
                 palette.isNightMode -> 0x4E
                 else -> 0x38
             }

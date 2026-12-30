@@ -156,9 +156,12 @@ class MindfulTimerManager(
     private val mindfulPackagesProvider: () -> Set<String> = { emptySet() }
 ) {
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val timeUpOverlay = MindfulTimeUpOverlay(appContext)
+    @Volatile private var observerRegistered = false
 
     private val _activeSession = MutableStateFlow<MindfulTimerSession?>(null)
     val activeSession: StateFlow<MindfulTimerSession?> = _activeSession.asStateFlow()
@@ -192,28 +195,47 @@ class MindfulTimerManager(
     }
 
     init {
-        val existing = loadPersistedSession()
-        val now = System.currentTimeMillis()
-        if (existing != null) {
-            when {
-                existing.expiresAtMs > now -> {
-                    _activeSession.value = existing
-                    scheduleInProcessBackup(existing)
-                }
+        Thread({
+            val existing = loadPersistedSession()
+            val now = System.currentTimeMillis()
+            if (existing != null) {
+                when {
+                    existing.expiresAtMs > now -> {
+                        mainHandler.post {
+                            if (_activeSession.value == null) {
+                                _activeSession.value = existing
+                                scheduleInProcessBackup(existing)
+                                syncForegroundObserverRegistration()
+                            }
+                        }
+                    }
 
-                MindfulTimerPolicy.shouldRetainExpiredSessionForAlarm(existing.expiresAtMs, now) -> {
-                    // Keep persisted keys intact so a cold-start AlarmManager BroadcastReceiver
-                    // invoking onAlarmFired() right after process creation can still fire the alert.
-                    _activeSession.value = null
-                }
+                    MindfulTimerPolicy.shouldRetainExpiredSessionForAlarm(existing.expiresAtMs, now) -> {
+                        // Keep persisted keys intact so a cold-start AlarmManager BroadcastReceiver
+                        // invoking onAlarmFired() right after process creation can still fire the alert.
+                    }
 
-                else -> {
-                    clearPersistedSession()
-                    _activeSession.value = null
+                    else -> {
+                        clearPersistedSession()
+                    }
                 }
             }
+            mainHandler.post { syncForegroundObserverRegistration() }
+        }, "orbit-mindful-init").apply { isDaemon = true }.start()
+    }
+
+    fun syncForegroundObserverRegistration() {
+        val needed = _activeSession.value != null ||
+            untimedPassPackage != null ||
+            oneTimePassPackage != null ||
+            mindfulPackagesProvider().isNotEmpty()
+        if (needed && !observerRegistered) {
+            OrbitAccessibilityService.addForegroundObserver(foregroundObserver)
+            observerRegistered = true
+        } else if (!needed && observerRegistered) {
+            OrbitAccessibilityService.removeForegroundObserver(foregroundObserver)
+            observerRegistered = false
         }
-        OrbitAccessibilityService.addForegroundObserver(foregroundObserver)
     }
 
     fun setHomeVisible(visible: Boolean) {
@@ -232,6 +254,7 @@ class MindfulTimerManager(
             if (oneTimePassPackage != null && oneTimePassEnteredApp) {
                 oneTimePassPackage = null
                 oneTimePassEnteredApp = false
+                syncForegroundObserverRegistration()
             }
         } else {
             if (oneTimePassPackage != null) {
@@ -262,6 +285,7 @@ class MindfulTimerManager(
         }
         oneTimePassPackage = packageName
         oneTimePassEnteredApp = alreadyInForeground
+        syncForegroundObserverRegistration()
     }
 
     internal fun isOneTimePassActiveFor(packageName: String): Boolean = oneTimePassPackage == packageName
@@ -276,6 +300,7 @@ class MindfulTimerManager(
         oneTimePassEnteredApp = false
         untimedPassPackage = packageName
         untimedPassLeftAtMs = 0L
+        syncForegroundObserverRegistration()
     }
 
     fun hasActiveGraceFor(packageName: String, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -332,6 +357,7 @@ class MindfulTimerManager(
         )
         _activeSession.value = session
         _pendingExpiredAlert.value = null
+        syncForegroundObserverRegistration()
         persistSession(session, autoReturnHomeProvider())
         scheduleAlarm(session, durationMs)
         scheduleInProcessBackup(session)
@@ -352,6 +378,7 @@ class MindfulTimerManager(
         clearPersistedSession()
         sessionLeftAtMs = 0L
         _activeSession.value = null
+        syncForegroundObserverRegistration()
     }
 
     fun consumeExpiredAlert(): MindfulExpiredAlert? {
@@ -421,10 +448,12 @@ class MindfulTimerManager(
         // 3. Intercept Mindful apps opened directly via deep links (e.g. Threads from Instagram),
         // notifications, or Recents when Display Over Apps is granted
         if (timeUpOverlay.isShowingFor(fgPkg)) return
+        val mindfulPackages = mindfulPackagesProvider()
+        if (fgPkg !in mindfulPackages) return
         val shouldIntercept = MindfulTimerPolicy.shouldInterceptForegroundApp(
             foregroundPackage = fgPkg,
             orbitPackage = appContext.packageName,
-            mindfulPackages = mindfulPackagesProvider(),
+            mindfulPackages = mindfulPackages,
             activeSession = _activeSession.value,
             sessionLeftAtMs = sessionLeftAtMs,
             untimedPassPackage = untimedPassPackage,

@@ -3,5 +3,9 @@
     <exclude domain="file" path="datastore/orbit_store.preferences_pb" />
     <exclude domain="file" path="note_attachments" />
     <exclude domain="file" path="safety_backups" />
+    <exclude domain="file" path="place_passes" />
+    <exclude domain="file" path="parked_car" />
     <exclude domain="sharedpref" path="orbit_updater_secure.xml" />
+    <exclude domain="sharedpref" path="orbit_mindful_timer.xml" />
+    <exclude domain="sharedpref" path="orbit_smart_stack_overrides.xml" />
 </full-backup-content>

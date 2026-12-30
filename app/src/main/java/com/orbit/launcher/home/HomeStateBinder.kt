@@ -14,6 +14,7 @@ import com.orbit.launcher.HomeResumeFilter
 import com.orbit.launcher.apps.CatalogSnapshot
 import com.orbit.launcher.apps.IconRenderStyle
 import com.orbit.launcher.apps.ProfileKind
+import com.orbit.launcher.core.ActiveContextModes
 import com.orbit.launcher.core.AppRoutineHistogram
 import com.orbit.launcher.core.BlurEngine
 import com.orbit.launcher.core.BlurStyle
@@ -40,6 +41,7 @@ import com.orbit.launcher.workspace.OverlayCoordinator
 import com.orbit.launcher.workspace.PageIndicatorView
 import com.orbit.launcher.workspace.PageManagerOverlay
 import com.orbit.launcher.workspace.WorkspaceDragController
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -101,6 +103,7 @@ internal class HomeStateBinder(
     private var lastScreenshotPrefEnabled: Boolean? = null
     private var lastBlurPrefEnabled: Boolean? = null
     private var lastBlurStylePref: BlurStyle? = null
+    private var lastAppliedContextModes: ActiveContextModes? = null
 
     fun effectivePrefs(raw: OrbitPrefs): OrbitPrefs {
         val modes = graph.smartspace.contextModes.value
@@ -364,194 +367,204 @@ internal class HomeStateBinder(
 
             if (!iconsPrewarmed && payload.catalog.apps.isNotEmpty()) {
                 iconsPrewarmed = true
+                val dm = context.resources.displayMetrics
+                val density = dm.density.coerceAtLeast(1f)
+                val cols = effPrefs.gridColumns.coerceIn(3, 6)
+                val rows = effPrefs.gridRows.coerceIn(2, 5)
+                val metrics = com.orbit.launcher.core.PhoneMetricsEngine.compute(
+                    widthDp = dm.widthPixels / density,
+                    heightDp = dm.heightPixels / density,
+                    gridColumns = cols,
+                    gridRows = rows,
+                    navBarInsetDp = 0f,
+                    topCutoutDp = 0f,
+                    showDockSearchPill = effPrefs.showDockSearchPill
+                )
+                val prewarmPx = context.dp(metrics.iconSizeDp.toInt().coerceIn(44, 68))
                 val dockKeys = payload.layout.dock.filterIsInstance<WorkspaceItem.App>().map { it.key }
                 val pageKeys = pages.firstOrNull()?.items?.filterIsInstance<WorkspaceItem.App>()?.map { it.key }.orEmpty()
                 val entries = (dockKeys + pageKeys).distinct().mapNotNull { graph.catalog.find(it) }
-                graph.iconPipeline.prewarm(entries, context.dp(59))
+                graph.iconPipeline.prewarm(entries, prewarmPx)
                 scheduleIdleDrawerIconPrewarm(payload)
             }
         }
     }
 
-    private fun observeSmartspaceAndContext() {
-        lifecycleOwner.lifecycleScope.launch {
-            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch {
-                    graph.smartspace.cards.collect { cards ->
-                        latestSmartspaceCards = cards
-                        pagerController.primaryPageView()?.submitSmartspace(cards)
-                        val depBrief = cards.filterIsInstance<SmartspaceCard.DepartureCard>().firstOrNull()?.brief
-                        if (pagerController.isFeedVisibleNow()) {
-                            feedPane.updateDepartureBrief(depBrief)
-                        } else {
-                            feedDataDirty = true
-                        }
-                        smartStackController.evaluate(animate = true)
+    private suspend fun observeSmartspaceAndContext() = coroutineScope {
+        launch {
+            graph.smartspace.cards.collect { cards ->
+                latestSmartspaceCards = cards
+                pagerController.primaryPageView()?.submitSmartspace(cards)
+                val depBrief = cards.filterIsInstance<SmartspaceCard.DepartureCard>().firstOrNull()?.brief
+                if (pagerController.isFeedVisibleNow()) {
+                    feedPane.updateDepartureBrief(depBrief)
+                } else {
+                    feedDataDirty = true
+                }
+                smartStackController.evaluate(animate = true)
+            }
+        }
+        launch {
+            graph.smartspace.smartCheckIn.collect { prompt ->
+                latestSmartCheckIn = prompt
+                pagerController.primaryPageView()?.submitSmartCheckIn(prompt)
+            }
+        }
+        launch {
+            graph.store.weatherCache.collect { smartStackController.evaluate(animate = true) }
+        }
+        launch {
+            graph.store.focusTimer.collect { session ->
+                if (pagerController.isFeedVisibleNow()) feedPane.updateFocusTimer(session) else feedDataDirty = true
+            }
+        }
+        launch {
+            graph.store.parkedCar.collect { session ->
+                if (pagerController.isFeedVisibleNow()) feedPane.updateParkedCar(session) else feedDataDirty = true
+            }
+        }
+        launch {
+            OrbitNotificationListener.snapshot.collect { snap ->
+                if (smartspaceNotifOverlay.isOpen) smartspaceNotifOverlay.updateSnapshot(snap)
+                if (pagerController.isFeedVisibleNow()) {
+                    val eff = effectivePrefs(graph.store.prefs.value)
+                    feedPane.updateQuietDigest(snap.notifications, eff, eff.focusMode)
+                } else {
+                    feedDataDirty = true
+                }
+                latestRenderPayload?.let { payload ->
+                    val hasUnreadSmartFolder = payload.layout.dock.any {
+                        it is WorkspaceItem.Folder && it.smartMode == SmartFolderMode.UNREAD_NOW
+                    } || payload.layout.effectivePages().any { p ->
+                        p.items.any { it is WorkspaceItem.Folder && it.smartMode == SmartFolderMode.UNREAD_NOW }
                     }
-                }
-                launch {
-                    graph.smartspace.smartCheckIn.collect { prompt ->
-                        latestSmartCheckIn = prompt
-                        pagerController.primaryPageView()?.submitSmartCheckIn(prompt)
-                    }
-                }
-                launch {
-                    graph.store.weatherCache.collect { smartStackController.evaluate(animate = true) }
-                }
-                launch {
-                    graph.store.focusTimer.collect { session ->
-                        if (pagerController.isFeedVisibleNow()) feedPane.updateFocusTimer(session) else feedDataDirty = true
-                    }
-                }
-                launch {
-                    graph.store.parkedCar.collect { session ->
-                        if (pagerController.isFeedVisibleNow()) feedPane.updateParkedCar(session) else feedDataDirty = true
-                    }
-                }
-                launch {
-                    OrbitNotificationListener.snapshot.collect { snap ->
-                        if (smartspaceNotifOverlay.isOpen) smartspaceNotifOverlay.updateSnapshot(snap)
-                        if (pagerController.isFeedVisibleNow()) {
-                            val eff = effectivePrefs(graph.store.prefs.value)
-                            feedPane.updateQuietDigest(snap.notifications, eff, eff.focusMode)
-                        } else {
-                            feedDataDirty = true
-                        }
-                        latestRenderPayload?.let { payload ->
-                            val hasUnreadSmartFolder = payload.layout.dock.any {
-                                it is WorkspaceItem.Folder && it.smartMode == SmartFolderMode.UNREAD_NOW
-                            } || payload.layout.effectivePages().any { p ->
-                                p.items.any { it is WorkspaceItem.Folder && it.smartMode == SmartFolderMode.UNREAD_NOW }
-                            }
-                            if (hasUnreadSmartFolder) {
-                                val filteredBadges = dockCoordinator.filteredBadgesFor(payload)
-                                val effPrefs = effectivePrefs(payload.prefs)
-                                val primaryIdx = payload.layout.primaryPageIndex()
-                                dockCoordinator.renderDock(payload, filteredBadges)
-                                payload.layout.effectivePages().forEachIndexed { idx, page ->
-                                    if (page.items.any { it is WorkspaceItem.Folder && it.smartMode == SmartFolderMode.UNREAD_NOW }) {
-                                        val pageView = pagerController.obtainHomePageView(page, idx)
-                                        pageView.setPrimaryPage(idx == primaryIdx)
-                                        pageView.renderPage(
-                                            page = page,
-                                            layout = payload.layout,
-                                            catalog = graph.catalog,
-                                            iconPipeline = graph.iconPipeline,
-                                            prefs = effPrefs,
-                                            badges = filteredBadges
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                launch {
-                    graph.smartspace.contextModes.collect {
-                        homeResumeFilter.invalidate()
-                        applyPaletteToAll(rerenderHomePages = false)
-                        latestRenderPayload?.let { payload ->
-                            val eff = effectivePrefs(payload.prefs)
-                            val filteredBadges = dockCoordinator.filteredBadgesFor(payload)
-                            dockCoordinator.renderDock(payload, filteredBadges)
-                            payload.layout.effectivePages().forEachIndexed { idx, page ->
-                                pagerController.obtainHomePageView(page, idx).renderPage(
+                    if (hasUnreadSmartFolder) {
+                        val filteredBadges = dockCoordinator.filteredBadgesFor(payload)
+                        val effPrefs = effectivePrefs(payload.prefs)
+                        val primaryIdx = payload.layout.primaryPageIndex()
+                        dockCoordinator.renderDock(payload, filteredBadges)
+                        payload.layout.effectivePages().forEachIndexed { idx, page ->
+                            if (page.items.any { it is WorkspaceItem.Folder && it.smartMode == SmartFolderMode.UNREAD_NOW }) {
+                                val pageView = pagerController.obtainHomePageView(page, idx)
+                                pageView.setPrimaryPage(idx == primaryIdx)
+                                pageView.renderPage(
                                     page = page,
                                     layout = payload.layout,
                                     catalog = graph.catalog,
                                     iconPipeline = graph.iconPipeline,
-                                    prefs = eff,
+                                    prefs = effPrefs,
                                     badges = filteredBadges
                                 )
                             }
-                            drawerDataDirty = true
-                            if (drawerSheet.isOpen) flushDrawerDataIfNeeded(force = true)
-                            if (pagerController.isFeedVisibleNow()) {
-                                feedPane.updateFocusMode(eff.focusMode)
-                                feedPane.updateQuietDigest(
-                                    OrbitNotificationListener.snapshot.value.notifications,
-                                    eff,
-                                    eff.focusMode
-                                )
-                            } else {
-                                feedDataDirty = true
-                            }
                         }
-                        smartStackController.evaluate(animate = true)
-                    }
-                }
-                launch {
-                    combine(
-                        graph.store.prefs.map { it.smartspacePosition }.distinctUntilChanged(),
-                        graph.smartspace.dateTick
-                    ) { pos, _ -> pos }.collect { pos ->
-                        pagerController.homePageViews.values.forEach { it.setSmartspacePosition(pos) }
-                        pagerController.primaryPageView()?.smartspaceView?.refreshDateHeader()
                     }
                 }
             }
         }
+        launch {
+            graph.smartspace.contextModes.collect { modes ->
+                val prevModes = lastAppliedContextModes
+                lastAppliedContextModes = modes
+                if (prevModes == null && modes == ActiveContextModes()) return@collect
+                if (prevModes == modes) return@collect
+                homeResumeFilter.invalidate()
+                applyPaletteToAll(rerenderHomePages = false)
+                latestRenderPayload?.let { payload ->
+                    val eff = effectivePrefs(payload.prefs)
+                    val filteredBadges = dockCoordinator.filteredBadgesFor(payload)
+                    dockCoordinator.renderDock(payload, filteredBadges)
+                    payload.layout.effectivePages().forEachIndexed { idx, page ->
+                        pagerController.obtainHomePageView(page, idx).renderPage(
+                            page = page,
+                            layout = payload.layout,
+                            catalog = graph.catalog,
+                            iconPipeline = graph.iconPipeline,
+                            prefs = eff,
+                            badges = filteredBadges
+                        )
+                    }
+                    drawerDataDirty = true
+                    if (drawerSheet.isOpen) flushDrawerDataIfNeeded(force = true)
+                    if (pagerController.isFeedVisibleNow()) {
+                        feedPane.updateFocusMode(eff.focusMode)
+                        feedPane.updateQuietDigest(
+                            OrbitNotificationListener.snapshot.value.notifications,
+                            eff,
+                            eff.focusMode
+                        )
+                    } else {
+                        feedDataDirty = true
+                    }
+                }
+                smartStackController.evaluate(animate = true)
+            }
+        }
+        launch {
+            combine(
+                graph.store.prefs.map { it.smartspacePosition }.distinctUntilChanged(),
+                graph.smartspace.dateTick
+            ) { pos, _ -> pos }.collect { pos ->
+                pagerController.homePageViews.values.forEach { it.setSmartspacePosition(pos) }
+                pagerController.primaryPageView()?.smartspaceView?.refreshDateHeader()
+            }
+        }
     }
 
-    private fun observeFeedAndSystemSources() {
-        lifecycleOwner.lifecycleScope.launch {
-            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch {
-                    graph.mindfulTimer.pendingExpiredAlert.collect { expired ->
-                        if (expired != null) {
-                            val consumed = graph.mindfulTimer.consumeExpiredAlert() ?: return@collect
-                            val entry = graph.catalog.snapshot.value.apps.firstOrNull {
-                                it.key.packageName == consumed.packageName
-                            }
-                            mindfulPauseOverlay.openTimeUp(
-                                entry = entry,
-                                appLabel = consumed.appLabel,
-                                durationMinutes = consumed.durationMinutes,
-                                iconPipeline = graph.iconPipeline
-                            )
-                        }
+    private suspend fun observeFeedAndSystemSources() = coroutineScope {
+        launch {
+            graph.mindfulTimer.pendingExpiredAlert.collect { expired ->
+                if (expired != null) {
+                    val consumed = graph.mindfulTimer.consumeExpiredAlert() ?: return@collect
+                    val entry = graph.catalog.snapshot.value.apps.firstOrNull {
+                        it.key.packageName == consumed.packageName
+                    }
+                    mindfulPauseOverlay.openTimeUp(
+                        entry = entry,
+                        appLabel = consumed.appLabel,
+                        durationMinutes = consumed.durationMinutes,
+                        iconPipeline = graph.iconPipeline
+                    )
+                }
+            }
+        }
+        launch {
+            graph.smartspace.calendarSource.events.collect { events ->
+                if (pagerController.isFeedVisibleNow()) feedPane.updateAgenda(events) else feedDataDirty = true
+            }
+        }
+        launch {
+            graph.smartspace.mediaSource.media.collect { media ->
+                if (pagerController.isFeedVisibleNow()) feedPane.updateMedia(media) else feedDataDirty = true
+                val btConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
+                if (homeResumeFilter.shouldRefreshDockForAudioOrMedia(btConnected, media?.packageName)) {
+                    latestRenderPayload?.let { payload ->
+                        dockCoordinator.renderDock(payload, dockCoordinator.filteredBadgesFor(payload))
                     }
                 }
-                launch {
-                    graph.smartspace.calendarSource.events.collect { events ->
-                        if (pagerController.isFeedVisibleNow()) feedPane.updateAgenda(events) else feedDataDirty = true
+            }
+        }
+        launch {
+            graph.smartspace.bluetoothSource.devices.collect { bt ->
+                if (pagerController.isFeedVisibleNow()) feedPane.updateBluetooth(bt) else feedDataDirty = true
+            }
+        }
+        launch {
+            graph.smartspace.audioOutputSource.snapshot.collect { audio ->
+                if (pagerController.isFeedVisibleNow()) feedPane.updateAudioOutput(audio) else feedDataDirty = true
+                val btConnected = audio.hasExternalMediaAudioConnected()
+                val mediaPkg = graph.smartspace.mediaSource.media.value?.packageName
+                if (homeResumeFilter.shouldRefreshDockForAudioOrMedia(btConnected, mediaPkg)) {
+                    latestRenderPayload?.let { payload ->
+                        dockCoordinator.renderDock(payload, dockCoordinator.filteredBadgesFor(payload))
+                        drawerDataDirty = true
+                        if (drawerSheet.isOpen) flushDrawerDataIfNeeded(force = true)
                     }
                 }
-                launch {
-                    graph.smartspace.mediaSource.media.collect { media ->
-                        if (pagerController.isFeedVisibleNow()) feedPane.updateMedia(media) else feedDataDirty = true
-                        val btConnected = graph.smartspace.audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
-                        if (homeResumeFilter.shouldRefreshDockForAudioOrMedia(btConnected, media?.packageName)) {
-                            latestRenderPayload?.let { payload ->
-                                dockCoordinator.renderDock(payload, dockCoordinator.filteredBadgesFor(payload))
-                            }
-                        }
-                    }
-                }
-                launch {
-                    graph.smartspace.bluetoothSource.devices.collect { bt ->
-                        if (pagerController.isFeedVisibleNow()) feedPane.updateBluetooth(bt) else feedDataDirty = true
-                    }
-                }
-                launch {
-                    graph.smartspace.audioOutputSource.snapshot.collect { audio ->
-                        if (pagerController.isFeedVisibleNow()) feedPane.updateAudioOutput(audio) else feedDataDirty = true
-                        val btConnected = audio.hasExternalMediaAudioConnected()
-                        val mediaPkg = graph.smartspace.mediaSource.media.value?.packageName
-                        if (homeResumeFilter.shouldRefreshDockForAudioOrMedia(btConnected, mediaPkg)) {
-                            latestRenderPayload?.let { payload ->
-                                dockCoordinator.renderDock(payload, dockCoordinator.filteredBadgesFor(payload))
-                                drawerDataDirty = true
-                                if (drawerSheet.isOpen) flushDrawerDataIfNeeded(force = true)
-                            }
-                        }
-                    }
-                }
-                launch {
-                    graph.store.notes.collect { notes ->
-                        if (pagerController.isFeedVisibleNow()) feedPane.updateNotes(notes) else feedDataDirty = true
-                    }
-                }
+            }
+        }
+        launch {
+            graph.store.notes.collect { notes ->
+                if (pagerController.isFeedVisibleNow()) feedPane.updateNotes(notes) else feedDataDirty = true
             }
         }
     }

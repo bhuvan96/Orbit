@@ -129,13 +129,13 @@ object AppBangRegistry {
         val prefix = rawPrefix.removePrefix("!").lowercase(Locale.US)
         val body = trimmed.substring(firstSpace + 1).trim()
         if (body.isEmpty() || prefix.isEmpty()) return null
-        val encoded = URLEncoder.encode(body, StandardCharsets.UTF_8.name())
 
         val custom = customBangs.firstOrNull {
             it.prefix.removePrefix("!").lowercase(Locale.US) == prefix &&
                 isSafeBangUrlTemplate(it.urlTemplate)
         }
         if (custom != null) {
+            val encoded = URLEncoder.encode(body, StandardCharsets.UTF_8.name())
             return AppBangMatch(
                 bangId = "custom_${custom.id}",
                 prefix = prefix,
@@ -149,6 +149,7 @@ object AppBangRegistry {
         val spec = specs.firstOrNull {
             prefix in it.triggers || (hasBangPrefix && prefix in it.bangOnlyTriggers)
         } ?: return null
+        val encoded = URLEncoder.encode(body, StandardCharsets.UTF_8.name())
         return AppBangMatch(
             bangId = spec.id,
             prefix = prefix,

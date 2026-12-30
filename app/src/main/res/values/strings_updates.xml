@@ -23,6 +23,7 @@
     <string name="updates_token_save_check">Save Token &amp; Check</string>
     <string name="updates_repo_title">Update Repository</string>
     <string name="updates_sha_verified">SHA-256 verified • %1$s…</string>
+    <string name="updates_sha_computed">SHA-256 • %1$s… (no release checksum published)</string>
     <string name="updates_sig_mismatch_title">One-time signing key transition</string>
     <string name="updates_sig_mismatch_body">This release uses Orbit\'s permanent signing key, which differs from your currently installed debug build. Export a backup first, then uninstall Orbit once and install the downloaded update to get seamless in-place updates from now on.</string>
     <string name="updates_export_backup_first">Export Backup First</string>

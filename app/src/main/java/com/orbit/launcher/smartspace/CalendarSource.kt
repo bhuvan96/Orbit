@@ -30,11 +30,13 @@ data class CalendarEventItem(
  * Strictly lifecycle-gated Calendar source.
  * Uses a ContentObserver + a single exact boundary Handler.postDelayed; zero periodic polling.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class CalendarSource(private val context: Context) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val mainHandler = Handler(Looper.getMainLooper())
     private val boundaryRunnable = Runnable { refresh() }
+    private val debouncedRefreshRunnable = Runnable { refresh() }
 
     private val _events = MutableStateFlow<List<CalendarEventItem>>(emptyList())
     val events: StateFlow<List<CalendarEventItem>> = _events.asStateFlow()
@@ -44,7 +46,9 @@ class CalendarSource(private val context: Context) {
 
     private val observer = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
-            if (active) refresh()
+            if (!active) return
+            mainHandler.removeCallbacks(debouncedRefreshRunnable)
+            mainHandler.postDelayed(debouncedRefreshRunnable, 150L)
         }
     }
 
@@ -73,6 +77,7 @@ class CalendarSource(private val context: Context) {
         refreshJob?.cancel()
         refreshJob = null
         mainHandler.removeCallbacks(boundaryRunnable)
+        mainHandler.removeCallbacks(debouncedRefreshRunnable)
         runCatching {
             context.contentResolver.unregisterContentObserver(observer)
         }
@@ -97,8 +102,7 @@ class CalendarSource(private val context: Context) {
                 CalendarContract.Instances.BEGIN,
                 CalendarContract.Instances.END,
                 CalendarContract.Instances.EVENT_LOCATION,
-                CalendarContract.Instances.DESCRIPTION,
-                CalendarContract.Instances.ALL_DAY
+                CalendarContract.Instances.DESCRIPTION
             )
 
             val list = ArrayList<CalendarEventItem>(6)
@@ -106,8 +110,8 @@ class CalendarSource(private val context: Context) {
                 context.contentResolver.query(
                     uriBuilder.build(),
                     projection,
-                    "${CalendarContract.Instances.VISIBLE} = 1",
-                    null,
+                    "${CalendarContract.Instances.VISIBLE} = 1 AND ${CalendarContract.Instances.ALL_DAY} = 0 AND ${CalendarContract.Instances.END} > ?",
+                    arrayOf(now.toString()),
                     "${CalendarContract.Instances.BEGIN} ASC"
                 )?.use { cursor ->
                     val idxId = cursor.getColumnIndex(CalendarContract.Instances.EVENT_ID)
@@ -116,11 +120,8 @@ class CalendarSource(private val context: Context) {
                     val idxEnd = cursor.getColumnIndex(CalendarContract.Instances.END)
                     val idxLoc = cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
                     val idxDesc = cursor.getColumnIndex(CalendarContract.Instances.DESCRIPTION)
-                    val idxAllDay = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY)
 
                     while (cursor.moveToNext() && list.size < 6) {
-                        val allDay = idxAllDay >= 0 && cursor.getInt(idxAllDay) == 1
-                        if (allDay) continue
                         val endMs = if (idxEnd >= 0) cursor.getLong(idxEnd) else 0L
                         if (endMs <= now) continue
                         val title = (if (idxTitle >= 0) cursor.getString(idxTitle) else null).orEmpty()

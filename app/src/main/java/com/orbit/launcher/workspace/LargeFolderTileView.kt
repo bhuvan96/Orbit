@@ -282,11 +282,12 @@ class LargeFolderTileView @JvmOverloads constructor(
         badgeView.visibility = VISIBLE
         badgeView.text = if (count > 99) "99+" else count.toString()
         badgeView.setTextColor(palette.onPrimary)
-        badgeView.background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(palette.primary)
-            setStroke(dp(1), palette.surface)
+        val bg = (badgeView.background as? GradientDrawable) ?: GradientDrawable().also {
+            it.cornerRadius = dp(8).toFloat()
+            badgeView.background = it
         }
+        bg.setColor(palette.primary)
+        bg.setStroke(dp(1), palette.surface)
     }
 
     private fun createMiniBadgeView(): TextView = TextView(context).apply {

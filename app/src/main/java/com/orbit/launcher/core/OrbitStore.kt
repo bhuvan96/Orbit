@@ -141,14 +141,17 @@ class OrbitStore internal constructor(
 
     private sealed interface WriteCommand {
         data class EncodeAndPersist(val encode: () -> Map<String, String>) : WriteCommand
-        data class DeferredMutation(val action: () -> (() -> Map<String, String>)?) : WriteCommand
     }
 
     private val stateLock = Any()
     private val protectedPageOwners = HashMap<String, MutableSet<String>>()
+    private val pendingDeferred = ArrayDeque<() -> (() -> Map<String, String>)?>()
     private val loadStarted = AtomicBoolean(false)
     private val hydrated = CompletableDeferred<Unit>()
     private val writeQueue = Channel<WriteCommand>(Channel.UNLIMITED)
+
+    @Volatile
+    private var vaultDecryptFailed: Boolean = false
 
     private val _prefs = MutableStateFlow(OrbitPrefs())
     val prefs: StateFlow<OrbitPrefs> = _prefs.asStateFlow()
@@ -198,14 +201,26 @@ class OrbitStore internal constructor(
     init {
         scope.launch {
             hydrated.await()
-            for (cmd in writeQueue) {
-                val encoder: (() -> Map<String, String>)? = when (cmd) {
-                    is WriteCommand.EncodeAndPersist -> cmd.encode
-                    is WriteCommand.DeferredMutation -> synchronized(stateLock) { cmd.action() }
+            for (first in writeQueue) {
+                val merged = LinkedHashMap<String, String>()
+                encodeInto(first, merged)
+                while (true) {
+                    val next = writeQueue.tryReceive().getOrNull() ?: break
+                    encodeInto(next, merged)
                 }
-                val entries = OrbitLog.runLogged(TAG, "encodeWrite") { encoder?.invoke() }.getOrNull().orEmpty()
-                if (entries.isNotEmpty()) {
-                    OrbitLog.runLogged(TAG, "persistWrite") { backend.write(entries) }
+                if (merged.isNotEmpty()) {
+                    OrbitLog.runLogged(TAG, "persistWrite") { backend.write(merged) }
+                }
+            }
+        }
+    }
+
+    private fun encodeInto(cmd: WriteCommand, out: LinkedHashMap<String, String>) {
+        when (cmd) {
+            is WriteCommand.EncodeAndPersist -> {
+                val entries = OrbitLog.runLogged(TAG, "encodeWrite") { cmd.encode() }.getOrNull()
+                if (!entries.isNullOrEmpty()) {
+                    out.putAll(entries)
                 }
             }
         }
@@ -257,13 +272,22 @@ class OrbitStore internal constructor(
                         vaultCipher.decrypt(encryptedPrivatePayload)
                     }.getOrNull()
                     if (!decryptedJson.isNullOrBlank()) {
-                        OrbitLog.runLogged(TAG, "decodePrivateNotes") {
+                        val decoded = OrbitLog.runLogged(TAG, "decodePrivateNotes") {
                             json.decodeFromString<List<QuickNote>>(decryptedJson)
-                        }.getOrNull().orEmpty().map { it.copy(isPrivate = true, pinned = false) }
+                        }.getOrNull()
+                        if (decoded != null) {
+                            vaultDecryptFailed = false
+                            decoded.map { it.copy(isPrivate = true, pinned = false) }
+                        } else {
+                            vaultDecryptFailed = true
+                            emptyList()
+                        }
                     } else {
+                        vaultDecryptFailed = true
                         emptyList()
                     }
                 } else {
+                    vaultDecryptFailed = false
                     emptyList()
                 }
 
@@ -273,7 +297,7 @@ class OrbitStore internal constructor(
                 val decodedNotes = publicNotes + mergedPrivateById.values
 
                 if (legacyPrivateNotes.isNotEmpty()) {
-                    pendingMigrations.putAll(encodeNotesSplit(decodedNotes))
+                    pendingMigrations.putAll(encodeNotesSplit(decodedNotes, privateNotesChanged = true))
                 }
 
                 val decodedRoutineStats = snapshot[KEY_ROUTINE_STATS]?.let {
@@ -321,15 +345,16 @@ class OrbitStore internal constructor(
                 }?.pruned(System.currentTimeMillis())
                     ?: com.orbit.launcher.smartspace.SmartCheckInSnoozeState()
 
-                val storedOverrides = snapshot[KEY_SMART_STACK_OVERRIDES]
-                val migratedOverrides = if (storedOverrides.isNullOrBlank()) {
+                val hasStoredOverridesKey = snapshot.containsKey(KEY_SMART_STACK_OVERRIDES)
+                val storedOverrides = snapshot[KEY_SMART_STACK_OVERRIDES].orEmpty()
+                val migratedOverrides = if (!hasStoredOverridesKey) {
                     OrbitLog.runLogged(TAG, "migrateSmartStackOverrides") {
                         legacySmartStackOverridesMigration?.invoke()
                     }.getOrNull().orEmpty()
                 } else {
                     storedOverrides
                 }
-                if (storedOverrides.isNullOrBlank() && migratedOverrides.isNotBlank()) {
+                if (!hasStoredOverridesKey) {
                     pendingMigrations[KEY_SMART_STACK_OVERRIDES] = migratedOverrides
                 }
 
@@ -355,6 +380,12 @@ class OrbitStore internal constructor(
                     _smartCheckInState.value = decodedSmartCheckIn
                     _smartStackOverridesRaw.value = migratedOverrides
                     isHydrated = true
+                    while (pendingDeferred.isNotEmpty()) {
+                        val enc = pendingDeferred.removeFirst().invoke()
+                        if (enc != null) {
+                            writeQueue.trySend(WriteCommand.EncodeAndPersist(enc))
+                        }
+                    }
                 }
             } finally {
                 hydrated.complete(Unit)
@@ -362,19 +393,32 @@ class OrbitStore internal constructor(
         }
     }
 
-    private fun encodeNotesSplit(allNotes: List<QuickNote>): Map<String, String> {
+    private fun encodeNotesSplit(
+        allNotes: List<QuickNote>,
+        privateNotesChanged: Boolean
+    ): Map<String, String> {
         val publicNotes = allNotes.filterNot { it.isPrivate }
-        val privateNotes = allNotes.filter { it.isPrivate }
-        val encPrivate = if (privateNotes.isEmpty()) {
-            ""
-        } else {
-            val serialized = json.encodeToString(privateNotes)
-            OrbitLog.runLogged(TAG, "encryptPrivateNotes") { vaultCipher.encrypt(serialized) }.getOrNull().orEmpty()
+        val entries = LinkedHashMap<String, String>(2)
+        entries[KEY_NOTES] = json.encodeToString(publicNotes)
+        if (!privateNotesChanged) {
+            return entries
         }
-        return mapOf(
-            KEY_NOTES to json.encodeToString(publicNotes),
-            KEY_PRIVATE_NOTES_ENC to encPrivate
-        )
+        val privateNotes = allNotes.filter { it.isPrivate }
+        if (privateNotes.isEmpty()) {
+            if (!vaultDecryptFailed) {
+                entries[KEY_PRIVATE_NOTES_ENC] = ""
+            }
+            return entries
+        }
+        val serialized = json.encodeToString(privateNotes)
+        val encrypted = OrbitLog.runLogged(TAG, "encryptPrivateNotes") {
+            vaultCipher.encrypt(serialized)
+        }.getOrNull()
+        if (encrypted != null) {
+            vaultDecryptFailed = false
+            entries[KEY_PRIVATE_NOTES_ENC] = encrypted
+        }
+        return entries
     }
 
     fun setSmartStackOverridesRaw(serialized: String) {
@@ -393,7 +437,9 @@ class OrbitStore internal constructor(
 
     fun updatePrefs(transform: (OrbitPrefs) -> OrbitPrefs) {
         mutateAndPersist {
-            val updated = transform(_prefs.value)
+            val prev = _prefs.value
+            val updated = transform(prev)
+            if (updated == prev) return@mutateAndPersist null
             _prefs.value = updated
             OrbitUi.hapticsEnabled = updated.hapticsEnabled
             OrbitUi.blurEnabled = updated.blurEnabled
@@ -476,8 +522,21 @@ class OrbitStore internal constructor(
     ) {
         val id = key.storageKey
         mutateAndPersist {
-            val nextCounts = HashMap(_launchCounts.value)
-            nextCounts[id] = (nextCounts[id] ?: 0) + 1
+            val rawCounts = HashMap(_launchCounts.value)
+            rawCounts[id] = (rawCounts[id] ?: 0) + 1
+            val nextCounts: Map<String, Int> = if (rawCounts.size > 240) {
+                val trimmed = LinkedHashMap<String, Int>(200)
+                val keepTop = rawCounts.entries
+                    .sortedByDescending { it.value }
+                    .take(200)
+                for ((k, v) in keepTop) trimmed[k] = v
+                if (id !in trimmed) {
+                    trimmed[id] = rawCounts[id] ?: 1
+                }
+                trimmed
+            } else {
+                rawCounts
+            }
             _launchCounts.value = nextCounts
 
             val nextRecents = buildList(20) {
@@ -532,7 +591,7 @@ class OrbitStore internal constructor(
         mutateAndPersist {
             val updated = listOf(note) + _notes.value
             _notes.value = updated
-            { encodeNotesSplit(updated) }
+            { encodeNotesSplit(updated, privateNotesChanged = isPrivate) }
         }
     }
 
@@ -555,8 +614,10 @@ class OrbitStore internal constructor(
         if (formatted.isEmpty() && cleanAttachments.isEmpty()) return
         mutateAndPersist {
             var removedAttachments: List<String> = emptyList()
+            var privateChanged = false
             val updated = _notes.value.map { existing ->
                 if (existing.id == id) {
+                    privateChanged = existing.isPrivate
                     removedAttachments = existing.attachmentPaths.filterNot { it in cleanAttachments }
                     existing.copy(
                         text = formatted,
@@ -572,17 +633,23 @@ class OrbitStore internal constructor(
             if (removedAttachments.isNotEmpty()) {
                 scope.launch { onDeleteAttachments?.invoke(removedAttachments) }
             }
-            { encodeNotesSplit(updated) }
+            { encodeNotesSplit(updated, privateNotesChanged = privateChanged) }
         }
     }
 
     fun toggleNoteDone(id: String) {
         mutateAndPersist {
+            var privateChanged = false
             val updated = _notes.value.map {
-                if (it.id == id) it.copy(done = !it.done) else it
+                if (it.id == id) {
+                    privateChanged = it.isPrivate
+                    it.copy(done = !it.done)
+                } else {
+                    it
+                }
             }
             _notes.value = updated
-            { encodeNotesSplit(updated) }
+            { encodeNotesSplit(updated, privateNotesChanged = privateChanged) }
         }
     }
 
@@ -598,7 +665,7 @@ class OrbitStore internal constructor(
                 }
             }
             _notes.value = updated
-            { encodeNotesSplit(updated) }
+            { encodeNotesSplit(updated, privateNotesChanged = target.isPrivate) }
         }
     }
 
@@ -616,7 +683,7 @@ class OrbitStore internal constructor(
                 }
             }
             _notes.value = updated
-            { encodeNotesSplit(updated) }
+            { encodeNotesSplit(updated, privateNotesChanged = false) }
         }
     }
 
@@ -633,21 +700,21 @@ class OrbitStore internal constructor(
                 }
             }
             _notes.value = updated
-            { encodeNotesSplit(updated) }
+            { encodeNotesSplit(updated, privateNotesChanged = true) }
         }
     }
 
     fun deleteNote(id: String) {
         mutateAndPersist {
-            val removedAttachments = _notes.value
-                .filter { it.id == id }
-                .flatMap { it.attachmentPaths }
+            val targetNotes = _notes.value.filter { it.id == id }
+            val privateChanged = targetNotes.any { it.isPrivate }
+            val removedAttachments = targetNotes.flatMap { it.attachmentPaths }
             val updated = _notes.value.filterNot { it.id == id }
             _notes.value = updated
             if (removedAttachments.isNotEmpty()) {
                 scope.launch { onDeleteAttachments?.invoke(removedAttachments) }
             }
-            { encodeNotesSplit(updated) }
+            { encodeNotesSplit(updated, privateNotesChanged = privateChanged) }
         }
     }
 
@@ -714,17 +781,24 @@ class OrbitStore internal constructor(
         includePrivateVault: Boolean = false,
         widgetProviderResolver: ((Int) -> WidgetProviderBackup?)? = defaultWidgetProviderResolver
     ): String {
-        return synchronized(stateLock) {
-            OrbitBackupManager.encodeBackup(
+        val (prefs, layout, notes, snippets, placeCards) = synchronized(stateLock) {
+            BackupSnapshot(
                 prefs = _prefs.value,
                 layout = _layout.value,
                 notes = _notes.value,
                 snippets = _snippets.value,
-                includePrivateVault = includePrivateVault,
-                placeCards = _placeCards.value,
-                widgetProviderResolver = widgetProviderResolver
+                placeCards = _placeCards.value
             )
         }
+        return OrbitBackupManager.encodeBackup(
+            prefs = prefs,
+            layout = layout,
+            notes = notes,
+            snippets = snippets,
+            includePrivateVault = includePrivateVault,
+            placeCards = placeCards,
+            widgetProviderResolver = widgetProviderResolver
+        )
     }
 
     fun exportEncryptedBackupJson(
@@ -733,20 +807,35 @@ class OrbitStore internal constructor(
         iterations: Int = BackupCrypto.DEFAULT_ITERATIONS,
         widgetProviderResolver: ((Int) -> WidgetProviderBackup?)? = defaultWidgetProviderResolver
     ): String {
-        return synchronized(stateLock) {
-            OrbitBackupManager.encodeEncryptedBackup(
+        val (prefs, layout, notes, snippets, placeCards) = synchronized(stateLock) {
+            BackupSnapshot(
                 prefs = _prefs.value,
                 layout = _layout.value,
                 notes = _notes.value,
                 snippets = _snippets.value,
-                passphrase = passphrase,
-                includePrivateVault = includePrivateVault,
-                placeCards = _placeCards.value,
-                iterations = iterations,
-                widgetProviderResolver = widgetProviderResolver
+                placeCards = _placeCards.value
             )
         }
+        return OrbitBackupManager.encodeEncryptedBackup(
+            prefs = prefs,
+            layout = layout,
+            notes = notes,
+            snippets = snippets,
+            passphrase = passphrase,
+            includePrivateVault = includePrivateVault,
+            placeCards = placeCards,
+            iterations = iterations,
+            widgetProviderResolver = widgetProviderResolver
+        )
     }
+
+    private data class BackupSnapshot(
+        val prefs: OrbitPrefs,
+        val layout: OrbitLayout,
+        val notes: List<QuickNote>,
+        val snippets: List<TextSnippet>,
+        val placeCards: List<InstantPlaceCard>
+    )
 
     fun upsertCustomBang(bang: CustomAppBang) {
         val cleanPrefix = bang.prefix.trim().removePrefix("!").lowercase(java.util.Locale.US)
@@ -937,7 +1026,8 @@ class OrbitStore internal constructor(
                 }
             )
             val existingPrivateNotes = _notes.value.filter { it.isPrivate }
-            val mergedNotes = if (payload.notes.none { it.isPrivate } && existingPrivateNotes.isNotEmpty()) {
+            val payloadHasPrivate = payload.notes.any { it.isPrivate }
+            val mergedNotes = if (!payloadHasPrivate && existingPrivateNotes.isNotEmpty()) {
                 payload.notes + existingPrivateNotes
             } else {
                 payload.notes
@@ -957,7 +1047,7 @@ class OrbitStore internal constructor(
                 buildMap {
                     put(KEY_PREFS, json.encodeToString(mergedPrefs))
                     put(KEY_LAYOUT, json.encodeToString(sanitizedLayout))
-                    putAll(encodeNotesSplit(mergedNotes))
+                    putAll(encodeNotesSplit(mergedNotes, privateNotesChanged = payloadHasPrivate))
                     put(KEY_SNIPPETS, json.encodeToString(payload.snippets))
                     put(KEY_PLACE_CARDS, json.encodeToString(safePlaceCards))
                     put(KEY_WEATHER_CACHE, "")
@@ -973,21 +1063,15 @@ class OrbitStore internal constructor(
         if (!loadStarted.get()) {
             loadAsync()
         }
-        var executedImmediately = false
-        val immediateEncoder: (() -> Map<String, String>)? = synchronized(stateLock) {
+        synchronized(stateLock) {
             if (isHydrated) {
-                executedImmediately = true
-                action()
+                val encoder = action()
+                if (encoder != null) {
+                    writeQueue.trySend(WriteCommand.EncodeAndPersist(encoder))
+                }
             } else {
-                null
+                pendingDeferred.addLast(action)
             }
-        }
-        if (executedImmediately) {
-            if (immediateEncoder != null) {
-                writeQueue.trySend(WriteCommand.EncodeAndPersist(immediateEncoder))
-            }
-        } else {
-            writeQueue.trySend(WriteCommand.DeferredMutation(action))
         }
     }
 }

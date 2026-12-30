@@ -35,8 +35,10 @@ class ScreenshotWatcher(
 ) {
     private val appContext = context.applicationContext
     private val powerManager = appContext.getSystemService(PowerManager::class.java)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val handledIds = LinkedHashSet<Long>(32)
+    @Volatile private var legacyChannelDeleted = false
 
     @Volatile
     private var registered = false
@@ -55,6 +57,8 @@ class ScreenshotWatcher(
             if (powerManager?.isInteractive == false) return
             if (!prefsProvider().screenshotActionsEnabled) return
             if (!ScreenshotHelper.hasScreenshotPermissions(appContext)) return
+            pendingRetryJob?.cancel()
+            pendingRetryJob = null
             val targetUri = synchronized(this@ScreenshotWatcher) {
                 if (pendingInspectJob?.isActive == true) {
                     if (uri == null || burstUri == null || uri != burstUri) {
@@ -159,11 +163,7 @@ class ScreenshotWatcher(
         } else {
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         }
-        val sortOrder = if (queryUri == MediaStore.Images.Media.EXTERNAL_CONTENT_URI) {
-            "${MediaStore.Images.Media.DATE_ADDED} DESC"
-        } else {
-            null
-        }
+        val isCollectionQuery = queryUri == MediaStore.Images.Media.EXTERNAL_CONTENT_URI
 
         val nowSec = System.currentTimeMillis() / 1000L
         var foundId = -1L
@@ -171,26 +171,50 @@ class ScreenshotWatcher(
         var pendingNeedsRetry = false
 
         runCatching {
-            resolver.query(queryUri, projection, null, null, sortOrder)?.use { cursor ->
-                val idxId = cursor.getColumnIndex(MediaStore.Images.Media._ID)
-                val idxName = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
-                val idxPath = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
-                val idxBucket = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-                val idxPending = cursor.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
-                val idxAdded = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
-                val idxModified = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+            val cursor = if (isCollectionQuery) {
+                val queryArgs = android.os.Bundle().apply {
+                    putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, 5)
+                    putString(
+                        android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+                        "${MediaStore.Images.Media.DATE_ADDED} >= ?"
+                    )
+                    putStringArray(
+                        android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                        arrayOf((nowSec - 120L).toString())
+                    )
+                    putStringArray(
+                        android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                        arrayOf(MediaStore.Images.Media.DATE_ADDED)
+                    )
+                    putInt(
+                        android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION,
+                        android.content.ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
+                    )
+                }
+                resolver.query(queryUri, projection, queryArgs, null)
+            } else {
+                resolver.query(queryUri, projection, null, null, null)
+            }
+            cursor?.use { c ->
+                val idxId = c.getColumnIndex(MediaStore.Images.Media._ID)
+                val idxName = c.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+                val idxPath = c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                val idxBucket = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                val idxPending = c.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
+                val idxAdded = c.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                val idxModified = c.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
 
-                val maxRows = if (sortOrder != null) 5 else 1
+                val maxRows = if (isCollectionQuery) 5 else 1
                 var checked = 0
-                while (cursor.moveToNext() && checked < maxRows) {
+                while (c.moveToNext() && checked < maxRows) {
                     checked++
-                    val id = if (idxId >= 0) cursor.getLong(idxId) else continue
-                    val name = if (idxName >= 0) cursor.getString(idxName) else null
-                    val relPath = if (idxPath >= 0) cursor.getString(idxPath) else null
-                    val bucket = if (idxBucket >= 0) cursor.getString(idxBucket) else null
-                    val pending = if (idxPending >= 0) cursor.getInt(idxPending) else 0
-                    val addedSec = if (idxAdded >= 0) cursor.getLong(idxAdded) else 0L
-                    val modifiedSec = if (idxModified >= 0) cursor.getLong(idxModified) else 0L
+                    val id = if (idxId >= 0) c.getLong(idxId) else continue
+                    val name = if (idxName >= 0) c.getString(idxName) else null
+                    val relPath = if (idxPath >= 0) c.getString(idxPath) else null
+                    val bucket = if (idxBucket >= 0) c.getString(idxBucket) else null
+                    val pending = if (idxPending >= 0) c.getInt(idxPending) else 0
+                    val addedSec = if (idxAdded >= 0) c.getLong(idxAdded) else 0L
+                    val modifiedSec = if (idxModified >= 0) c.getLong(idxModified) else 0L
 
                     if (!ScreenshotHelper.isScreenshotMetadata(relPath, bucket, name)) continue
                     if (pending != 0) {
@@ -296,7 +320,10 @@ class ScreenshotWatcher(
     }
 
     private fun ensureChannel(nm: NotificationManager) {
-        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
+        if (!legacyChannelDeleted) {
+            legacyChannelDeleted = true
+            runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
+        }
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
