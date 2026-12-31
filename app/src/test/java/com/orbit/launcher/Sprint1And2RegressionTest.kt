@@ -1,6 +1,7 @@
 package com.orbit.launcher
 
 import android.animation.ValueAnimator
+import android.app.usage.UsageEvents
 import android.content.Context
 import android.view.View
 import androidx.dynamicanimation.animation.DynamicAnimation
@@ -24,6 +25,7 @@ import com.orbit.launcher.core.QuickNote
 import com.orbit.launcher.core.SmartAppPredictor
 import com.orbit.launcher.core.SpringPhysics
 import com.orbit.launcher.core.TimeBucket
+import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.core.VaultCipher
 import com.orbit.launcher.core.WorkspaceItem
 import com.orbit.launcher.mindful.CompulsiveCheckDetector
@@ -295,73 +297,43 @@ class Sprint1And2RegressionTest {
     }
 
     @Test
-    fun compulsiveCheckDetector_onScreenOffFlushesDurationAndStopsCounting() {
-        val detector = CompulsiveCheckDetector()
+    fun dailyTimelineAccumulator_closesOnScreenOffAppSwitchAndAttributesHostedGemini() {
+        val acc = UsageAccessSource.DailyTimelineAccumulator(mapGeminiToStandalonePackage = true)
         val t0 = java.util.Calendar.getInstance().apply {
             set(2026, java.util.Calendar.JUNE, 15, 8, 0, 0)
             set(java.util.Calendar.MILLISECOND, 0)
         }.timeInMillis
-        val target = "com.example.doomscroll"
 
-        // Start foreground session at t0 (local 08:00 so +10h stays same day)
-        detector.recordForeground(
-            newPackage = target,
-            nowMs = t0,
-            enabled = true,
-            orbitPackage = "com.orbit.launcher",
-            hiddenApps = emptySet(),
-            permanentMindfulPackages = emptySet(),
-            dailyLimitMinutes = 15
-        )
+        val google = UsageAccessSource.GOOGLE_APP_PACKAGE
+        val gemini = UsageAccessSource.GEMINI_APP_PACKAGE
+        val other = "com.example.reader"
 
-        // Screen turns off after 12 minutes -> flushes 12m (< 15m limit), clears active package
-        detector.onScreenOff(
-            nowMs = t0 + 12L * 60_000L,
-            enabled = true,
-            orbitPackage = "com.orbit.launcher",
-            hiddenApps = emptySet(),
-            permanentMindfulPackages = emptySet(),
-            dailyLimitMinutes = 15
-        )
-        assertNull(detector.activeReason(target, t0 + 12L * 60_000L))
+        // 1. Google Search resumes, then screen turns off 10m later (no PAUSED event) -> 10m total, 10h screen-off gap adds 0ms
+        acc.onEvent(UsageEvents.Event.ACTIVITY_RESUMED, google, "com.google.android.apps.search.googleapp.activity.GoogleAppActivity", t0)
+        acc.onEvent(UsageEvents.Event.SCREEN_NON_INTERACTIVE, "android", null, t0 + 10L * 60_000L)
 
-        // Screen stays off for 10 hours; resuming another app must NOT add screen-off time to `target`
-        detector.recordForeground(
-            newPackage = "com.example.other",
-            nowMs = t0 + 10L * 60L * 60_000L,
-            enabled = true,
-            orbitPackage = "com.orbit.launcher",
-            hiddenApps = emptySet(),
-            permanentMindfulPackages = emptySet(),
-            dailyLimitMinutes = 15
-        )
-        assertNull(
-            "Screen-off gap must not trip daily auto-mindful limit",
-            detector.activeReason(target, t0 + 10L * 60L * 60_000L)
-        )
+        // 2. 10 hours later, Google Search resumes without a subsequent PAUSED event, then `other` resumes 5m later -> Google gets +5m (not hours)
+        val tResume = t0 + 10L * 60L * 60_000L
+        acc.onEvent(UsageEvents.Event.ACTIVITY_RESUMED, google, "com.google.android.apps.search.googleapp.activity.GoogleAppActivity", tResume)
+        acc.onEvent(UsageEvents.Event.ACTIVITY_RESUMED, other, "com.example.reader.MainActivity", tResume + 5L * 60_000L)
+        acc.onEvent(UsageEvents.Event.KEYGUARD_SHOWN, "android", null, tResume + 9L * 60_000L)
 
-        // Spending 4 more active minutes pushes 12m + 4m = 16m >= 15m limit
-        detector.recordForeground(
-            newPackage = target,
-            nowMs = t0 + 10L * 60L * 60_000L + 1_000L,
-            enabled = true,
-            orbitPackage = "com.orbit.launcher",
-            hiddenApps = emptySet(),
-            permanentMindfulPackages = emptySet(),
-            dailyLimitMinutes = 15
+        // 3. Hosted Gemini activity inside Google Search attributes time to standalone Gemini, 0ms extra to Google Search
+        val tGemini = tResume + 20L * 60_000L
+        acc.onEvent(
+            UsageEvents.Event.ACTIVITY_RESUMED,
+            google,
+            "com.google.android.apps.search.assistant.surfaces.voice.robin.main.RobinMainActivity",
+            tGemini
         )
-        detector.onScreenOff(
-            nowMs = t0 + 10L * 60L * 60_000L + 241_000L,
-            enabled = true,
-            orbitPackage = "com.orbit.launcher",
-            hiddenApps = emptySet(),
-            permanentMindfulPackages = emptySet(),
-            dailyLimitMinutes = 15
-        )
-        assertNotNull(
-            "12m + 4m active time must trigger auto-mindful limit",
-            detector.activeReason(target, t0 + 10L * 60L * 60_000L + 242_000L)
-        )
+        acc.onEvent(UsageEvents.Event.SCREEN_NON_INTERACTIVE, "android", null, tGemini + 12L * 60_000L)
+
+        val result = acc.finish(nowMs = tGemini + 60L * 60_000L, isScreenInteractive = false)
+        assertEquals(15L * 60_000L, result[google]?.totalForegroundMs)
+        assertEquals(2, result[google]?.openCount)
+        assertEquals(4L * 60_000L, result[other]?.totalForegroundMs)
+        assertEquals(12L * 60_000L, result[gemini]?.totalForegroundMs)
+        assertEquals(1, result[gemini]?.openCount)
     }
 
     @Test

@@ -93,7 +93,7 @@ class MindfulTimeUpOverlay(context: Context) {
         appLabel = appLabel,
         badgeText = "MINDFUL CHECK-IN",
         titleText = "${durationMinutes}m up in $appLabel",
-        subtitleText = "Take a breath — what would you like to do?",
+        subtitleText = "Take a breath — Keep using stays open until you leave $appLabel",
         primaryLabel = "Close & Go Home",
         showBreathBar = false,
         backAction = onKeepUsing,
@@ -108,25 +108,67 @@ class MindfulTimeUpOverlay(context: Context) {
     fun showPauseCheckIn(
         packageName: String,
         appLabel: String,
+        reason: MindfulPauseReason = MindfulPauseReason.Manual(false),
+        dailyUsageSummary: String? = null,
         onStayFocused: () -> Unit,
         onOpenTimed: (Int) -> Unit,
-        onOpenOnce: () -> Unit
-    ): Boolean = showInternal(
-        packageName = packageName,
-        appLabel = appLabel,
-        badgeText = "MINDFUL PAUSE",
-        titleText = "Pause before $appLabel",
-        subtitleText = "Take a 2-second breath — is opening this intentional?",
-        primaryLabel = "Stay Focused",
-        showBreathBar = true,
-        backAction = onStayFocused,
-        onPrimary = onStayFocused,
-        choices = listOf(
-            "Open 5m" to { onOpenTimed(5) },
-            "Open 15m" to { onOpenTimed(15) },
-            "Just once" to onOpenOnce
+        onOpenOnce: (() -> Unit)? = null,
+        onIgnoreToday: (() -> Unit)? = null,
+        onNeverAutoPause: (() -> Unit)? = null
+    ): Boolean = when (reason) {
+        is MindfulPauseReason.Manual -> {
+            val strict = reason.strictMode
+            showInternal(
+                packageName = packageName,
+                appLabel = appLabel,
+                badgeText = "MINDFUL PAUSE",
+                titleText = "Pause before $appLabel",
+                subtitleText = if (strict) {
+                    "Night Wind-Down is active — take a slower breath before opening."
+                } else {
+                    "Take a 2-second breath — is opening this intentional?"
+                },
+                dailyUsageSummary = dailyUsageSummary,
+                primaryLabel = "Stay Focused",
+                showBreathBar = true,
+                breathDurationMs = if (strict) STRICT_BREATH_DURATION_MS else BREATH_DURATION_MS,
+                backAction = onStayFocused,
+                onPrimary = onStayFocused,
+                choices = buildList {
+                    add("Open 5m" to { onOpenTimed(5) })
+                    add("Open 15m" to { onOpenTimed(15) })
+                    if (!strict && onOpenOnce != null) {
+                        add("Just once" to onOpenOnce)
+                    }
+                },
+                footerAction = null
+            )
+        }
+        is MindfulPauseReason.DailyLimit -> showInternal(
+            packageName = packageName,
+            appLabel = appLabel,
+            badgeText = "DAILY LIMIT REACHED",
+            titleText = "Pause before $appLabel",
+            subtitleText = CompulsiveCheckDetector.formatOverLimitReason(
+                spentMinutes = reason.spentMinutes,
+                limitMinutes = reason.limitMinutes
+            ),
+            dailyUsageSummary = dailyUsageSummary,
+            primaryLabel = "Stay Focused",
+            showBreathBar = true,
+            breathDurationMs = BREATH_DURATION_MS,
+            backAction = onStayFocused,
+            onPrimary = onStayFocused,
+            choices = buildList {
+                add("Open 5m" to { onOpenTimed(5) })
+                add("Open 15m" to { onOpenTimed(15) })
+                if (onIgnoreToday != null) {
+                    add("Ignore today" to onIgnoreToday)
+                }
+            },
+            footerAction = onNeverAutoPause?.let { "Never auto-pause $appLabel" to it }
         )
-    )
+    }
 
     private fun showInternal(
         packageName: String,
@@ -134,11 +176,14 @@ class MindfulTimeUpOverlay(context: Context) {
         badgeText: String,
         titleText: String,
         subtitleText: String,
+        dailyUsageSummary: String? = null,
         primaryLabel: String,
         showBreathBar: Boolean,
+        breathDurationMs: Long = BREATH_DURATION_MS,
         backAction: () -> Unit,
         onPrimary: () -> Unit,
-        choices: List<Pair<String, () -> Unit>>
+        choices: List<Pair<String, () -> Unit>>,
+        footerAction: Pair<String, () -> Unit>? = null
     ): Boolean {
         if (!Settings.canDrawOverlays(appContext) || windowManager == null) {
             return false
@@ -246,6 +291,27 @@ class MindfulTimeUpOverlay(context: Context) {
         card.addView(titleView)
         card.addView(subtitleView)
 
+        if (!dailyUsageSummary.isNullOrBlank()) {
+            val usageBadgeView = TextView(themedCtx).apply {
+                text = dailyUsageSummary
+                textSize = 12f
+                gravity = Gravity.CENTER
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setTextColor(palette.onPrimaryContainer)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(palette.primaryContainer)
+                }
+            }
+            card.addView(usageBadgeView, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            })
+        }
+
         var breathTrack: FrameLayout? = null
         var breathFill: View? = null
         if (showBreathBar) {
@@ -300,7 +366,7 @@ class MindfulTimeUpOverlay(context: Context) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val choiceButtons = ArrayList<TextView>(choices.size)
+        val gatedButtons = ArrayList<TextView>(choices.size + 1)
         choices.forEachIndexed { idx, (label, action) ->
             val btn = TextView(themedCtx).apply {
                 text = label
@@ -320,7 +386,7 @@ class MindfulTimeUpOverlay(context: Context) {
                     dismiss(immediate = false) { action() }
                 }
             }
-            choiceButtons += btn
+            gatedButtons += btn
             choiceRow.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (idx < choices.lastIndex) marginEnd = dp(8)
             })
@@ -329,6 +395,34 @@ class MindfulTimeUpOverlay(context: Context) {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ))
+
+        if (footerAction != null) {
+            val footerBtn = TextView(themedCtx).apply {
+                text = footerAction.first
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = OrbitUi.rippleCard(0x00000000, dp(14).toFloat(), palette)
+                setTextColor(palette.primary)
+                if (showBreathBar) {
+                    isEnabled = false
+                    alpha = 0.42f
+                }
+                setOnClickListener {
+                    OrbitUi.haptic(this, HapticPreset.TAP)
+                    dismiss(immediate = false) { footerAction.second() }
+                }
+            }
+            gatedButtons += footerBtn
+            card.addView(footerBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            })
+        }
 
         val screenW = themedCtx.resources.displayMetrics.widthPixels
         val maxCardW = dp(440)
@@ -401,7 +495,7 @@ class MindfulTimeUpOverlay(context: Context) {
             breathAnimator?.cancel()
             var actionsUnlocked = false
             breathAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = BREATH_DURATION_MS
+                duration = breathDurationMs
                 interpolator = DecelerateInterpolator()
                 addUpdateListener { anim ->
                     val frac = anim.animatedValue as Float
@@ -414,7 +508,7 @@ class MindfulTimeUpOverlay(context: Context) {
                     }
                     if (!actionsUnlocked && frac >= 0.85f) {
                         actionsUnlocked = true
-                        choiceButtons.forEach { btn ->
+                        gatedButtons.forEach { btn ->
                             btn.isEnabled = true
                             btn.alpha = 1f
                         }
@@ -512,5 +606,6 @@ class MindfulTimeUpOverlay(context: Context) {
     companion object {
         private const val BLUR_BEHIND_RADIUS_PX = 64
         private const val BREATH_DURATION_MS = 2_200L
+        private const val STRICT_BREATH_DURATION_MS = 3_200L
     }
 }

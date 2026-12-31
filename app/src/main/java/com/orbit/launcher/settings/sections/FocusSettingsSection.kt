@@ -21,6 +21,7 @@ import com.orbit.launcher.R
 import com.orbit.launcher.SettingsSystemHelper
 import com.orbit.launcher.core.AccentPaletteMode
 import com.orbit.launcher.core.AppKey
+import com.orbit.launcher.core.AutoMindfulScope
 import com.orbit.launcher.core.BlurStyle
 import com.orbit.launcher.core.FocusModeFilter
 import com.orbit.launcher.core.HapticIntensity
@@ -114,13 +115,14 @@ internal class FocusSettingsSection(private val host: SettingsHost) {
             com.orbit.launcher.mindful.CompulsiveCheckDetector.MAX_DAILY_LIMIT_MINUTES
         )
         val limitLabel = com.orbit.launcher.mindful.CompulsiveCheckDetector.formatMinutes(effectiveLimit)
+        val scopeLabel = prefs.autoMindfulScope.displayLabel
         ui.addSwitch(
             iconRes = R.drawable.ic_shield,
             title = ctx.getString(R.string.settings_smart_auto_mindful),
             subtitle = if (usageGranted) {
-                "Auto-pause any app once you spend $limitLabel+ in it today (excludes utilities & Maps)"
+                "Auto-pause $scopeLabel after $limitLabel+ spent today (excludes utilities, Search & Maps)"
             } else {
-                "Auto-pause apps after $limitLabel+ spent in one app today — needs Usage Access"
+                "Auto-pause $scopeLabel after $limitLabel+ today — needs Usage Access"
             },
             checked = prefs.compulsiveCheckGuardEnabled,
             pos = OrbitUi.SegmentPos.MIDDLE,
@@ -135,6 +137,27 @@ internal class FocusSettingsSection(private val host: SettingsHost) {
             if (on && !UsageAccessSource.hasPermission(ctx)) {
                 UsageAccessSource.openSettings(ctx)
             }
+            host.rebuildUi()
+        }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_tune,
+            title = "Auto-Mindful Scope",
+            subtitle = if (prefs.autoMindfulScope == AutoMindfulScope.DISTRACTION_APPS) {
+                "Applies to Social, Video & Games apps only"
+            } else {
+                "Applies to all non-utility apps (excludes Search, Maps & system tools)"
+            },
+            chipText = scopeLabel,
+            chipAccent = prefs.compulsiveCheckGuardEnabled,
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            itemId = "focus_auto_mindful_scope"
+        ) {
+            val next = if (graph.store.prefs.value.autoMindfulScope == AutoMindfulScope.DISTRACTION_APPS) {
+                AutoMindfulScope.ALL_NON_UTILITY
+            } else {
+                AutoMindfulScope.DISTRACTION_APPS
+            }
+            graph.store.updatePrefs { it.copy(autoMindfulScope = next) }
             host.rebuildUi()
         }
         ui.addActionRow(
@@ -158,12 +181,39 @@ internal class FocusSettingsSection(private val host: SettingsHost) {
             graph.store.updatePrefs { it.copy(autoMindfulDailyLimitMinutes = next) }
             host.rebuildUi()
         }
+        ui.addActionRow(
+            iconRes = R.drawable.ic_shield,
+            title = "Auto-Mindful Exempt Apps (${prefs.autoMindfulExemptPackages.size})",
+            subtitle = "Apps that will never trigger automatic daily-limit pauses",
+            chipText = ctx.getString(R.string.settings_choose),
+            chipAccent = false,
+            pos = OrbitUi.SegmentPos.MIDDLE,
+            itemId = "focus_auto_mindful_exempt"
+        ) {
+            val allApps = graph.catalog.snapshot.value.apps
+            val preselected = allApps.filter { it.key.packageName in prefs.autoMindfulExemptPackages }
+                .mapTo(LinkedHashSet()) { it.key }
+            AppPickerSheet.show(
+                context = ctx,
+                title = "Auto-Mindful Exempt Apps",
+                actionLabel = "Save",
+                apps = allApps,
+                iconPipeline = graph.iconPipeline,
+                showTitleInput = false,
+                preselectedKeys = preselected,
+                allowEmptyConfirm = true
+            ) { _, picked ->
+                val pkgs = picked.mapTo(HashSet()) { it.packageName }
+                graph.store.updatePrefs { it.copy(autoMindfulExemptPackages = pkgs) }
+                host.rebuildUi()
+            }
+        }
         val overlayOn = Settings.canDrawOverlays(ctx)
         ui.addActionRow(
             iconRes = R.drawable.ic_shield,
             title = ctx.getString(R.string.settings_blurred_in_app_mindful_check_in),
             subtitle = if (overlayOn) {
-                "Active — blurs timed apps when time's up & catches deep links/Recents (60s away reset)"
+                "Active — blurs timed apps when time's up & catches deep links/Recents"
             } else {
                 "Enable 'Display over other apps' to blur apps on time's up & deep links instead of notifying"
             },

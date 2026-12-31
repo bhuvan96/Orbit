@@ -1393,6 +1393,20 @@ class LauncherActivity : AppCompatActivity() {
             }
             graph.appLauncher.launch(entry, anchor)
         }
+        mindfulPauseOverlay.onIgnoreToday = { entry, anchor ->
+            graph.compulsiveCheckDetector.ignoreForToday(entry.key.packageName)
+            Toast.makeText(this, "${entry.label} ignored for today", Toast.LENGTH_SHORT).show()
+            graph.appLauncher.launch(entry, anchor)
+        }
+        mindfulPauseOverlay.onNeverAutoPause = { entry, anchor ->
+            val pkg = entry.key.packageName
+            graph.compulsiveCheckDetector.clearForPackage(pkg)
+            graph.store.updatePrefs { p ->
+                p.copy(autoMindfulExemptPackages = p.autoMindfulExemptPackages + pkg)
+            }
+            Toast.makeText(this, "${entry.label} won't auto-pause", Toast.LENGTH_SHORT).show()
+            graph.appLauncher.launch(entry, anchor)
+        }
 
         popupWidgetOverlay.onChangeWidget = { storageKey ->
             val entry = AppKey.parse(storageKey)?.let { graph.catalog.find(it) }

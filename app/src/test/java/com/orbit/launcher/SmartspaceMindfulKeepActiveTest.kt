@@ -348,18 +348,12 @@ class SmartspaceMindfulKeepActiveTest {
     }
 
     @Test
-    fun mindfulTimerPolicyAwayResetAndForegroundInterception() {
+    fun mindfulTimerPolicyFullDurationAndForegroundInterception() {
         val now = 1_700_000_000_000L
         val orbitPkg = "com.orbit.launcher"
         val igPkg = "com.instagram.android"
         val threadsPkg = "com.instagram.barcelona"
         val mindful = setOf(igPkg, threadsPkg)
-
-        // 1. 60-second away grace boundary
-        assertFalse(MindfulTimerPolicy.isAwayGraceExpired(leftAtMs = 0L, nowMs = now))
-        assertFalse(MindfulTimerPolicy.isAwayGraceExpired(leftAtMs = now - 59_999L, nowMs = now))
-        assertTrue(MindfulTimerPolicy.isAwayGraceExpired(leftAtMs = now - 60_000L, nowMs = now))
-        assertTrue(MindfulTimerPolicy.isAwayGraceExpired(leftAtMs = now - 120_000L, nowMs = now))
 
         val igSession = MindfulTimerSession(
             packageName = igPkg,
@@ -369,32 +363,26 @@ class SmartspaceMindfulKeepActiveTest {
             expiresAtMs = now + 180_000L
         )
 
-        // 2. Deep-linking from Instagram to Threads -> Threads is mindful with no active session/pass -> intercept!
+        // 1. Deep-linking from Instagram to Threads -> Threads is mindful with no active session/pass -> intercept!
         assertTrue(
             MindfulTimerPolicy.shouldInterceptForegroundApp(
                 foregroundPackage = threadsPkg,
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful,
                 activeSession = igSession,
-                sessionLeftAtMs = now,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
                 nowMs = now
             )
         )
 
-        // 3. Non-mindful app or Orbit itself -> never intercept
+        // 2. Non-mindful app or Orbit itself -> never intercept
         assertFalse(
             MindfulTimerPolicy.shouldInterceptForegroundApp(
                 foregroundPackage = "com.google.android.gm",
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful,
                 activeSession = igSession,
-                sessionLeftAtMs = now,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
                 nowMs = now
@@ -406,60 +394,49 @@ class SmartspaceMindfulKeepActiveTest {
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful,
                 activeSession = null,
-                sessionLeftAtMs = 0L,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
                 nowMs = now
             )
         )
 
-        // 4. Returning to Instagram after < 60s away -> smoothly resume remaining timer (no re-prompt)
+        // 3. Returning to Instagram while timed session is still unexpired -> no re-prompt (no 60s away-reset!)
         assertFalse(
             MindfulTimerPolicy.shouldInterceptForegroundApp(
                 foregroundPackage = igPkg,
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful,
                 activeSession = igSession,
-                sessionLeftAtMs = now - 30_000L,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
-                nowMs = now
+                nowMs = now + 120_000L
             )
         )
 
-        // 5. Returning to Instagram after >= 60s away -> session expired via away cooldown -> fresh Mindful Pause!
+        // 4. Once timed session expires -> fresh Mindful Pause!
         assertTrue(
             MindfulTimerPolicy.shouldInterceptForegroundApp(
                 foregroundPackage = igPkg,
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful,
                 activeSession = igSession,
-                sessionLeftAtMs = now - 60_000L,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
-                nowMs = now
+                nowMs = igSession.expiresAtMs
             )
         )
 
-        // 6. Active "Just once" / "Keep using" untimed pass -> allowed while away < 60s, re-prompts once >= 60s away
+        // 5. Active "Just once" / "Keep using" single-visit pass -> allowed while present, re-prompts once cleared
         assertFalse(
             MindfulTimerPolicy.shouldInterceptForegroundApp(
                 foregroundPackage = igPkg,
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful,
                 activeSession = null,
-                sessionLeftAtMs = 0L,
-                untimedPassPackage = igPkg,
-                untimedPassLeftAtMs = now - 25_000L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
-                nowMs = now
+                nowMs = now,
+                oneTimePassPackage = igPkg
             )
         )
         assertTrue(
@@ -468,41 +445,33 @@ class SmartspaceMindfulKeepActiveTest {
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful,
                 activeSession = null,
-                sessionLeftAtMs = 0L,
-                untimedPassPackage = igPkg,
-                untimedPassLeftAtMs = now - 65_000L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
-                nowMs = now
+                nowMs = now,
+                oneTimePassPackage = null
             )
         )
 
-        // 7. Keep-Active target app is never interrupted by Mindful Pause
+        // 6. Keep-Active target app is never interrupted by Mindful Pause
         assertFalse(
             MindfulTimerPolicy.shouldInterceptForegroundApp(
                 foregroundPackage = threadsPkg,
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful,
                 activeSession = null,
-                sessionLeftAtMs = 0L,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = threadsPkg,
                 canDrawOverlays = true,
                 nowMs = now
             )
         )
 
-        // 8b. Stock system launcher / Recents overview -> never intercepted by Mindful Pause
+        // 7. Stock system launcher / Recents overview -> never intercepted by Mindful Pause
         assertFalse(
             MindfulTimerPolicy.shouldInterceptForegroundApp(
                 foregroundPackage = "com.google.android.apps.nexuslauncher",
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful + "com.google.android.apps.nexuslauncher",
                 activeSession = null,
-                sessionLeftAtMs = 0L,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
                 nowMs = now
@@ -516,9 +485,6 @@ class SmartspaceMindfulKeepActiveTest {
                 orbitPackage = orbitPkg,
                 mindfulPackages = mindful,
                 activeSession = null,
-                sessionLeftAtMs = 0L,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = null,
                 canDrawOverlays = false,
                 nowMs = now

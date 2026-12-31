@@ -286,6 +286,12 @@ object OrbitBackupManager {
                 .filter { it.isNotEmpty() }
                 .take(MAX_PREF_COLLECTION_ITEMS)
                 .toSet(),
+            autoMindfulExemptPackages = decoded.prefs.autoMindfulExemptPackages
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(MAX_PREF_COLLECTION_ITEMS)
+                .toSet(),
             digestOnlyPackages = decoded.prefs.digestOnlyPackages
                 .asSequence()
                 .map { it.trim() }

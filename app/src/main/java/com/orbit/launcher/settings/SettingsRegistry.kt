@@ -416,10 +416,18 @@ object SettingsRegistry {
             id = "focus_auto_mindful",
             category = SettingsCategory.FOCUS_MINDFUL,
             title = "Smart Auto-Mindful",
-            subtitle = "Auto-pause any app once you spend too much time in it today",
+            subtitle = "Auto-pause Social, Video & Games (or all apps) after daily Usage Access limit",
             keywords = listOf("auto mindful", "smart mindful", "screen time", "daily limit", "doomscroll", "mindful", "compulsive"),
             tier = SettingTier.ADVANCED,
             quickToggle = SettingQuickToggle({ it.compulsiveCheckGuardEnabled }, { p, v -> p.copy(compulsiveCheckGuardEnabled = v) })
+        ),
+        SettingsSearchItem(
+            id = "focus_auto_mindful_scope",
+            category = SettingsCategory.FOCUS_MINDFUL,
+            title = "Auto-Mindful Scope",
+            subtitle = "Choose Social, Video & Games or All Non-Utility apps",
+            keywords = listOf("scope", "auto mindful", "social", "video", "games", "category"),
+            tier = SettingTier.ADVANCED
         ),
         SettingsSearchItem(
             id = "focus_auto_mindful_limit",
@@ -427,6 +435,14 @@ object SettingsRegistry {
             title = "Daily Single-App Limit",
             subtitle = "Choose how many minutes in one app today triggers Auto-Mindful",
             keywords = listOf("daily limit", "app limit", "screen time", "auto mindful", "minutes"),
+            tier = SettingTier.ADVANCED
+        ),
+        SettingsSearchItem(
+            id = "focus_auto_mindful_exempt",
+            category = SettingsCategory.FOCUS_MINDFUL,
+            title = "Auto-Mindful Exempt Apps",
+            subtitle = "Manage apps excluded from Smart Auto-Mindful pauses",
+            keywords = listOf("exempt", "never auto pause", "whitelist", "exclude", "auto mindful"),
             tier = SettingTier.ADVANCED
         ),
         SettingsSearchItem(

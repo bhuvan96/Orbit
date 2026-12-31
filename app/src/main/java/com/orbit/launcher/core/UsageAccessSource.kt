@@ -5,6 +5,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import java.util.Calendar
@@ -43,6 +44,7 @@ object UsageAccessSource {
     internal const val GEMINI_HANDOFF_WINDOW_MS = 2_500L
 
     internal const val TODAY_USAGE_CACHE_TTL_MS = 45_000L
+    internal const val MAX_SINGLE_SESSION_MS = 3L * 60L * 60_000L
     private const val MAX_CACHED_TODAY_PACKAGES = 256
     private const val RECENT_CACHE_TTL_MS = 3_000L
     private const val RECENT_EVENTS_LOOKBACK_MS = 2L * 60L * 60L * 1000L
@@ -145,6 +147,136 @@ object UsageAccessSource {
     }
 
     /**
+     * Single global foreground session timeline that closes the active session whenever another
+     * app resumes, the screen turns non-interactive, the keyguard appears, or the device shuts
+     * down. Attributes hosted Gemini activities inside Google Search back to standalone Gemini
+     * when installed so Search never inherits Gemini time.
+     */
+    internal class DailyTimelineAccumulator(
+        private val mapGeminiToStandalonePackage: Boolean
+    ) {
+        private var currentPkg: String? = null
+        private var currentActivity: String? = null
+        private var sessionStartMs: Long = 0L
+        private var inGeminiHostedSession: Boolean = false
+        private var lastBardResumedMs: Long = 0L
+        private val totalMsByPkg = HashMap<String, Long>(32)
+        private val opensByPkg = HashMap<String, Int>(32)
+
+        fun onEvent(
+            eventType: Int,
+            packageName: String?,
+            className: String?,
+            timeStamp: Long
+        ) {
+            if (timeStamp <= 0L) return
+            when (eventType) {
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN,
+                UsageEvents.Event.DEVICE_SHUTDOWN -> {
+                    closeActiveSession(timeStamp)
+                    inGeminiHostedSession = false
+                }
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    val pkg = packageName?.trim().orEmpty()
+                    if (pkg.isEmpty()) return
+                    val effPkg = resolveEffectiveResumePackage(pkg, className, timeStamp)
+                    if (effPkg == currentPkg && sessionStartMs > 0L) {
+                        currentActivity = className.orEmpty()
+                        return
+                    }
+                    closeActiveSession(timeStamp)
+                    currentPkg = effPkg
+                    currentActivity = className.orEmpty()
+                    sessionStartMs = timeStamp
+                    opensByPkg[effPkg] = (opensByPkg[effPkg] ?: 0) + 1
+                    totalMsByPkg.putIfAbsent(effPkg, 0L)
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val pkg = packageName?.trim().orEmpty()
+                    if (pkg.isEmpty()) return
+                    val closePkg = if (
+                        pkg == GOOGLE_APP_PACKAGE &&
+                        mapGeminiToStandalonePackage &&
+                        currentPkg == GEMINI_APP_PACKAGE &&
+                        (isHostedGeminiActivity(className) || (!isExplicitGoogleSearchActivity(className) && inGeminiHostedSession))
+                    ) {
+                        GEMINI_APP_PACKAGE
+                    } else {
+                        pkg
+                    }
+                    if (currentPkg == closePkg &&
+                        (currentActivity.isNullOrEmpty() || className.isNullOrEmpty() || currentActivity == className)
+                    ) {
+                        closeActiveSession(timeStamp)
+                    }
+                }
+            }
+        }
+
+        private fun resolveEffectiveResumePackage(
+            pkg: String,
+            className: String?,
+            timeStamp: Long
+        ): String {
+            if (pkg == GEMINI_APP_PACKAGE) {
+                inGeminiHostedSession = true
+                lastBardResumedMs = timeStamp
+                return GEMINI_APP_PACKAGE
+            }
+            if (pkg == GOOGLE_APP_PACKAGE) {
+                val explicitSearch = isExplicitGoogleSearchActivity(className)
+                val explicitGemini = isHostedGeminiActivity(className)
+                val fromTrampoline = !explicitSearch && (
+                    inGeminiHostedSession ||
+                        (lastBardResumedMs > 0L && (timeStamp - lastBardResumedMs) in 0L..GEMINI_HANDOFF_WINDOW_MS)
+                    )
+                if (explicitGemini || fromTrampoline) {
+                    inGeminiHostedSession = true
+                    return if (mapGeminiToStandalonePackage) GEMINI_APP_PACKAGE else GOOGLE_APP_PACKAGE
+                }
+                inGeminiHostedSession = false
+                return GOOGLE_APP_PACKAGE
+            }
+            inGeminiHostedSession = false
+            return pkg
+        }
+
+        private fun closeActiveSession(endTs: Long) {
+            val cur = currentPkg
+            if (cur != null && sessionStartMs > 0L && endTs > sessionStartMs) {
+                val duration = (endTs - sessionStartMs).coerceAtMost(MAX_SINGLE_SESSION_MS)
+                totalMsByPkg[cur] = (totalMsByPkg[cur] ?: 0L) + duration
+            }
+            currentPkg = null
+            currentActivity = null
+            sessionStartMs = 0L
+        }
+
+        fun finish(nowMs: Long, isScreenInteractive: Boolean = true): Map<String, AppDailyUsage> {
+            val cur = currentPkg
+            if (isScreenInteractive && cur != null && sessionStartMs > 0L && nowMs > sessionStartMs) {
+                val trailing = (nowMs - sessionStartMs).coerceAtMost(MAX_SINGLE_SESSION_MS)
+                totalMsByPkg[cur] = (totalMsByPkg[cur] ?: 0L) + trailing
+            }
+            currentPkg = null
+            currentActivity = null
+            sessionStartMs = 0L
+
+            val result = HashMap<String, AppDailyUsage>(totalMsByPkg.size.coerceAtLeast(16))
+            for ((pkg, ms) in totalMsByPkg) {
+                result[pkg] = AppDailyUsage(
+                    packageName = pkg,
+                    totalForegroundMs = ms.coerceAtLeast(0L),
+                    openCount = (opensByPkg[pkg] ?: 0).coerceAtLeast(0)
+                )
+            }
+            return result
+        }
+    }
+
+    /**
      * Returns today's cached [AppDailyUsage] for [packageName] when a snapshot from the same local
      * calendar day is fresh (within [TODAY_USAGE_CACHE_TTL_MS]), or `null` if expired/uninitialized.
      */
@@ -198,30 +330,31 @@ object UsageAccessSource {
         }
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return null
         val startOfDay = startOfLocalDayMs(nowMs)
+        val isInteractive = context.getSystemService(PowerManager::class.java)?.isInteractive ?: true
         return runCatching {
-            val byPkg = HashMap<String, DailyUsageAccumulator>(32)
+            val acc = DailyTimelineAccumulator(hasStandaloneGeminiPackage(context))
             val events = usm.queryEvents(startOfDay, nowMs)
             val event = UsageEvents.Event()
+            var eventsSeen = 0
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val eventType = event.eventType
                 if (eventType != UsageEvents.Event.ACTIVITY_RESUMED &&
                     eventType != UsageEvents.Event.ACTIVITY_PAUSED &&
-                    eventType != UsageEvents.Event.ACTIVITY_STOPPED
+                    eventType != UsageEvents.Event.ACTIVITY_STOPPED &&
+                    eventType != UsageEvents.Event.SCREEN_NON_INTERACTIVE &&
+                    eventType != UsageEvents.Event.KEYGUARD_SHOWN &&
+                    eventType != UsageEvents.Event.DEVICE_SHUTDOWN
                 ) continue
-                val pkg = event.packageName
-                if (pkg.isNullOrBlank()) continue
-                byPkg.getOrPut(pkg) { DailyUsageAccumulator() }
-                    .onEvent(eventType, event.className, event.timeStamp)
+                eventsSeen++
+                acc.onEvent(eventType, event.packageName, event.className, event.timeStamp)
             }
 
-            val resultMap = HashMap<String, AppDailyUsage>(byPkg.size.coerceAtLeast(16))
-            for ((pkg, acc) in byPkg) {
-                resultMap[pkg] = acc.finish(pkg, nowMs)
-            }
+            val resultMap = HashMap<String, AppDailyUsage>(acc.finish(nowMs, isInteractive))
 
-            // Fallback to aggregated interval stats if event stream was trimmed by OEM.
-            if ((resultMap[clean]?.totalForegroundMs ?: 0L) == 0L) {
+            // Fallback to aggregated interval stats ONLY when the UsageEvents stream is empty
+            // (trimmed by OEM) so rolling 24h UTC buckets never leak yesterday's usage into today.
+            if (eventsSeen == 0) {
                 val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startOfDay, nowMs)
                 if (stats != null) {
                     for (agg in stats) {

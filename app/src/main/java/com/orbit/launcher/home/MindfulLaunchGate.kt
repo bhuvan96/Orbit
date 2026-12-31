@@ -14,6 +14,7 @@ import com.orbit.launcher.core.FocusMode
 import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.PendingIntentHelper
 import com.orbit.launcher.core.UsageAccessSource
+import com.orbit.launcher.mindful.MindfulPauseReason
 import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.smartspace.SmartCheckInEngine
 import com.orbit.launcher.smartspace.SmartCheckInKind
@@ -130,6 +131,7 @@ internal class MindfulLaunchGate(
         val hasUsagePermission = UsageAccessSource.hasPermission(context)
 
         if (isManualMindful) {
+            val manualReason = MindfulPauseReason.Manual(strictMode = strict)
             if (prefs.usageAccessEnabled && hasUsagePermission) {
                 val cachedUsage = UsageAccessSource.getCachedTodayUsageForPackage(pkg)
                 if (cachedUsage != null) {
@@ -139,7 +141,7 @@ internal class MindfulLaunchGate(
                         iconPipeline = graph.iconPipeline,
                         dailyUsageSummary = UsageAccessSource.formatDailyUsage(cachedUsage),
                         strictMode = strict,
-                        customSubtitle = null
+                        reason = manualReason
                     )
                     return
                 }
@@ -156,7 +158,7 @@ internal class MindfulLaunchGate(
                         iconPipeline = graph.iconPipeline,
                         dailyUsageSummary = summary,
                         strictMode = strict,
-                        customSubtitle = null
+                        reason = manualReason
                     )
                 }
             } else {
@@ -166,74 +168,63 @@ internal class MindfulLaunchGate(
                     iconPipeline = graph.iconPipeline,
                     dailyUsageSummary = null,
                     strictMode = strict,
-                    customSubtitle = null
+                    reason = manualReason
                 )
             }
             return
         }
 
-        // Smart Auto-Mindful: only pause when the user has genuinely spent too much time in one app today
+        // Smart Auto-Mindful: strictly requires real Usage Access screen time (never guesses from Accessibility)
         if (prefs.compulsiveCheckGuardEnabled &&
+            hasUsagePermission &&
             !graph.compulsiveCheckDetector.isExempt(
                 packageName = pkg,
                 orbitPackage = context.packageName,
                 hiddenApps = prefs.hiddenApps,
                 permanentMindfulPackages = prefs.mindfulPackages,
-                dynamicExemptPackages = graph.dynamicUtilityPackages
+                dynamicExemptPackages = graph.dynamicUtilityPackages,
+                userExemptPackages = prefs.autoMindfulExemptPackages
             ) &&
             !graph.compulsiveCheckDetector.isSnoozed(pkg)
         ) {
-            if (hasUsagePermission) {
-                val cachedUsage = UsageAccessSource.getCachedTodayUsageForPackage(pkg)
-                if (cachedUsage != null) {
-                    evaluateAutoMindfulAndLaunch(
-                        entry = entry,
-                        source = source,
-                        usage = cachedUsage,
-                        strictMode = strict,
-                        prefs = prefs
-                    )
-                    return
-                }
-                lifecycleOwner.lifecycleScope.launch {
-                    val usage = withTimeoutOrNull(250L) {
-                        withContext(Dispatchers.IO) {
-                            UsageAccessSource.getTodayUsageForPackage(context, pkg)
-                        }
-                    }
-                    evaluateAutoMindfulAndLaunch(
-                        entry = entry,
-                        source = source,
-                        usage = usage,
-                        strictMode = strict,
-                        prefs = prefs
-                    )
-                }
-                return
-            } else {
-                // Fallback when Usage Access isn't granted: check accumulated foreground time today
-                val reason = graph.compulsiveCheckDetector.evaluateForLaunch(
+            val appCategory = graph.compulsiveCheckDetector.resolveAppCategory(context, pkg)
+            if (!com.orbit.launcher.mindful.CompulsiveCheckDetector.isEligibleForScope(
                     packageName = pkg,
-                    todayUsageMs = null,
-                    dailyLimitMinutes = prefs.autoMindfulDailyLimitMinutes,
-                    enabled = true,
-                    orbitPackage = context.packageName,
-                    hiddenApps = prefs.hiddenApps,
-                    permanentMindfulPackages = prefs.mindfulPackages,
-                    dynamicExemptPackages = graph.dynamicUtilityPackages
+                    appCategory = appCategory,
+                    scope = prefs.autoMindfulScope
                 )
-                if (reason != null) {
-                    mindfulPauseOverlay.open(
-                        entry = entry,
-                        anchor = source,
-                        iconPipeline = graph.iconPipeline,
-                        dailyUsageSummary = null,
-                        strictMode = strict,
-                        customSubtitle = reason
-                    )
-                    return
-                }
+            ) {
+                graph.appLauncher.launch(entry, source)
+                return
             }
+            val cachedUsage = UsageAccessSource.getCachedTodayUsageForPackage(pkg)
+            if (cachedUsage != null) {
+                evaluateAutoMindfulAndLaunch(
+                    entry = entry,
+                    source = source,
+                    usage = cachedUsage,
+                    appCategory = appCategory,
+                    strictMode = strict,
+                    prefs = prefs
+                )
+                return
+            }
+            lifecycleOwner.lifecycleScope.launch {
+                val usage = withTimeoutOrNull(250L) {
+                    withContext(Dispatchers.IO) {
+                        UsageAccessSource.getTodayUsageForPackage(context, pkg)
+                    }
+                }
+                evaluateAutoMindfulAndLaunch(
+                    entry = entry,
+                    source = source,
+                    usage = usage,
+                    appCategory = appCategory,
+                    strictMode = strict,
+                    prefs = prefs
+                )
+            }
+            return
         }
 
         graph.appLauncher.launch(entry, source)
@@ -243,10 +234,11 @@ internal class MindfulLaunchGate(
         entry: AppEntry,
         source: View?,
         usage: AppDailyUsage?,
+        appCategory: Int,
         strictMode: Boolean,
         prefs: OrbitPrefs
     ) {
-        val reason = graph.compulsiveCheckDetector.evaluateForLaunch(
+        val decision = graph.compulsiveCheckDetector.evaluateDecision(
             packageName = entry.key.packageName,
             todayUsageMs = usage?.totalForegroundMs,
             dailyLimitMinutes = prefs.autoMindfulDailyLimitMinutes,
@@ -254,16 +246,19 @@ internal class MindfulLaunchGate(
             orbitPackage = context.packageName,
             hiddenApps = prefs.hiddenApps,
             permanentMindfulPackages = prefs.mindfulPackages,
-            dynamicExemptPackages = graph.dynamicUtilityPackages
+            dynamicExemptPackages = graph.dynamicUtilityPackages,
+            userExemptPackages = prefs.autoMindfulExemptPackages,
+            scope = prefs.autoMindfulScope,
+            appCategory = appCategory
         )
-        if (reason != null) {
+        if (decision != null) {
             mindfulPauseOverlay.open(
                 entry = entry,
                 anchor = source,
                 iconPipeline = graph.iconPipeline,
                 dailyUsageSummary = usage?.let { UsageAccessSource.formatDailyUsage(it) },
                 strictMode = strictMode,
-                customSubtitle = reason
+                reason = MindfulPauseReason.DailyLimit(decision.spentMinutes, decision.limitMinutes)
             )
         } else {
             graph.appLauncher.launch(entry, source)

@@ -21,6 +21,8 @@ import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import com.orbit.launcher.apps.AppEntry
 import com.orbit.launcher.apps.IconPipeline
+import com.orbit.launcher.mindful.CompulsiveCheckDetector
+import com.orbit.launcher.mindful.MindfulPauseReason
 import com.orbit.launcher.core.HapticPreset
 import com.orbit.launcher.core.OrbitPalette
 import com.orbit.launcher.core.OrbitTheme
@@ -41,25 +43,30 @@ class MindfulPauseOverlay @JvmOverloads constructor(
     private val scrim = View(context)
     private val card = LinearLayout(context)
     private val iconView = ImageView(context)
-    private val titleView = TextView(context)
-    private val subtitleView = TextView(context)
-    private val usageBadgeView = TextView(context)
+    internal val badgeView = TextView(context)
+    internal val titleView = TextView(context)
+    internal val subtitleView = TextView(context)
+    internal val usageBadgeView = TextView(context)
     private val breathTrack = FrameLayout(context)
     private val breathFill = View(context)
     private val stayFocusedBtn = TextView(context)
     private val openRow = LinearLayout(context)
     private val open5mBtn = TextView(context)
     private val open15mBtn = TextView(context)
-    private val openOnceBtn = TextView(context)
+    internal val openOnceBtn = TextView(context)
+    internal val neverAutoPauseBtn = TextView(context)
     private val overlayHintBtn = TextView(context)
 
     private var palette: OrbitPalette = OrbitTheme.resolve(context)
     private var pendingEntry: AppEntry? = null
     private var pendingAnchor: View? = null
     private var breathAnimator: ValueAnimator? = null
+    private var thirdButtonActsAsIgnoreToday = false
 
     var onBlurProgress: ((Float) -> Unit)? = null
     var onProceedLaunch: ((AppEntry, View?, Int) -> Unit)? = null
+    var onIgnoreToday: ((AppEntry, View?) -> Unit)? = null
+    var onNeverAutoPause: ((AppEntry, View?) -> Unit)? = null
     var onClosed: (() -> Unit)? = null
 
     private var closing = false
@@ -85,7 +92,21 @@ class MindfulPauseOverlay @JvmOverloads constructor(
 
         iconView.scaleType = ImageView.ScaleType.FIT_CENTER
         card.addView(iconView, LinearLayout.LayoutParams(dp(58), dp(58)).apply {
-            bottomMargin = dp(14)
+            bottomMargin = dp(12)
+        })
+
+        badgeView.apply {
+            text = "MINDFUL PAUSE"
+            textSize = 11f
+            letterSpacing = 0.08f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        card.addView(badgeView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            bottomMargin = dp(10)
         })
 
         titleView.apply {
@@ -156,13 +177,32 @@ class MindfulPauseOverlay @JvmOverloads constructor(
                 gravity = Gravity.CENTER
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 setPadding(dp(8), dp(10), dp(8), dp(10))
-                setOnClickListener { proceed(mins) }
+                setOnClickListener {
+                    if (mins == 0 && thirdButtonActsAsIgnoreToday) {
+                        ignoreToday()
+                    } else {
+                        proceed(mins)
+                    }
+                }
             }
             openRow.addView(btn, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (idx < 2) marginEnd = dp(6)
             })
         }
         card.addView(openRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        neverAutoPauseBtn.apply {
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = GONE
+            setOnClickListener { neverAutoPause() }
+        }
+        card.addView(neverAutoPauseBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
 
         overlayHintBtn.apply {
             text = context.getString(R.string.ws_enable_overlay_to_blur_app_when_time_s_up)
@@ -210,6 +250,11 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             elevated = false,
             blurActive = blurActive
         )
+        badgeView.setTextColor(palette.primary)
+        badgeView.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor((0x24 shl 24) or (palette.primary and 0x00FFFFFF))
+        }
         titleView.setTextColor(palette.onSurface)
         subtitleView.setTextColor(palette.onSurfaceVariant)
         usageBadgeView.background = GradientDrawable().apply {
@@ -231,6 +276,8 @@ class MindfulPauseOverlay @JvmOverloads constructor(
             btn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, dp(14).toFloat(), palette)
             btn.setTextColor(palette.onSurfaceVariant)
         }
+        neverAutoPauseBtn.background = OrbitUi.rippleCard(0x00000000, dp(14).toFloat(), palette)
+        neverAutoPauseBtn.setTextColor(palette.primary)
         overlayHintBtn.background = OrbitUi.rippleCard(0x00000000, dp(14).toFloat(), palette)
         overlayHintBtn.setTextColor(palette.primary)
     }
@@ -253,16 +300,44 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         iconPipeline: IconPipeline,
         dailyUsageSummary: String? = null,
         strictMode: Boolean = false,
-        customSubtitle: String? = null
+        customSubtitle: String? = null,
+        reason: MindfulPauseReason = MindfulPauseReason.Manual(strictMode)
     ) {
         PlatformCapabilities.requestHighRefreshRate(this)
         pendingEntry = entry
         pendingAnchor = anchor
         titleView.text = "Pause before ${entry.label}"
-        subtitleView.text = when {
-            !customSubtitle.isNullOrBlank() -> customSubtitle
-            strictMode -> "Night Wind-Down is active — take a slower breath before opening."
-            else -> "Take a 2-second breath — is opening this intentional?"
+        val breathDurationMs: Long
+        when (reason) {
+            is MindfulPauseReason.DailyLimit -> {
+                badgeView.text = "DAILY LIMIT REACHED"
+                badgeView.visibility = VISIBLE
+                subtitleView.text = CompulsiveCheckDetector.formatOverLimitReason(
+                    spentMinutes = reason.spentMinutes,
+                    limitMinutes = reason.limitMinutes
+                )
+                thirdButtonActsAsIgnoreToday = true
+                openOnceBtn.text = "Ignore today"
+                openOnceBtn.visibility = VISIBLE
+                neverAutoPauseBtn.text = "Never auto-pause ${entry.label}"
+                neverAutoPauseBtn.visibility = VISIBLE
+                breathDurationMs = 2200L
+            }
+            is MindfulPauseReason.Manual -> {
+                val effStrict = reason.strictMode || strictMode
+                badgeView.text = "MINDFUL PAUSE"
+                badgeView.visibility = VISIBLE
+                subtitleView.text = when {
+                    !customSubtitle.isNullOrBlank() -> customSubtitle
+                    effStrict -> "Night Wind-Down is active — take a slower breath before opening."
+                    else -> "Take a 2-second breath — is opening this intentional?"
+                }
+                thirdButtonActsAsIgnoreToday = false
+                openOnceBtn.text = context.getString(R.string.ws_just_once)
+                openOnceBtn.visibility = if (effStrict) GONE else VISIBLE
+                neverAutoPauseBtn.visibility = GONE
+                breathDurationMs = if (effStrict) 3200L else 2200L
+            }
         }
         if (!dailyUsageSummary.isNullOrBlank()) {
             usageBadgeView.text = dailyUsageSummary
@@ -273,7 +348,6 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         stayFocusedBtn.text = context.getString(R.string.ws_stay_focused)
         open5mBtn.text = context.getString(R.string.ws_open_5m)
         open15mBtn.text = context.getString(R.string.ws_open_15m)
-        openOnceBtn.visibility = if (strictMode) GONE else VISIBLE
         breathTrack.visibility = VISIBLE
         iconView.visibility = VISIBLE
         overlayHintBtn.visibility = if (Settings.canDrawOverlays(context)) GONE else VISIBLE
@@ -308,7 +382,7 @@ class MindfulPauseOverlay @JvmOverloads constructor(
 
         breathAnimator?.cancel()
         breathAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (strictMode) 3200L else 2200L
+            duration = breathDurationMs
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val frac = anim.animatedValue as Float
@@ -338,12 +412,16 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         breathAnimator = null
         pendingEntry = entry
         pendingAnchor = null
+        thirdButtonActsAsIgnoreToday = false
+        badgeView.text = "MINDFUL CHECK-IN"
+        badgeView.visibility = VISIBLE
         titleView.text = "${durationMinutes}m up in $appLabel"
         subtitleView.text = context.getString(R.string.ws_nice_job_pausing_ready_to_stay_on_home_or_ex)
         stayFocusedBtn.text = context.getString(R.string.ws_stay_on_home)
         open5mBtn.text = context.getString(R.string.ws_str_5_min)
         open15mBtn.text = context.getString(R.string.ws_str_15_min)
         openOnceBtn.visibility = GONE
+        neverAutoPauseBtn.visibility = GONE
         usageBadgeView.visibility = GONE
         breathTrack.visibility = GONE
         overlayHintBtn.visibility = GONE
@@ -380,9 +458,9 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         )
     }
 
-    private fun setActionsReady(ready: Boolean) {
+    internal fun setActionsReady(ready: Boolean) {
         val alphaVal = if (ready) 1f else 0.42f
-        listOf(open5mBtn, open15mBtn, openOnceBtn).forEach { btn ->
+        listOf(open5mBtn, open15mBtn, openOnceBtn, neverAutoPauseBtn).forEach { btn ->
             btn.isEnabled = ready
             btn.alpha = alphaVal
         }
@@ -394,6 +472,24 @@ class MindfulPauseOverlay @JvmOverloads constructor(
         OrbitUi.haptic(this, HapticPreset.TAP)
         close {
             onProceedLaunch?.invoke(entry, anchor, graceMinutes)
+        }
+    }
+
+    private fun ignoreToday() {
+        val entry = pendingEntry ?: return
+        val anchor = pendingAnchor
+        OrbitUi.haptic(this, HapticPreset.TAP)
+        close {
+            onIgnoreToday?.invoke(entry, anchor)
+        }
+    }
+
+    private fun neverAutoPause() {
+        val entry = pendingEntry ?: return
+        val anchor = pendingAnchor
+        OrbitUi.haptic(this, HapticPreset.TAP)
+        close {
+            onNeverAutoPause?.invoke(entry, anchor)
         }
     }
 

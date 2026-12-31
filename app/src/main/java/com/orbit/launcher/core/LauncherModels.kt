@@ -978,6 +978,8 @@ data class OrbitPrefs(
     val compulsiveCheckGuardEnabled: Boolean = false,
     val compulsiveCheckThreshold: Int = 4,
     val autoMindfulDailyLimitMinutes: Int = 30,
+    val autoMindfulScope: AutoMindfulScope = AutoMindfulScope.DISTRACTION_APPS,
+    val autoMindfulExemptPackages: Set<String> = emptySet(),
     // On-device smart features (zero polling, zero extra permissions)
     val catchUpCapsuleEnabled: Boolean = true,
     val catchUpVipPackages: Set<String> = emptySet(),
@@ -997,3 +999,9 @@ data class OrbitPrefs(
     // User-customizable section order for the Cockpit Feed pane
     val feedSectionOrder: List<FeedSectionId> = FeedSectionId.DEFAULT_ORDER
 )
+
+@Serializable
+enum class AutoMindfulScope(val displayLabel: String) {
+    DISTRACTION_APPS("Social, Video & Games"),
+    ALL_NON_UTILITY("All Non-Utility")
+}

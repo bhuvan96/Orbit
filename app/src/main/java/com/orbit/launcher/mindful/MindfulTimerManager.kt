@@ -54,21 +54,10 @@ object MindfulTimerPolicy {
      */
     const val COLD_START_EXPIRY_GRACE_MS = 5 * 60_000L
 
-    /**
-     * Short task-switch grace: leaving a Mindful app for < 60s lets you return on your remaining
-     * timer; staying away >= 60s resets the session so reopening triggers a fresh Mindful Pause.
-     */
-    const val AWAY_RESET_GRACE_MS = 60_000L
-
     fun shouldRetainExpiredSessionForAlarm(
         expiresAtMs: Long,
         nowMs: Long
     ): Boolean = expiresAtMs <= nowMs && (nowMs - expiresAtMs) <= COLD_START_EXPIRY_GRACE_MS
-
-    fun isAwayGraceExpired(
-        leftAtMs: Long,
-        nowMs: Long
-    ): Boolean = leftAtMs > 0L && (nowMs - leftAtMs) >= AWAY_RESET_GRACE_MS
 
     /**
      * Determines whether an expired timer should interrupt the user:
@@ -104,15 +93,15 @@ object MindfulTimerPolicy {
     /**
      * Pure policy deciding whether entering [foregroundPackage] (e.g. via deep link from Instagram
      * to Threads, notification tap, or Recents) should immediately show the blurred Mindful Pause check-in.
+     *
+     * Timed passes ("Open 5m" / "Open 15m") remain valid for their full duration with no away-reset.
+     * Single-visit passes ("Just once" and Time's Up "Keep using") remain valid until leaving the app.
      */
     fun shouldInterceptForegroundApp(
         foregroundPackage: String,
         orbitPackage: String,
         mindfulPackages: Set<String>,
         activeSession: MindfulTimerSession?,
-        sessionLeftAtMs: Long,
-        untimedPassPackage: String?,
-        untimedPassLeftAtMs: Long,
         keepActivePackage: String?,
         canDrawOverlays: Boolean,
         nowMs: Long,
@@ -126,13 +115,7 @@ object MindfulTimerPolicy {
         if (oneTimePassPackage == foregroundPackage) return false
         if (activeSession != null &&
             activeSession.packageName == foregroundPackage &&
-            activeSession.expiresAtMs > nowMs &&
-            !isAwayGraceExpired(sessionLeftAtMs, nowMs)
-        ) {
-            return false
-        }
-        if (untimedPassPackage == foregroundPackage &&
-            !isAwayGraceExpired(untimedPassLeftAtMs, nowMs)
+            activeSession.expiresAtMs > nowMs
         ) {
             return false
         }
@@ -143,17 +126,21 @@ object MindfulTimerPolicy {
 /**
  * Manages real scheduled Mindful Pause grace timers ("Open 5m" / "Open 15m"):
  * - Schedules an AlarmManager wakeup + in-process handler timer (zero background polling).
- * - Applies a 60-second away cooldown: brief task switches (<60s) resume smoothly on the remaining
- *   timer, while staying away >=60s resets the session for a fresh Mindful Pause on return.
- * - Uses event-driven foreground observation to blur Mindful apps opened via deep links
- *   (e.g. Threads from Instagram), notifications, or Recents whenever Display Over Apps is granted.
- * - On expiration, blurs the active app itself with a frosted Mindful Time-Up check-in overlay
- *   (Close & Go Home / +5m / +15m / Keep using) instead of posting a notification.
+ * - Timed sessions stay valid for their full 5m/15m duration (no hidden 60s away-reset);
+ *   if you've already left the app when time expires, expiration is silent.
+ * - "Just once" and Time's Up "Keep using" grant a single-visit pass that clears as soon as
+ *   you leave the app or return Home.
+ * - Observes foreground entries for Manual Mindful apps and delegates non-manual apps to
+ *   [onEvaluateAutoMindfulForeground] so Auto-Mindful strictly checks real Usage Access time.
  */
 class MindfulTimerManager(
     context: Context,
     private val autoReturnHomeProvider: () -> Boolean,
-    private val mindfulPackagesProvider: () -> Set<String> = { emptySet() }
+    private val mindfulPackagesProvider: () -> Set<String> = { emptySet() },
+    private val strictModeProvider: () -> Boolean = { false },
+    private val usageSummaryProvider: (String) -> String? = { null },
+    private val autoMindfulActiveProvider: () -> Boolean = { false },
+    private val onEvaluateAutoMindfulForeground: ((String) -> Unit)? = null
 ) {
     private val appContext = context.applicationContext
     private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -170,19 +157,9 @@ class MindfulTimerManager(
     val pendingExpiredAlert: StateFlow<MindfulExpiredAlert?> = _pendingExpiredAlert.asStateFlow()
 
     private var inProcessExpiryRunnable: Runnable? = null
-    private var awayExpiryRunnable: Runnable? = null
 
     @Volatile
     private var homeVisible: Boolean = false
-
-    @Volatile
-    private var sessionLeftAtMs: Long = 0L
-
-    @Volatile
-    private var untimedPassPackage: String? = null
-
-    @Volatile
-    private var untimedPassLeftAtMs: Long = 0L
 
     @Volatile
     private var oneTimePassPackage: String? = null
@@ -226,9 +203,9 @@ class MindfulTimerManager(
 
     fun syncForegroundObserverRegistration() {
         val needed = _activeSession.value != null ||
-            untimedPassPackage != null ||
             oneTimePassPackage != null ||
-            mindfulPackagesProvider().isNotEmpty()
+            mindfulPackagesProvider().isNotEmpty() ||
+            autoMindfulActiveProvider()
         if (needed && !observerRegistered) {
             OrbitAccessibilityService.addForegroundObserver(foregroundObserver)
             observerRegistered = true
@@ -242,15 +219,6 @@ class MindfulTimerManager(
         homeVisible = visible
         if (visible) {
             dismissTimeUpOverlay()
-            val now = System.currentTimeMillis()
-            val cur = _activeSession.value
-            if (cur != null && sessionLeftAtMs == 0L) {
-                sessionLeftAtMs = now
-                scheduleAwayExpiryCheck()
-            }
-            if (untimedPassPackage != null && untimedPassLeftAtMs == 0L) {
-                untimedPassLeftAtMs = now
-            }
             if (oneTimePassPackage != null && oneTimePassEnteredApp) {
                 oneTimePassPackage = null
                 oneTimePassEnteredApp = false
@@ -269,20 +237,18 @@ class MindfulTimerManager(
         }
     }
 
+    fun isOverlayShowingFor(packageName: String): Boolean = timeUpOverlay.isShowingFor(packageName)
+
     fun syncAutoReturnHomePreference(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_RETURN, enabled).apply()
     }
 
     /**
-     * Grants a single-launch pass when the user explicitly selects "Just once".
-     * Valid strictly until leaving [packageName] or returning to Home.
+     * Grants a single-visit pass when the user explicitly selects "Just once" or Time's Up
+     * "Keep using". Valid strictly until leaving [packageName] or returning to Home.
      */
     fun grantOneTimePass(packageName: String, alreadyInForeground: Boolean = false) {
         if (packageName.isBlank()) return
-        if (untimedPassPackage == packageName) {
-            untimedPassPackage = null
-            untimedPassLeftAtMs = 0L
-        }
         oneTimePassPackage = packageName
         oneTimePassEnteredApp = alreadyInForeground
         syncForegroundObserverRegistration()
@@ -290,17 +256,13 @@ class MindfulTimerManager(
 
     internal fun isOneTimePassActiveFor(packageName: String): Boolean = oneTimePassPackage == packageName
 
-    /**
-     * Grants an untimed session pass when the user explicitly selects "Keep using".
-     * Stays valid while inside [packageName] and across <60s task switches, then resets automatically.
-     */
-    fun grantUntimedPass(packageName: String) {
-        if (packageName.isBlank()) return
-        oneTimePassPackage = null
-        oneTimePassEnteredApp = false
-        untimedPassPackage = packageName
-        untimedPassLeftAtMs = 0L
-        syncForegroundObserverRegistration()
+    fun hasActivePassForForeground(
+        packageName: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (oneTimePassPackage == packageName) return true
+        val cur = _activeSession.value
+        return cur != null && cur.packageName == packageName && cur.expiresAtMs > nowMs
     }
 
     fun hasActiveGraceFor(packageName: String, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -310,20 +272,9 @@ class MindfulTimerManager(
         }
         val cur = _activeSession.value
         if (cur != null && cur.packageName == packageName) {
-            if (cur.expiresAtMs <= nowMs || MindfulTimerPolicy.isAwayGraceExpired(sessionLeftAtMs, nowMs)) {
+            if (cur.expiresAtMs <= nowMs) {
                 cancelSession(packageName)
             } else {
-                sessionLeftAtMs = 0L
-                cancelAwayExpiryCheck()
-                return true
-            }
-        }
-        if (untimedPassPackage == packageName) {
-            if (MindfulTimerPolicy.isAwayGraceExpired(untimedPassLeftAtMs, nowMs)) {
-                untimedPassPackage = null
-                untimedPassLeftAtMs = 0L
-            } else {
-                untimedPassLeftAtMs = 0L
                 return true
             }
         }
@@ -338,12 +289,8 @@ class MindfulTimerManager(
     ) {
         if (durationMinutes <= 0) return
         cancelScheduledAlarm()
-        cancelAwayExpiryCheck()
         cancelNotification()
         dismissTimeUpOverlay()
-        sessionLeftAtMs = 0L
-        untimedPassPackage = null
-        untimedPassLeftAtMs = 0L
         oneTimePassPackage = null
         oneTimePassEnteredApp = false
 
@@ -372,11 +319,9 @@ class MindfulTimerManager(
         if (packageName != null && cur != null && cur.packageName != packageName) return
         cancelScheduledAlarm()
         cancelInProcessBackup()
-        cancelAwayExpiryCheck()
         cancelNotification()
         dismissTimeUpOverlay()
         clearPersistedSession()
-        sessionLeftAtMs = 0L
         _activeSession.value = null
         syncForegroundObserverRegistration()
     }
@@ -387,6 +332,34 @@ class MindfulTimerManager(
         return alert
     }
 
+    fun showAutoMindfulOverlay(
+        packageName: String,
+        decision: AutoMindfulDecision,
+        dailyUsageSummary: String?,
+        onIgnoreToday: () -> Unit,
+        onNeverAutoPause: () -> Unit
+    ) {
+        val label = resolveAppLabel(packageName)
+        mainHandler.post {
+            if (timeUpOverlay.isShowingFor(packageName)) return@post
+            if (hasActivePassForForeground(packageName)) return@post
+            val latestFg = OrbitAccessibilityService.currentForegroundPackage()
+            if (!latestFg.isNullOrBlank() && latestFg != packageName && latestFg != appContext.packageName) {
+                return@post
+            }
+            timeUpOverlay.showPauseCheckIn(
+                packageName = packageName,
+                appLabel = label,
+                reason = MindfulPauseReason.DailyLimit(decision.spentMinutes, decision.limitMinutes),
+                dailyUsageSummary = dailyUsageSummary,
+                onStayFocused = { navigateHome() },
+                onOpenTimed = { mins -> startSession(packageName, label, mins) },
+                onIgnoreToday = onIgnoreToday,
+                onNeverAutoPause = onNeverAutoPause
+            )
+        }
+    }
+
     private fun handleForegroundPackageChanged(fgPkg: String) {
         if (fgPkg.isBlank()) return
         // Ignore Orbit's own overlay window while it's displayed over another app (not Home)
@@ -394,47 +367,13 @@ class MindfulTimerManager(
 
         val now = System.currentTimeMillis()
 
-        // 1. Track away cooldown for any active timed session
+        // 1. Clean up any timed session that has reached its full expiration timestamp
         val cur = _activeSession.value
-        if (cur != null) {
-            if (fgPkg == cur.packageName) {
-                if (MindfulTimerPolicy.isAwayGraceExpired(sessionLeftAtMs, now)) {
-                    cancelSession(cur.packageName)
-                } else {
-                    sessionLeftAtMs = 0L
-                    cancelAwayExpiryCheck()
-                }
-            } else {
-                if (sessionLeftAtMs == 0L) {
-                    sessionLeftAtMs = now
-                    scheduleAwayExpiryCheck()
-                } else if (MindfulTimerPolicy.isAwayGraceExpired(sessionLeftAtMs, now)) {
-                    cancelSession(cur.packageName)
-                }
-            }
+        if (cur != null && cur.expiresAtMs <= now) {
+            cancelSession(cur.packageName)
         }
 
-        // 2. Track away cooldown for any untimed ("Keep using") pass
-        val passPkg = untimedPassPackage
-        if (passPkg != null) {
-            if (fgPkg == passPkg) {
-                if (MindfulTimerPolicy.isAwayGraceExpired(untimedPassLeftAtMs, now)) {
-                    untimedPassPackage = null
-                    untimedPassLeftAtMs = 0L
-                } else {
-                    untimedPassLeftAtMs = 0L
-                }
-            } else {
-                if (untimedPassLeftAtMs == 0L) {
-                    untimedPassLeftAtMs = now
-                } else if (MindfulTimerPolicy.isAwayGraceExpired(untimedPassLeftAtMs, now)) {
-                    untimedPassPackage = null
-                    untimedPassLeftAtMs = 0L
-                }
-            }
-        }
-
-        // 2b. Expire single-launch ("Just once") pass as soon as the user leaves that app
+        // 2. Expire single-visit ("Just once" / "Keep using") pass as soon as the user leaves that app
         val oneTimePkg = oneTimePassPackage
         if (oneTimePkg != null) {
             if (fgPkg == oneTimePkg) {
@@ -445,67 +384,52 @@ class MindfulTimerManager(
             }
         }
 
-        // 3. Intercept Mindful apps opened directly via deep links (e.g. Threads from Instagram),
-        // notifications, or Recents when Display Over Apps is granted
+        // 3. Intercept Manual Mindful apps or delegate eligible foreground apps to Usage-Access Auto-Mindful
         if (timeUpOverlay.isShowingFor(fgPkg)) return
-        val mindfulPackages = mindfulPackagesProvider()
-        if (fgPkg !in mindfulPackages) return
-        val shouldIntercept = MindfulTimerPolicy.shouldInterceptForegroundApp(
-            foregroundPackage = fgPkg,
-            orbitPackage = appContext.packageName,
-            mindfulPackages = mindfulPackages,
-            activeSession = _activeSession.value,
-            sessionLeftAtMs = sessionLeftAtMs,
-            untimedPassPackage = untimedPassPackage,
-            untimedPassLeftAtMs = untimedPassLeftAtMs,
-            keepActivePackage = KeepActiveRegistry.session.value?.packageName,
-            canDrawOverlays = Settings.canDrawOverlays(appContext),
-            nowMs = now,
-            oneTimePassPackage = oneTimePassPackage
-        )
-        if (!shouldIntercept) return
-
-        val label = resolveAppLabel(fgPkg)
-        mainHandler.post {
-            if (timeUpOverlay.isShowingFor(fgPkg)) return@post
-            // Re-verify still foreground right before drawing
-            val latestFg = OrbitAccessibilityService.currentForegroundPackage()
-            if (!latestFg.isNullOrBlank() && latestFg != fgPkg && latestFg != appContext.packageName) {
-                return@post
-            }
-            timeUpOverlay.showPauseCheckIn(
-                packageName = fgPkg,
-                appLabel = label,
-                onStayFocused = { navigateHome() },
-                onOpenTimed = { mins -> startSession(fgPkg, label, mins) },
-                onOpenOnce = { grantOneTimePass(fgPkg, alreadyInForeground = true) }
+        val manualMindfulPackages = mindfulPackagesProvider()
+        if (fgPkg in manualMindfulPackages) {
+            val shouldIntercept = MindfulTimerPolicy.shouldInterceptForegroundApp(
+                foregroundPackage = fgPkg,
+                orbitPackage = appContext.packageName,
+                mindfulPackages = manualMindfulPackages,
+                activeSession = _activeSession.value,
+                keepActivePackage = KeepActiveRegistry.session.value?.packageName,
+                canDrawOverlays = Settings.canDrawOverlays(appContext),
+                nowMs = now,
+                oneTimePassPackage = oneTimePassPackage
             )
-        }
-    }
+            if (!shouldIntercept) return
 
-    private fun scheduleAwayExpiryCheck() {
-        cancelAwayExpiryCheck()
-        val expectedSession = _activeSession.value ?: return
-        val leftAt = sessionLeftAtMs
-        if (leftAt <= 0L) return
-        val remainingGrace = (MindfulTimerPolicy.AWAY_RESET_GRACE_MS - (System.currentTimeMillis() - leftAt))
-            .coerceAtLeast(250L)
-        val r = Runnable {
-            awayExpiryRunnable = null
-            val cur = _activeSession.value ?: return@Runnable
-            if (cur.packageName == expectedSession.packageName &&
-                MindfulTimerPolicy.isAwayGraceExpired(sessionLeftAtMs, System.currentTimeMillis())
-            ) {
-                cancelSession(cur.packageName)
+            val label = resolveAppLabel(fgPkg)
+            val strict = strictModeProvider()
+            val usageSummary = usageSummaryProvider(fgPkg)
+            mainHandler.post {
+                if (timeUpOverlay.isShowingFor(fgPkg)) return@post
+                val latestFg = OrbitAccessibilityService.currentForegroundPackage()
+                if (!latestFg.isNullOrBlank() && latestFg != fgPkg && latestFg != appContext.packageName) {
+                    return@post
+                }
+                timeUpOverlay.showPauseCheckIn(
+                    packageName = fgPkg,
+                    appLabel = label,
+                    reason = MindfulPauseReason.Manual(strict),
+                    dailyUsageSummary = usageSummary,
+                    onStayFocused = { navigateHome() },
+                    onOpenTimed = { mins -> startSession(fgPkg, label, mins) },
+                    onOpenOnce = { grantOneTimePass(fgPkg, alreadyInForeground = true) }
+                )
             }
+            return
         }
-        awayExpiryRunnable = r
-        mainHandler.postDelayed(r, remainingGrace)
-    }
 
-    private fun cancelAwayExpiryCheck() {
-        awayExpiryRunnable?.let { mainHandler.removeCallbacks(it) }
-        awayExpiryRunnable = null
+        if (fgPkg != appContext.packageName &&
+            fgPkg !in OrbitAccessibilityService.SYSTEM_LAUNCHER_RECENTS_PACKAGES &&
+            Settings.canDrawOverlays(appContext) &&
+            fgPkg != KeepActiveRegistry.session.value?.packageName &&
+            !hasActivePassForForeground(fgPkg, now)
+        ) {
+            onEvaluateAutoMindfulForeground?.invoke(fgPkg)
+        }
     }
 
     private fun resolveAppLabel(pkg: String): String {
@@ -556,7 +480,7 @@ class MindfulTimerManager(
                         durationMinutes = durationMinutes,
                         onGoHome = { navigateHome() },
                         onExtend = { extraMins -> startSession(packageName, appLabel, extraMins) },
-                        onKeepUsing = { grantUntimedPass(packageName) }
+                        onKeepUsing = { grantOneTimePass(packageName, alreadyInForeground = true) }
                     )
                     if (!shown) {
                         if (autoReturnHome && accEnabled) {
@@ -692,8 +616,6 @@ class MindfulTimerManager(
         val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
         ensureNotificationChannel(nm)
 
-        // Use an Activity PendingIntent so Android 10+ background activity launch restrictions
-        // never block returning Home when the user taps "Go Home" without Accessibility enabled.
         val goHomeIntent = Intent(appContext, LauncherActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_HOME)

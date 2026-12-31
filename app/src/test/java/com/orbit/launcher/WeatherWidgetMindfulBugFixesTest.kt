@@ -11,8 +11,12 @@ import android.net.NetworkCapabilities
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import android.content.ComponentName
 import androidx.test.core.app.ApplicationProvider
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.orbit.launcher.apps.AppEntry
+import com.orbit.launcher.apps.ProfileKind
+import com.orbit.launcher.core.AppKey
 import com.orbit.launcher.core.HomeWidgetItem
 import com.orbit.launcher.core.InMemoryVaultCipher
 import com.orbit.launcher.core.OnlineCachePolicy
@@ -22,10 +26,12 @@ import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStorageBackend
 import com.orbit.launcher.core.OrbitStore
 import com.orbit.launcher.core.WeatherRefreshStatus
+import com.orbit.launcher.mindful.MindfulPauseReason
 import com.orbit.launcher.mindful.MindfulTimerManager
 import com.orbit.launcher.mindful.MindfulTimerPolicy
 import com.orbit.launcher.settings.SettingsPage
 import com.orbit.launcher.workspace.HomeCockpitView
+import com.orbit.launcher.workspace.MindfulPauseOverlay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -204,9 +210,6 @@ class WeatherWidgetMindfulBugFixesTest {
                 orbitPackage = app.packageName,
                 mindfulPackages = setOf(pkg),
                 activeSession = null,
-                sessionLeftAtMs = 0L,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
                 nowMs = now,
@@ -219,9 +222,6 @@ class WeatherWidgetMindfulBugFixesTest {
                 orbitPackage = app.packageName,
                 mindfulPackages = setOf(pkg),
                 activeSession = null,
-                sessionLeftAtMs = 0L,
-                untimedPassPackage = null,
-                untimedPassLeftAtMs = 0L,
                 keepActivePackage = null,
                 canDrawOverlays = true,
                 nowMs = now,
@@ -229,11 +229,98 @@ class WeatherWidgetMindfulBugFixesTest {
             )
         )
 
-        // Timed session and Keep using ("untimedPass") still retain 60s away grace
+        // Timed session stays active past 60s until its full expiry timestamp (no 60s away-reset)
         manager.startSession(pkg, "Instagram", durationMinutes = 5, nowMs = now)
         assertTrue(manager.hasActiveGraceFor(pkg, nowMs = now + 5_000L))
-        manager.grantUntimedPass(pkg)
-        assertTrue(manager.hasActiveGraceFor(pkg, nowMs = now + 10_000L))
+        assertTrue(manager.hasActiveGraceFor(pkg, nowMs = now + 120_000L))
+        assertFalse(manager.hasActiveGraceFor(pkg, nowMs = now + 5 * 60_000L))
+
+        // Time's Up "Keep using" now acts as a single-visit pass (active in app, clears on return to Home)
+        manager.grantOneTimePass(pkg, alreadyInForeground = true)
+        assertTrue(manager.hasActivePassForForeground(pkg, nowMs = now))
+        manager.setHomeVisible(true)
+        assertFalse(manager.hasActivePassForForeground(pkg, nowMs = now))
+    }
+
+    @Test
+    fun mindfulPauseOverlay_rendersDailyLimitAndManualModesAndDispatchesCallbacks() {
+        val app = ApplicationProvider.getApplicationContext<OrbitApp>()
+        val overlay = MindfulPauseOverlay(app)
+        val entry = AppEntry(
+            key = AppKey("com.instagram.android", "com.instagram.android.Main", 0L),
+            label = "Instagram",
+            normalizedLabel = "instagram",
+            initials = "IG",
+            packageTokens = listOf("instagram"),
+            componentName = ComponentName("com.instagram.android", "com.instagram.android.Main"),
+            profile = ProfileKind.PERSONAL
+        )
+
+        val ignored = ArrayList<String>()
+        val exempted = ArrayList<String>()
+        overlay.onIgnoreToday = { e, _ -> ignored += e.key.packageName }
+        overlay.onNeverAutoPause = { e, _ -> exempted += e.key.packageName }
+
+        val durationField = runCatching {
+            android.animation.ValueAnimator::class.java.getDeclaredField("sDurationScale").apply {
+                isAccessible = true
+            }
+        }.getOrNull()
+        val prevScale = durationField?.getFloat(null)
+        durationField?.setFloat(null, 0f)
+        try {
+            // 1. DailyLimit mode shows badge, reason, usage summary, Ignore today, and Never auto-pause
+            overlay.open(
+                entry = entry,
+                anchor = null,
+                iconPipeline = app.graph.iconPipeline,
+                dailyUsageSummary = "Used 35m today • 8 opens",
+                strictMode = false,
+                reason = MindfulPauseReason.DailyLimit(spentMinutes = 35, limitMinutes = 30)
+            )
+            assertEquals("DAILY LIMIT REACHED", overlay.badgeView.text.toString())
+            assertEquals("Spent 35m today — over your 30m daily limit", overlay.subtitleView.text.toString())
+            assertEquals(View.VISIBLE, overlay.usageBadgeView.visibility)
+            assertEquals("Used 35m today • 8 opens", overlay.usageBadgeView.text.toString())
+            assertEquals(View.VISIBLE, overlay.openOnceBtn.visibility)
+            assertEquals("Ignore today", overlay.openOnceBtn.text.toString())
+            assertEquals(View.VISIBLE, overlay.neverAutoPauseBtn.visibility)
+            assertEquals("Never auto-pause Instagram", overlay.neverAutoPauseBtn.text.toString())
+
+            overlay.setActionsReady(true)
+            overlay.openOnceBtn.performClick()
+            assertEquals(listOf("com.instagram.android"), ignored)
+
+            overlay.open(
+                entry = entry,
+                anchor = null,
+                iconPipeline = app.graph.iconPipeline,
+                dailyUsageSummary = "Used 35m today • 8 opens",
+                strictMode = false,
+                reason = MindfulPauseReason.DailyLimit(spentMinutes = 35, limitMinutes = 30)
+            )
+            overlay.setActionsReady(true)
+            overlay.neverAutoPauseBtn.performClick()
+            assertEquals(listOf("com.instagram.android"), exempted)
+
+            // 2. Manual mode shows MINDFUL PAUSE, Just once, and hides Never auto-pause
+            overlay.open(
+                entry = entry,
+                anchor = null,
+                iconPipeline = app.graph.iconPipeline,
+                dailyUsageSummary = null,
+                strictMode = false,
+                reason = MindfulPauseReason.Manual(strictMode = false)
+            )
+            assertEquals("MINDFUL PAUSE", overlay.badgeView.text.toString())
+            assertEquals(View.VISIBLE, overlay.openOnceBtn.visibility)
+            assertEquals(app.getString(R.string.ws_just_once), overlay.openOnceBtn.text.toString())
+            assertEquals(View.GONE, overlay.neverAutoPauseBtn.visibility)
+        } finally {
+            if (prevScale != null) {
+                durationField?.setFloat(null, prevScale)
+            }
+        }
     }
 
     @Test

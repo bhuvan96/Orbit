@@ -2,6 +2,7 @@ package com.orbit.launcher
 
 import android.app.Application
 import android.appwidget.AppWidgetManager
+import android.widget.Toast
 import com.orbit.launcher.apps.AppCatalog
 import com.orbit.launcher.apps.AppLauncher
 import com.orbit.launcher.apps.IconPipeline
@@ -10,7 +11,9 @@ import com.orbit.launcher.edge.EdgeHandleConfig
 import com.orbit.launcher.core.NoteAttachmentStore
 import com.orbit.launcher.core.OnlineFeaturesEngine
 import com.orbit.launcher.core.OnlinePaletteAsyncProvider
+import com.orbit.launcher.core.OrbitPrefs
 import com.orbit.launcher.core.OrbitStore
+import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.screenshot.ScreenshotRadarSource
 import com.orbit.launcher.screenshot.ScreenshotWatcher
 import com.orbit.launcher.search.ClipboardVault
@@ -38,8 +41,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
-class AppGraph(app: Application) {
+class AppGraph(private val app: Application) {
     val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val store = OrbitStore(app)
     val catalog = AppCatalog(app)
@@ -69,6 +74,7 @@ class AppGraph(app: Application) {
             if (shortcutProviderInitialized) shortcutSearchProvider.invalidateCache()
             UniversalAppRouter.invalidateCache()
             com.orbit.launcher.core.UsageAccessSource.invalidatePackageCache()
+            compulsiveCheckDetector.invalidateCategoryCache()
             refreshDynamicUtilityPackagesAsync(app)
         }
     }
@@ -83,18 +89,107 @@ class AppGraph(app: Application) {
         parkedCarInitialized = true
         ParkedCarController(app, store)
     }
-    val mindfulTimer = MindfulTimerManager(
+    val mindfulTimer: MindfulTimerManager = MindfulTimerManager(
         context = app,
         autoReturnHomeProvider = { store.prefs.value.mindfulAutoReturnHome },
-        mindfulPackagesProvider = {
-            val prefs = store.prefs.value
-            if (prefs.compulsiveCheckGuardEnabled) {
-                prefs.mindfulPackages + compulsiveCheckDetector.activePackages()
+        mindfulPackagesProvider = { store.prefs.value.mindfulPackages },
+        strictModeProvider = { smartspace.contextModes.value.strictMindfulPause },
+        usageSummaryProvider = { pkg ->
+            val p = store.prefs.value
+            if (p.usageAccessEnabled && UsageAccessSource.hasPermission(app)) {
+                UsageAccessSource.getCachedTodayUsageForPackage(pkg)?.let(UsageAccessSource::formatDailyUsage)
             } else {
-                prefs.mindfulPackages
+                null
             }
-        }
+        },
+        autoMindfulActiveProvider = {
+            store.prefs.value.compulsiveCheckGuardEnabled && UsageAccessSource.hasPermission(app)
+        },
+        onEvaluateAutoMindfulForeground = { fgPkg -> evaluateAutoMindfulOnForeground(fgPkg) }
     )
+
+    private fun evaluateAutoMindfulOnForeground(fgPkg: String) {
+        val p = store.prefs.value
+        if (!p.compulsiveCheckGuardEnabled || !UsageAccessSource.hasPermission(app)) return
+        if (compulsiveCheckDetector.isExempt(
+                packageName = fgPkg,
+                orbitPackage = app.packageName,
+                hiddenApps = p.hiddenApps,
+                permanentMindfulPackages = p.mindfulPackages,
+                dynamicExemptPackages = dynamicUtilityPackages,
+                userExemptPackages = p.autoMindfulExemptPackages
+            ) || compulsiveCheckDetector.isSnoozed(fgPkg)
+        ) {
+            return
+        }
+        val appCategory = compulsiveCheckDetector.resolveAppCategory(app, fgPkg)
+        if (!CompulsiveCheckDetector.isEligibleForScope(fgPkg, appCategory, p.autoMindfulScope)) {
+            return
+        }
+        val cached = UsageAccessSource.getCachedTodayUsageForPackage(fgPkg)
+        if (cached != null) {
+            dispatchAutoMindfulIfOverLimit(
+                fgPkg = fgPkg,
+                todayUsageMs = cached.totalForegroundMs,
+                dailySummary = UsageAccessSource.formatDailyUsage(cached),
+                appCategory = appCategory,
+                prefs = p
+            )
+            return
+        }
+        processScope.launch {
+            val usage = withTimeoutOrNull(500L) {
+                withContext(Dispatchers.IO) {
+                    UsageAccessSource.getTodayUsageForPackage(app, fgPkg)
+                }
+            } ?: return@launch
+            dispatchAutoMindfulIfOverLimit(
+                fgPkg = fgPkg,
+                todayUsageMs = usage.totalForegroundMs,
+                dailySummary = UsageAccessSource.formatDailyUsage(usage),
+                appCategory = appCategory,
+                prefs = store.prefs.value
+            )
+        }
+    }
+
+    private fun dispatchAutoMindfulIfOverLimit(
+        fgPkg: String,
+        todayUsageMs: Long,
+        dailySummary: String,
+        appCategory: Int,
+        prefs: OrbitPrefs
+    ) {
+        val decision = compulsiveCheckDetector.evaluateDecision(
+            packageName = fgPkg,
+            todayUsageMs = todayUsageMs,
+            dailyLimitMinutes = prefs.autoMindfulDailyLimitMinutes,
+            enabled = prefs.compulsiveCheckGuardEnabled,
+            orbitPackage = app.packageName,
+            hiddenApps = prefs.hiddenApps,
+            permanentMindfulPackages = prefs.mindfulPackages,
+            dynamicExemptPackages = dynamicUtilityPackages,
+            userExemptPackages = prefs.autoMindfulExemptPackages,
+            scope = prefs.autoMindfulScope,
+            appCategory = appCategory
+        ) ?: return
+        mindfulTimer.showAutoMindfulOverlay(
+            packageName = fgPkg,
+            decision = decision,
+            dailyUsageSummary = dailySummary,
+            onIgnoreToday = {
+                compulsiveCheckDetector.ignoreForToday(fgPkg)
+                Toast.makeText(app, "Ignored for today", Toast.LENGTH_SHORT).show()
+            },
+            onNeverAutoPause = {
+                compulsiveCheckDetector.clearForPackage(fgPkg)
+                store.updatePrefs { cur ->
+                    cur.copy(autoMindfulExemptPackages = cur.autoMindfulExemptPackages + fgPkg)
+                }
+                Toast.makeText(app, "Won't auto-pause this app", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
     val appLauncher = AppLauncher(app, store) {
         audioOutputSource.snapshot.value.hasExternalMediaAudioConnected()
     }
@@ -235,71 +330,11 @@ class OrbitApp : Application() {
                 launch {
                     g.store.prefs.map { p -> p.mindfulPackages.isNotEmpty() || p.compulsiveCheckGuardEnabled }
                         .distinctUntilChanged()
-                        .collect { g.mindfulTimer.syncForegroundObserverRegistration() }
-                }
-                launch {
-                    var compulsiveObserverRegistered = false
-                    var screenOffReceiverRegistered = false
-                    val screenOffReceiver = object : android.content.BroadcastReceiver() {
-                        override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
-                            if (intent?.action == android.content.Intent.ACTION_SCREEN_OFF) {
-                                val p = g.store.prefs.value
-                                g.compulsiveCheckDetector.onScreenOff(
-                                    nowMs = System.currentTimeMillis(),
-                                    enabled = p.compulsiveCheckGuardEnabled,
-                                    orbitPackage = this@OrbitApp.packageName,
-                                    hiddenApps = p.hiddenApps,
-                                    permanentMindfulPackages = p.mindfulPackages,
-                                    dailyLimitMinutes = p.autoMindfulDailyLimitMinutes,
-                                    dynamicExemptPackages = g.dynamicUtilityPackages
-                                )
-                            }
-                        }
-                    }
-                    val compulsiveObserver: (String) -> Unit = { pkg ->
-                        val p = g.store.prefs.value
-                        if (p.compulsiveCheckGuardEnabled) {
-                            g.compulsiveCheckDetector.recordForeground(
-                                newPackage = pkg,
-                                nowMs = System.currentTimeMillis(),
-                                enabled = true,
-                                orbitPackage = this@OrbitApp.packageName,
-                                hiddenApps = p.hiddenApps,
-                                permanentMindfulPackages = p.mindfulPackages,
-                                dailyLimitMinutes = p.autoMindfulDailyLimitMinutes,
-                                dynamicExemptPackages = g.dynamicUtilityPackages
-                            )
-                        }
-                    }
-                    g.store.prefs.map { it.compulsiveCheckGuardEnabled }
-                        .distinctUntilChanged()
-                        .collect { enabled ->
-                            if (enabled && !compulsiveObserverRegistered) {
-                                OrbitAccessibilityService.currentForegroundPackage()?.let(compulsiveObserver)
-                                OrbitAccessibilityService.addForegroundObserver(compulsiveObserver)
-                                compulsiveObserverRegistered = true
-                                if (!screenOffReceiverRegistered) {
-                                    runCatching {
-                                        androidx.core.content.ContextCompat.registerReceiver(
-                                            this@OrbitApp,
-                                            screenOffReceiver,
-                                            android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF),
-                                            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
-                                        )
-                                        screenOffReceiverRegistered = true
-                                    }
-                                }
-                            } else if (!enabled && compulsiveObserverRegistered) {
-                                OrbitAccessibilityService.removeForegroundObserver(compulsiveObserver)
-                                compulsiveObserverRegistered = false
-                                if (screenOffReceiverRegistered) {
-                                    screenOffReceiverRegistered = false
-                                    runCatching { this@OrbitApp.unregisterReceiver(screenOffReceiver) }
-                                }
-                                g.compulsiveCheckDetector.clear()
-                            } else if (!enabled) {
+                        .collect {
+                            if (!g.store.prefs.value.compulsiveCheckGuardEnabled) {
                                 g.compulsiveCheckDetector.clear()
                             }
+                            g.mindfulTimer.syncForegroundObserverRegistration()
                         }
                 }
             }

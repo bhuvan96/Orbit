@@ -1,26 +1,30 @@
 package com.orbit.launcher.mindful
 
+import android.content.Context
+import android.content.pm.ApplicationInfo
 import com.orbit.launcher.OrbitAccessibilityService
+import com.orbit.launcher.core.AutoMindfulScope
 import com.orbit.launcher.smartspace.SmartspacePrioritizer
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 
-data class AutoMindfulTrigger(
-    val packageName: String,
+sealed class MindfulPauseReason {
+    data class Manual(val strictMode: Boolean = false) : MindfulPauseReason()
+    data class DailyLimit(val spentMinutes: Int, val limitMinutes: Int) : MindfulPauseReason()
+}
+
+data class AutoMindfulDecision(
     val spentMinutes: Int,
     val limitMinutes: Int,
-    val expiresAtMs: Long
+    val reason: String
 )
 
 /**
- * Simple, time-based Smart Auto-Mindful engine.
+ * Usage-Access-only Smart Auto-Mindful engine.
  *
- * Instead of flagging brief utility checks, this triggers Mindful Pause only when the user
- * has genuinely spent too much time in a single non-exempt app today (default 30m/day).
- *
- * Works seamlessly in two ways:
- * 1. Primary (Play & Full editions): Evaluates Android Usage Access daily screen time on launch.
- * 2. Fallback (Full edition with Accessibility): Accumulates active foreground session time today
- *    in-memory (resetting daily at local midnight) if Usage Access has not been granted.
+ * Evaluates real Android Usage Access daily foreground time for non-exempt apps within the
+ * configured [AutoMindfulScope] (default: Social, Video & Games). Never guesses foreground
+ * durations from Accessibility window events.
  */
 class CompulsiveCheckDetector {
 
@@ -31,22 +35,22 @@ class CompulsiveCheckDetector {
     )
 
     private var trackedDayKey: Int = -1
-    private var activePkg: String? = null
-    private var activeEnteredAtMs: Long = 0L
-    private val trackedTodayMs = HashMap<String, Long>()
     private val autoMindful = HashMap<String, ActiveAutoMindful>()
     private val snoozedUntil = HashMap<String, Long>()
+    private val categoryCache = ConcurrentHashMap<String, Int>()
 
     /**
      * Returns true when [packageName] should never be auto-flagged (system utilities, OEM apps,
-     * navigation/maps, hidden apps, permanent Mindful apps, or Orbit itself).
+     * Google Search/Assistant hosts, navigation/maps, hidden apps, user-exempt apps, permanent
+     * Mindful apps, or Orbit itself).
      */
     fun isExempt(
         packageName: String,
         orbitPackage: String,
         hiddenApps: Set<String>,
         permanentMindfulPackages: Set<String>,
-        dynamicExemptPackages: Set<String> = emptySet()
+        dynamicExemptPackages: Set<String> = emptySet(),
+        userExemptPackages: Set<String> = emptySet()
     ): Boolean {
         val clean = packageName.trim()
         if (clean.isEmpty()) return true
@@ -55,22 +59,98 @@ class CompulsiveCheckDetector {
             clean in hiddenPkgs ||
             clean in EXEMPT_PACKAGES ||
             clean in dynamicExemptPackages ||
+            clean in userExemptPackages ||
             clean in permanentMindfulPackages
+    }
+
+    fun resolveAppCategory(context: Context, packageName: String): Int {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return ApplicationInfo.CATEGORY_UNDEFINED
+        categoryCache[clean]?.let { return it }
+        val category = runCatching {
+            context.packageManager.getApplicationInfo(clean, 0).category
+        }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
+        categoryCache[clean] = category
+        return category
+    }
+
+    fun invalidateCategoryCache() {
+        categoryCache.clear()
     }
 
     @Synchronized
     fun isSnoozed(packageName: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        rollDayIfNeededLocked(nowMs)
         pruneExpiredLocked(nowMs)
         val exp = snoozedUntil[packageName] ?: return false
         return nowMs < exp
     }
 
     /**
-     * Evaluates whether [packageName] should show an automatic Mindful Pause right now based on
-     * today's single-app foreground time ([todayUsageMs] from Usage Access and/or tracked sessions).
+     * Evaluates whether [packageName] should show an automatic Daily Limit Mindful Pause right
+     * now based strictly on real Usage Access foreground time ([todayUsageMs]).
      *
-     * Returns a user-facing reason string (e.g., "Spent 52m today — over your 45m daily limit"),
-     * or `null` if the app should launch normally.
+     * Returns an [AutoMindfulDecision] when over limit, or `null` if the app should open normally.
+     */
+    @Synchronized
+    fun evaluateDecision(
+        packageName: String,
+        todayUsageMs: Long?,
+        dailyLimitMinutes: Int = DEFAULT_DAILY_LIMIT_MINUTES,
+        enabled: Boolean,
+        orbitPackage: String,
+        hiddenApps: Set<String>,
+        permanentMindfulPackages: Set<String>,
+        dynamicExemptPackages: Set<String> = emptySet(),
+        userExemptPackages: Set<String> = emptySet(),
+        scope: AutoMindfulScope = AutoMindfulScope.DISTRACTION_APPS,
+        appCategory: Int = ApplicationInfo.CATEGORY_UNDEFINED,
+        nowMs: Long = System.currentTimeMillis()
+    ): AutoMindfulDecision? {
+        if (!enabled || todayUsageMs == null || todayUsageMs <= 0L) return null
+        val clean = packageName.trim()
+        if (isExempt(
+                packageName = clean,
+                orbitPackage = orbitPackage,
+                hiddenApps = hiddenApps,
+                permanentMindfulPackages = permanentMindfulPackages,
+                dynamicExemptPackages = dynamicExemptPackages,
+                userExemptPackages = userExemptPackages
+            )
+        ) {
+            return null
+        }
+        if (!isEligibleForScope(clean, appCategory, scope)) return null
+
+        rollDayIfNeededLocked(nowMs)
+        pruneExpiredLocked(nowMs)
+
+        val snoozeExp = snoozedUntil[clean] ?: 0L
+        if (nowMs < snoozeExp) return null
+
+        val safeLimitMin = dailyLimitMinutes.coerceIn(MIN_DAILY_LIMIT_MINUTES, MAX_DAILY_LIMIT_MINUTES)
+        val limitMs = safeLimitMin * 60_000L
+
+        if (todayUsageMs >= limitMs) {
+            val spentMin = (todayUsageMs / 60_000L).toInt().coerceAtLeast(safeLimitMin)
+            autoMindful[clean] = ActiveAutoMindful(
+                spentMinutes = spentMin,
+                limitMinutes = safeLimitMin,
+                expiresAtMs = nowMs + AUTO_MINDFUL_DURATION_MS
+            )
+            return AutoMindfulDecision(
+                spentMinutes = spentMin,
+                limitMinutes = safeLimitMin,
+                reason = formatOverLimitReason(spentMin, safeLimitMin)
+            )
+        }
+
+        autoMindful.remove(clean)
+        return null
+    }
+
+    /**
+     * Convenience wrapper returning the user-facing reason string from [evaluateDecision].
      */
     @Synchronized
     fun evaluateForLaunch(
@@ -82,189 +162,24 @@ class CompulsiveCheckDetector {
         hiddenApps: Set<String>,
         permanentMindfulPackages: Set<String>,
         dynamicExemptPackages: Set<String> = emptySet(),
+        userExemptPackages: Set<String> = emptySet(),
+        scope: AutoMindfulScope = AutoMindfulScope.DISTRACTION_APPS,
+        appCategory: Int = ApplicationInfo.CATEGORY_UNDEFINED,
         nowMs: Long = System.currentTimeMillis()
-    ): String? {
-        if (!enabled) return null
-        val clean = packageName.trim()
-        if (isExempt(clean, orbitPackage, hiddenApps, permanentMindfulPackages, dynamicExemptPackages)) {
-            return null
-        }
-
-        rollDayIfNeededLocked(nowMs)
-        pruneExpiredLocked(nowMs)
-
-        val snoozeExp = snoozedUntil[clean] ?: 0L
-        if (nowMs < snoozeExp) return null
-
-        val safeLimitMin = dailyLimitMinutes.coerceIn(MIN_DAILY_LIMIT_MINUTES, MAX_DAILY_LIMIT_MINUTES)
-        val limitMs = safeLimitMin * 60_000L
-        val trackedMs = trackedTodayMs[clean] ?: 0L
-        val effectiveMs = maxOf(todayUsageMs ?: 0L, trackedMs)
-
-        if (effectiveMs >= limitMs) {
-            val spentMin = (effectiveMs / 60_000L).toInt().coerceAtLeast(safeLimitMin)
-            autoMindful[clean] = ActiveAutoMindful(
-                spentMinutes = spentMin,
-                limitMinutes = safeLimitMin,
-                expiresAtMs = nowMs + AUTO_MINDFUL_DURATION_MS
-            )
-            return formatOverLimitReason(spentMin, safeLimitMin)
-        }
-
-        autoMindful.remove(clean)
-        return null
-    }
-
-    /**
-     * Records foreground package transitions (used when Accessibility is active) to accumulate
-     * active single-app foreground time today as a fallback when Usage Access is not granted.
-     */
-    @Synchronized
-    fun recordForeground(
-        newPackage: String,
-        nowMs: Long,
-        enabled: Boolean,
-        orbitPackage: String,
-        hiddenApps: Set<String>,
-        permanentMindfulPackages: Set<String>,
-        dailyLimitMinutes: Int = DEFAULT_DAILY_LIMIT_MINUTES,
-        dynamicExemptPackages: Set<String> = emptySet()
-    ): AutoMindfulTrigger? {
-        if (!enabled) {
-            clearLocked()
-            return null
-        }
-
-        val cleanNew = newPackage.trim()
-        if (cleanNew.isEmpty()) return null
-
-        rollDayIfNeededLocked(nowMs)
-        pruneExpiredLocked(nowMs)
-
-        val prev = activePkg
-        val prevEntered = activeEnteredAtMs
-        if (prev == cleanNew) return null
-
-        val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
-        val safeLimitMin = dailyLimitMinutes.coerceIn(MIN_DAILY_LIMIT_MINUTES, MAX_DAILY_LIMIT_MINUTES)
-        val limitMs = safeLimitMin * 60_000L
-
-        flushActiveDurationLocked(
-            prev = prev,
-            prevEntered = prevEntered,
-            nowMs = nowMs,
-            orbitPackage = orbitPackage,
-            hiddenPkgs = hiddenPkgs,
-            permanentMindfulPackages = permanentMindfulPackages,
-            dynamicExemptPackages = dynamicExemptPackages,
-            safeLimitMin = safeLimitMin,
-            limitMs = limitMs
-        )
-
-        activePkg = cleanNew
-        activeEnteredAtMs = nowMs
-
-        if (isExemptWithSet(cleanNew, orbitPackage, hiddenPkgs, permanentMindfulPackages, dynamicExemptPackages)) {
-            return null
-        }
-
-        val snoozeExp = snoozedUntil[cleanNew] ?: 0L
-        if (nowMs < snoozeExp) return null
-
-        val spentMs = trackedTodayMs[cleanNew] ?: 0L
-        if (spentMs >= limitMs) {
-            val spentMin = (spentMs / 60_000L).toInt().coerceAtLeast(safeLimitMin)
-            val expiresAt = nowMs + AUTO_MINDFUL_DURATION_MS
-            autoMindful[cleanNew] = ActiveAutoMindful(
-                spentMinutes = spentMin,
-                limitMinutes = safeLimitMin,
-                expiresAtMs = expiresAt
-            )
-            return AutoMindfulTrigger(
-                packageName = cleanNew,
-                spentMinutes = spentMin,
-                limitMinutes = safeLimitMin,
-                expiresAtMs = expiresAt
-            )
-        }
-        return null
-    }
-
-    @Synchronized
-    fun onScreenOff(
-        nowMs: Long,
-        enabled: Boolean,
-        orbitPackage: String,
-        hiddenApps: Set<String>,
-        permanentMindfulPackages: Set<String>,
-        dailyLimitMinutes: Int = DEFAULT_DAILY_LIMIT_MINUTES,
-        dynamicExemptPackages: Set<String> = emptySet()
-    ) {
-        if (!enabled) {
-            clearLocked()
-            return
-        }
-        rollDayIfNeededLocked(nowMs)
-        pruneExpiredLocked(nowMs)
-        val hiddenPkgs = SmartspacePrioritizer.extractHiddenPackages(hiddenApps)
-        val safeLimitMin = dailyLimitMinutes.coerceIn(MIN_DAILY_LIMIT_MINUTES, MAX_DAILY_LIMIT_MINUTES)
-        val limitMs = safeLimitMin * 60_000L
-        flushActiveDurationLocked(
-            prev = activePkg,
-            prevEntered = activeEnteredAtMs,
-            nowMs = nowMs,
-            orbitPackage = orbitPackage,
-            hiddenPkgs = hiddenPkgs,
-            permanentMindfulPackages = permanentMindfulPackages,
-            dynamicExemptPackages = dynamicExemptPackages,
-            safeLimitMin = safeLimitMin,
-            limitMs = limitMs
-        )
-        activePkg = null
-        activeEnteredAtMs = 0L
-    }
-
-    private fun isExemptWithSet(
-        clean: String,
-        orbitPackage: String,
-        hiddenPkgs: Set<String>,
-        permanentMindfulPackages: Set<String>,
-        dynamicExemptPackages: Set<String>
-    ): Boolean = clean.isEmpty() ||
-        clean == orbitPackage ||
-        clean in hiddenPkgs ||
-        clean in EXEMPT_PACKAGES ||
-        clean in dynamicExemptPackages ||
-        clean in permanentMindfulPackages
-
-    private fun flushActiveDurationLocked(
-        prev: String?,
-        prevEntered: Long,
-        nowMs: Long,
-        orbitPackage: String,
-        hiddenPkgs: Set<String>,
-        permanentMindfulPackages: Set<String>,
-        dynamicExemptPackages: Set<String>,
-        safeLimitMin: Int,
-        limitMs: Long
-    ) {
-        if (prev.isNullOrBlank() || prevEntered <= 0L) return
-        if (isExemptWithSet(prev, orbitPackage, hiddenPkgs, permanentMindfulPackages, dynamicExemptPackages)) return
-        val rawDuration = nowMs - prevEntered
-        if (rawDuration >= MIN_TRACKED_SESSION_MS) {
-            val clampedDuration = rawDuration.coerceAtMost(MAX_SINGLE_SESSION_MS)
-            val updated = (trackedTodayMs[prev] ?: 0L) + clampedDuration
-            trackedTodayMs[prev] = updated
-            if (updated >= limitMs && nowMs >= (snoozedUntil[prev] ?: 0L)) {
-                val spentMin = (updated / 60_000L).toInt().coerceAtLeast(safeLimitMin)
-                autoMindful[prev] = ActiveAutoMindful(
-                    spentMinutes = spentMin,
-                    limitMinutes = safeLimitMin,
-                    expiresAtMs = nowMs + AUTO_MINDFUL_DURATION_MS
-                )
-            }
-        }
-    }
+    ): String? = evaluateDecision(
+        packageName = packageName,
+        todayUsageMs = todayUsageMs,
+        dailyLimitMinutes = dailyLimitMinutes,
+        enabled = enabled,
+        orbitPackage = orbitPackage,
+        hiddenApps = hiddenApps,
+        permanentMindfulPackages = permanentMindfulPackages,
+        dynamicExemptPackages = dynamicExemptPackages,
+        userExemptPackages = userExemptPackages,
+        scope = scope,
+        appCategory = appCategory,
+        nowMs = nowMs
+    )?.reason
 
     @Synchronized
     fun activeReason(packageName: String, nowMs: Long = System.currentTimeMillis()): String? {
@@ -282,22 +197,34 @@ class CompulsiveCheckDetector {
     }
 
     @Synchronized
+    fun ignoreForToday(packageName: String, nowMs: Long = System.currentTimeMillis()) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        rollDayIfNeededLocked(nowMs)
+        snoozedUntil[clean] = nextLocalMidnightMs(nowMs)
+        autoMindful.remove(clean)
+    }
+
+    @Synchronized
     fun snoozeForOneHour(packageName: String, nowMs: Long = System.currentTimeMillis()) {
-        if (packageName.isBlank()) return
-        snoozedUntil[packageName] = nowMs + SNOOZE_DURATION_MS
-        autoMindful.remove(packageName)
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        rollDayIfNeededLocked(nowMs)
+        snoozedUntil[clean] = nowMs + SNOOZE_DURATION_MS
+        autoMindful.remove(clean)
+    }
+
+    @Synchronized
+    fun clearForPackage(packageName: String) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        snoozedUntil.remove(clean)
+        autoMindful.remove(clean)
     }
 
     @Synchronized
     fun clear() {
-        clearLocked()
-    }
-
-    private fun clearLocked() {
         trackedDayKey = -1
-        activePkg = null
-        activeEnteredAtMs = 0L
-        trackedTodayMs.clear()
         autoMindful.clear()
         snoozedUntil.clear()
     }
@@ -306,10 +233,8 @@ class CompulsiveCheckDetector {
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         val dayKey = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
         if (trackedDayKey != -1 && trackedDayKey != dayKey) {
-            trackedTodayMs.clear()
             autoMindful.clear()
             snoozedUntil.clear()
-            activeEnteredAtMs = nowMs
         }
         trackedDayKey = dayKey
     }
@@ -329,10 +254,33 @@ class CompulsiveCheckDetector {
         const val DEFAULT_DAILY_LIMIT_MINUTES = 30
         const val MIN_DAILY_LIMIT_MINUTES = 15
         const val MAX_DAILY_LIMIT_MINUTES = 60
-        const val MIN_TRACKED_SESSION_MS = 3_000L
-        const val MAX_SINGLE_SESSION_MS = 3L * 60 * 60_000L
         const val AUTO_MINDFUL_DURATION_MS = 60L * 60_000L
         const val SNOOZE_DURATION_MS = 60L * 60_000L
+
+        fun isDistractionApp(packageName: String, appCategory: Int): Boolean =
+            appCategory == ApplicationInfo.CATEGORY_SOCIAL ||
+                appCategory == ApplicationInfo.CATEGORY_VIDEO ||
+                appCategory == ApplicationInfo.CATEGORY_GAME ||
+                (appCategory == ApplicationInfo.CATEGORY_UNDEFINED && packageName in KNOWN_DISTRACTION_PACKAGES)
+
+        fun isEligibleForScope(
+            packageName: String,
+            appCategory: Int,
+            scope: AutoMindfulScope
+        ): Boolean = when (scope) {
+            AutoMindfulScope.ALL_NON_UTILITY -> true
+            AutoMindfulScope.DISTRACTION_APPS -> isDistractionApp(packageName, appCategory)
+        }
+
+        fun nextLocalMidnightMs(nowMs: Long): Long =
+            Calendar.getInstance().apply {
+                timeInMillis = nowMs
+                add(Calendar.DAY_OF_YEAR, 1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
 
         fun formatMinutes(minutes: Int): String {
             val safe = minutes.coerceAtLeast(1)
@@ -347,6 +295,30 @@ class CompulsiveCheckDetector {
 
         fun formatOverLimitReason(spentMinutes: Int, limitMinutes: Int): String =
             "Spent ${formatMinutes(spentMinutes)} today — over your ${formatMinutes(limitMinutes)} daily limit"
+
+        internal val KNOWN_DISTRACTION_PACKAGES = setOf(
+            "com.instagram.android",
+            "com.instagram.barcelona",
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.reddit.frontpage",
+            "com.twitter.android",
+            "com.facebook.katana",
+            "com.snapchat.android",
+            "com.google.android.youtube",
+            "tv.twitch.android.app",
+            "com.netflix.mediaclient",
+            "com.pinterest",
+            "xyz.blueskyweb.app",
+            "com.discord",
+            "com.tumblr",
+            "com.ninegag.android.app",
+            "com.amazon.avod.thirdpartyclient",
+            "com.disney.disneyplus",
+            "com.wbd.stream",
+            "com.hulu.plus",
+            "com.crunchyroll.crunchyroid"
+        )
 
         internal val EXEMPT_PACKAGES = setOf(
             "com.android.settings",
@@ -368,6 +340,17 @@ class CompulsiveCheckDetector {
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
             "com.android.vending",
+            // Core Google & system hosts (Search / Assistant / Circle to Search / SystemUI / Wellbeing)
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.android.systemui",
+            "com.google.android.documentsui",
+            "com.android.documentsui",
+            "com.google.android.apps.safetyhub",
+            "com.google.android.apps.wellbeing",
+            "com.google.android.apps.walletnfcrel",
+            "com.android.nfc",
             // Navigation & Maps (long road-trip sessions should never be paused)
             "com.google.android.apps.maps",
             "com.waze",
