@@ -1450,9 +1450,16 @@ class LauncherActivity : AppCompatActivity() {
         }
         feedPane.onDepartureOpenEvent = { eventId -> smartspaceActionSheets.openCalendarEventById(eventId) }
         feedPane.onDepartureDismiss = { triggerId -> graph.smartspace.dismissDepartureCard(triggerId) }
-        feedPane.onAddQuickNote = { text, isTask, attachmentPaths -> graph.store.addQuickNote(text, isTask, attachmentPaths) }
-        feedPane.onUpdateQuickNote = { id, text, isTask, attachmentPaths ->
-            graph.store.updateQuickNote(id, text, isTask, attachmentPaths)
+        feedPane.onSectionOrderChanged = { order ->
+            graph.store.updatePrefs {
+                it.copy(feedSectionOrder = com.orbit.launcher.core.FeedSectionId.normalize(order))
+            }
+        }
+        feedPane.onAddQuickNote = { text, isTask, attachmentPaths, isPrivate ->
+            graph.store.addQuickNote(text, isTask, attachmentPaths, isPrivate = isPrivate)
+        }
+        feedPane.onUpdateQuickNote = { id, text, isTask, attachmentPaths, isPrivate ->
+            graph.store.updateQuickNote(id, text, isTask, attachmentPaths, isPrivate = isPrivate)
         }
         feedPane.onPickNoteImages = { remainingSlots, onPicked ->
             pendingNoteImagePickSlots = remainingSlots.coerceIn(1, NoteAttachmentStore.MAX_ATTACHMENTS_PER_NOTE)
@@ -1482,6 +1489,8 @@ class LauncherActivity : AppCompatActivity() {
         }
         feedPane.onToggleNoteDone = { id -> graph.store.toggleNoteDone(id) }
         feedPane.onToggleNotePinned = { id -> graph.store.toggleNotePinned(id) }
+        feedPane.onMakeNotesPrivate = { ids -> graph.store.setNotesPrivate(ids, isPrivate = true) }
+        feedPane.onOpenPrivateVault = { mindfulLaunchGate.openPrivateVaultWithGate() }
         feedPane.onDeleteNote = { id -> graph.store.deleteNote(id) }
         feedPane.onRemoveDigestPackage = { pkg ->
             graph.store.updatePrefs { p -> p.copy(digestOnlyPackages = p.digestOnlyPackages - pkg) }
@@ -1707,6 +1716,7 @@ class LauncherActivity : AppCompatActivity() {
             tapToMoveOverlay = tapToMoveOverlay,
             feedPageEnabledProvider = { pagerController.feedPageEnabled },
             primaryPageIndexProvider = { graph.store.layout.value.primaryPageIndex() },
+            isFeedEditModeProvider = { ::feedPane.isInitialized && feedPane.isEditMode() },
             homePagesProvider = { pagerController.homePageViews.values },
             closeTopMostOverlayAboveDrawer = {
                 overlayCoordinator.closeTopMostOverlayAboveDrawer { editBatchController.clearTapToMoveState() }
@@ -1714,7 +1724,12 @@ class LauncherActivity : AppCompatActivity() {
             closeAllOverlays = {
                 overlayCoordinator.closeAllOverlays { editBatchController.clearTapToMoveState() }
             },
-            exitAllEditModes = { editBatchController.exitAllEditModes() }
+            exitAllEditModes = {
+                val exitedFeed = ::feedPane.isInitialized && feedPane.isEditMode()
+                if (exitedFeed) feedPane.setEditMode(false)
+                val exitedHome = editBatchController.exitAllEditModes()
+                exitedFeed || exitedHome
+            }
         )
         onBackPressedDispatcher.addCallback(this, coordinator.createCallback())
         updateHomeGestureExclusion()

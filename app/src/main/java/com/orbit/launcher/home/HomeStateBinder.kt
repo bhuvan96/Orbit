@@ -162,6 +162,7 @@ internal class HomeStateBinder(
         feedDataDirty = false
         latestRenderPayload?.let { payload ->
             val eff = effectivePrefs(payload.prefs)
+            feedPane.updateSectionOrder(payload.prefs.feedSectionOrder)
             feedPane.updateFocusMode(eff.focusMode)
             feedPane.updateFeedWidget(payload.layout.feedWidgetId, payload.layout.pendingFeedWidget)
             feedPane.updateQuietDigest(
@@ -565,6 +566,11 @@ internal class HomeStateBinder(
         launch {
             graph.store.notes.collect { notes ->
                 if (pagerController.isFeedVisibleNow()) feedPane.updateNotes(notes) else feedDataDirty = true
+            }
+        }
+        launch {
+            graph.store.prefs.map { it.feedSectionOrder }.distinctUntilChanged().collect { order ->
+                if (pagerController.isFeedVisibleNow()) feedPane.updateSectionOrder(order) else feedDataDirty = true
             }
         }
     }

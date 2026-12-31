@@ -599,7 +599,8 @@ class OrbitStore internal constructor(
         id: String,
         text: String,
         isTask: Boolean,
-        attachmentPaths: List<String> = emptyList()
+        attachmentPaths: List<String> = emptyList(),
+        isPrivate: Boolean? = null
     ) {
         val clipped = text.trim().take(MAX_NOTE_TEXT_CHARS)
         val formatted = com.orbit.launcher.search.QuickNoteFormatter.capitalizeSentences(clipped)
@@ -617,13 +618,16 @@ class OrbitStore internal constructor(
             var privateChanged = false
             val updated = _notes.value.map { existing ->
                 if (existing.id == id) {
-                    privateChanged = existing.isPrivate
+                    val nextPrivate = isPrivate ?: existing.isPrivate
+                    privateChanged = existing.isPrivate || nextPrivate != existing.isPrivate
                     removedAttachments = existing.attachmentPaths.filterNot { it in cleanAttachments }
                     existing.copy(
                         text = formatted,
                         isTask = isTask,
                         done = if (isTask) existing.done else false,
-                        attachmentPaths = cleanAttachments
+                        attachmentPaths = cleanAttachments,
+                        isPrivate = nextPrivate,
+                        pinned = if (nextPrivate) false else existing.pinned
                     )
                 } else {
                     existing
@@ -699,6 +703,28 @@ class OrbitStore internal constructor(
                     note
                 }
             }
+            _notes.value = updated
+            { encodeNotesSplit(updated, privateNotesChanged = true) }
+        }
+    }
+
+    fun setNotesPrivate(ids: Collection<String>, isPrivate: Boolean) {
+        val targetIds = ids.toSet()
+        if (targetIds.isEmpty()) return
+        mutateAndPersist {
+            var changed = false
+            val updated = _notes.value.map { note ->
+                if (note.id in targetIds) {
+                    changed = true
+                    note.copy(
+                        isPrivate = isPrivate,
+                        pinned = if (isPrivate) false else note.pinned
+                    )
+                } else {
+                    note
+                }
+            }
+            if (!changed) return@mutateAndPersist null
             _notes.value = updated
             { encodeNotesSplit(updated, privateNotesChanged = true) }
         }

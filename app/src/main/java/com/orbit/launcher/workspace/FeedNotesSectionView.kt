@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
@@ -33,6 +34,8 @@ internal class FeedNotesSectionView(
     private val noteEditorSheet: () -> FeedNoteEditorSheet,
     private val onToggleNoteDone: (String) -> Unit,
     private val onToggleNotePinned: (String) -> Unit,
+    private val onMakeNotesPrivate: (List<String>) -> Unit = {},
+    private val onOpenPrivateVault: () -> Unit = {},
     private val onDeleteNote: (String) -> Unit
 ) : LinearLayout(context) {
 
@@ -43,6 +46,7 @@ internal class FeedNotesSectionView(
         val checkIcon: ImageView,
         val label: TextView,
         val pinBtn: ImageView,
+        val privateBtn: ImageView,
         val sendExternal: ImageView,
         val deleteBtn: ImageView,
         var strip: LinearLayout? = null,
@@ -51,12 +55,14 @@ internal class FeedNotesSectionView(
     )
 
     private val headerTitle = TextView(context)
+    internal val vaultBtn = ImageView(context)
     private val shareBtn = ImageView(context)
     private val addBtn = TextView(context)
     private val listCol = LinearLayout(context)
     private val selectionBar = WrapChipLayout(context)
     private val editSelBtn = TextView(context)
     private val selectAllBtn = TextView(context)
+    internal val privateSelBtn = TextView(context)
     private val keepSelBtn = TextView(context)
     private val copySelBtn = TextView(context)
     private val shareSelBtn = TextView(context)
@@ -80,8 +86,19 @@ internal class FeedNotesSectionView(
         headerTitle.apply {
             text = context.getString(R.string.ws_quick_notes_tasks)
             textSize = 13f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(0, 0, 0, context.dp(8))
+            setPadding(0, 0, context.dp(6), context.dp(8))
+        }
+        vaultBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_lock))
+            setPadding(context.dp(11), context.dp(14), context.dp(11), context.dp(14))
+            contentDescription = context.getString(R.string.ws_open_private_vault)
+            setOnClickListener {
+                OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+                onOpenPrivateVault()
+            }
         }
         shareBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_share))
@@ -116,6 +133,7 @@ internal class FeedNotesSectionView(
             addView(addBtn, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
         header.addView(headerTitle, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(vaultBtn, LayoutParams(context.dp(44), context.dp(48)))
         header.addView(shareBtn, LayoutParams(context.dp(48), context.dp(48)).apply { marginEnd = context.dp(2) })
         header.addView(addWrap, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(48)))
         addView(header)
@@ -148,6 +166,25 @@ internal class FeedNotesSectionView(
             selectedIds.clear()
             if (!allSelected) selectedIds.addAll(visible.map { it.id })
             render()
+        }
+        styleBarBtn(privateSelBtn, "Private").apply {
+            compoundDrawablePadding = context.dp(5)
+            setOnClickListener {
+                val chosen = notes.filter { it.id in selectedIds }
+                if (chosen.isNotEmpty()) {
+                    OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+                    onMakeNotesPrivate(chosen.map { n -> n.id })
+                    Toast.makeText(
+                        context,
+                        if (chosen.size == 1) context.getString(R.string.ws_moved_to_private_vault)
+                        else "Moved ${chosen.size} items to Private Vault",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    selectionMode = false
+                    selectedIds.clear()
+                    render()
+                }
+            }
         }
         styleBarBtn(keepSelBtn, "Keep").setOnClickListener {
             val chosen = notes.filter { it.id in selectedIds }
@@ -186,6 +223,7 @@ internal class FeedNotesSectionView(
         }
         selectionBar.addView(editSelBtn)
         selectionBar.addView(selectAllBtn)
+        selectionBar.addView(privateSelBtn)
         selectionBar.addView(keepSelBtn)
         selectionBar.addView(copySelBtn)
         selectionBar.addView(shareSelBtn)
@@ -197,6 +235,8 @@ internal class FeedNotesSectionView(
         this.palette = palette
         background = OrbitUi.frostedCard(palette, context.dp(24).toFloat(), context.dp(1))
         headerTitle.setTextColor(palette.primary)
+        vaultBtn.setColorFilter(palette.onSurfaceVariant)
+        vaultBtn.background = OrbitUi.rippleCard(0x00000000, context.dp(24).toFloat(), palette)
         shareBtn.setColorFilter(palette.onSurfaceVariant)
         shareBtn.background = OrbitUi.rippleCard(0x00000000, context.dp(24).toFloat(), palette)
         addBtn.setTextColor(palette.onPrimaryContainer)
@@ -205,6 +245,12 @@ internal class FeedNotesSectionView(
         editSelBtn.background = OrbitUi.rippleCard(palette.primaryContainer, context.dp(14).toFloat(), palette)
         selectAllBtn.setTextColor(palette.onSurface)
         selectAllBtn.background = OrbitUi.rippleCard(palette.surfaceContainerHighest, context.dp(14).toFloat(), palette)
+        privateSelBtn.setTextColor(palette.onPrimaryContainer)
+        privateSelBtn.background = OrbitUi.rippleCard(palette.primaryContainer, context.dp(14).toFloat(), palette)
+        val lockIcon = ContextCompat.getDrawable(context, R.drawable.ic_lock)?.mutate()
+        lockIcon?.setBounds(0, 0, context.dp(14), context.dp(14))
+        lockIcon?.setTint(palette.onPrimaryContainer)
+        privateSelBtn.setCompoundDrawablesRelative(lockIcon, null, null, null)
         keepSelBtn.setTextColor(palette.onPrimaryContainer)
         keepSelBtn.background = OrbitUi.rippleCard(palette.primaryContainer, context.dp(14).toFloat(), palette)
         copySelBtn.setTextColor(palette.onSurface)
@@ -270,6 +316,9 @@ internal class FeedNotesSectionView(
         holder.pinBtn.setColorFilter(if (note.pinned) p.primary else p.onSurfaceVariant)
         holder.pinBtn.alpha = if (note.pinned) 1f else 0.55f
         holder.pinBtn.contentDescription = if (note.pinned) "Unpin from Smartspace" else "Pin to Smartspace"
+        holder.privateBtn.visibility = actionVis
+        holder.privateBtn.setColorFilter(p.onSurfaceVariant)
+        holder.privateBtn.alpha = 0.72f
         holder.sendExternal.visibility = actionVis
         holder.sendExternal.contentDescription = if (note.isTask) "Send task to Google Tasks" else "Send note to Google Keep"
         holder.deleteBtn.visibility = actionVis
@@ -328,26 +377,34 @@ internal class FeedNotesSectionView(
                 val label = TextView(context).apply { textSize = 14f }
                 val pinBtn = ImageView(context).apply {
                     setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_pin))
-                    setPadding(context.dp(14), context.dp(14), context.dp(14), context.dp(14))
+                    setPadding(context.dp(10), context.dp(14), context.dp(10), context.dp(14))
+                    background = OrbitUi.rippleCard(0x00000000, context.dp(24).toFloat(), p)
+                }
+                val privateBtn = ImageView(context).apply {
+                    setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_lock))
+                    setColorFilter(p.onSurfaceVariant)
+                    setPadding(context.dp(10), context.dp(14), context.dp(10), context.dp(14))
+                    contentDescription = context.getString(R.string.ws_make_private)
                     background = OrbitUi.rippleCard(0x00000000, context.dp(24).toFloat(), p)
                 }
                 val sendExternal = ImageView(context).apply {
                     setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_open_in_new))
                     setColorFilter(p.primary)
-                    setPadding(context.dp(14), context.dp(14), context.dp(14), context.dp(14))
+                    setPadding(context.dp(10), context.dp(14), context.dp(10), context.dp(14))
                     background = OrbitUi.rippleCard(0x00000000, context.dp(24).toFloat(), p)
                 }
                 val del = ImageView(context).apply {
                     setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_close))
                     setColorFilter(p.onSurfaceVariant)
-                    setPadding(context.dp(14), context.dp(14), context.dp(14), context.dp(14))
+                    setPadding(context.dp(10), context.dp(14), context.dp(10), context.dp(14))
                     contentDescription = context.getString(R.string.ws_delete_item)
                     background = OrbitUi.rippleCard(0x00000000, context.dp(24).toFloat(), p)
                 }
                 row.addView(label, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                row.addView(pinBtn, LayoutParams(context.dp(48), context.dp(48)))
-                row.addView(sendExternal, LayoutParams(context.dp(48), context.dp(48)))
-                row.addView(del, LayoutParams(context.dp(48), context.dp(48)))
+                row.addView(pinBtn, LayoutParams(context.dp(40), context.dp(48)))
+                row.addView(privateBtn, LayoutParams(context.dp(40), context.dp(48)))
+                row.addView(sendExternal, LayoutParams(context.dp(40), context.dp(48)))
+                row.addView(del, LayoutParams(context.dp(40), context.dp(48)))
                 itemContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
                 val holder = NoteRowHolder(
@@ -357,6 +414,7 @@ internal class FeedNotesSectionView(
                     checkIcon = checkIcon,
                     label = label,
                     pinBtn = pinBtn,
+                    privateBtn = privateBtn,
                     sendExternal = sendExternal,
                     deleteBtn = del,
                     attachmentPaths = note.attachmentPaths,
@@ -402,6 +460,12 @@ internal class FeedNotesSectionView(
                         if (cur.pinned) "Unpinned from Smartspace" else "Pinned to Smartspace",
                         Toast.LENGTH_SHORT
                     ).show()
+                }
+                privateBtn.setOnClickListener {
+                    OrbitUi.haptic(privateBtn, HapticFeedbackConstants.KEYBOARD_TAP)
+                    val cur = holder.boundNote
+                    onMakeNotesPrivate(listOf(cur.id))
+                    Toast.makeText(context, R.string.ws_moved_to_private_vault, Toast.LENGTH_SHORT).show()
                 }
                 sendExternal.setOnClickListener {
                     OrbitUi.haptic(sendExternal, HapticFeedbackConstants.KEYBOARD_TAP)
@@ -449,6 +513,9 @@ internal class FeedNotesSectionView(
             val allSelected = visibleNotes.isNotEmpty() && visibleNotes.all { it.id in selectedIds }
             editSelBtn.visibility = if (selCount == 1) VISIBLE else GONE
             selectAllBtn.text = if (allSelected) "None" else "All"
+            privateSelBtn.isEnabled = selCount > 0
+            privateSelBtn.alpha = if (selCount > 0) 1f else 0.45f
+            privateSelBtn.text = if (selCount > 0) "Private ($selCount)" else "Private"
             keepSelBtn.isEnabled = selCount > 0
             keepSelBtn.alpha = if (selCount > 0) 1f else 0.45f
             keepSelBtn.text = if (selCount > 0) "Keep ($selCount)" else "Keep"

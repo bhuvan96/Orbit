@@ -40,6 +40,7 @@ internal class FeedHeaderStatusSection(
     private val context: Context,
     private val thumbExecutor: Executor,
     private val postToUi: (Runnable) -> Unit,
+    private val onToggleEditMode: () -> Unit = {},
     private val onOpenSettings: () -> Unit,
     private val onDepartureNavigate: (String) -> Unit,
     private val onDepartureOpenEvent: (Long) -> Unit,
@@ -56,6 +57,7 @@ internal class FeedHeaderStatusSection(
 
     private val headerTitle = TextView(context)
     private val headerDate = TextView(context)
+    internal val headerEditBtn = ImageView(context)
     private val headerSettingsBtn = ImageView(context)
 
     private val departureIcon = ImageView(context)
@@ -71,6 +73,7 @@ internal class FeedHeaderStatusSection(
     private val parkedCarChipRow = LinearLayout(context)
 
     private var palette = OrbitTheme.resolve(context)
+    private var editMode = false
     private var batteryPct = -1
     private var isCharging = false
     private var btDevices: List<BluetoothDeviceBattery> = emptyList()
@@ -86,6 +89,29 @@ internal class FeedHeaderStatusSection(
         refreshGreetingAndDate()
     }
 
+    fun setEditMode(editing: Boolean) {
+        if (editMode == editing) return
+        editMode = editing
+        syncEditBtnVisual()
+    }
+
+    private fun syncEditBtnVisual() {
+        val homeColor = OrbitTheme.homeLabelColor(palette)
+        headerEditBtn.setImageDrawable(
+            ContextCompat.getDrawable(context, if (editMode) R.drawable.ic_check else R.drawable.ic_reorder)
+        )
+        headerEditBtn.contentDescription = context.getString(
+            if (editMode) R.string.ws_done_editing_feed else R.string.ws_edit_feed_sections
+        )
+        val bgColor = if (editMode) {
+            palette.primaryContainer
+        } else {
+            (0x55 shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
+        }
+        headerEditBtn.background = OrbitUi.rippleCard(bgColor, context.dp(24).toFloat(), palette)
+        headerEditBtn.setColorFilter(if (editMode) palette.onPrimaryContainer else homeColor)
+    }
+
     fun applyPalette(palette: OrbitPalette) {
         this.palette = palette
         val homeColor = OrbitTheme.homeLabelColor(palette)
@@ -95,6 +121,7 @@ internal class FeedHeaderStatusSection(
         headerDate.setTextColor(homeColor)
         headerDate.alpha = 0.85f
         headerDate.setShadowLayer(3f, 0f, 1f, shadowColor)
+        syncEditBtnVisual()
         val gearBg = (0x55 shl 24) or (palette.surfaceContainerHigh and 0x00FFFFFF)
         headerSettingsBtn.background = OrbitUi.rippleCard(gearBg, context.dp(24).toFloat(), palette)
         headerSettingsBtn.setColorFilter(homeColor)
@@ -164,6 +191,15 @@ internal class FeedHeaderStatusSection(
         headerDate.textSize = 13.5f
         col.addView(headerTitle)
         col.addView(headerDate)
+        headerEditBtn.apply {
+            setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_reorder))
+            contentDescription = context.getString(R.string.ws_edit_feed_sections)
+            setPadding(context.dp(12), context.dp(12), context.dp(12), context.dp(12))
+            setOnClickListener {
+                OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+                onToggleEditMode()
+            }
+        }
         headerSettingsBtn.apply {
             setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_settings))
             contentDescription = context.getString(R.string.cd_open_settings)
@@ -171,6 +207,9 @@ internal class FeedHeaderStatusSection(
             setOnClickListener { onOpenSettings() }
         }
         headerRow.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(headerEditBtn, LinearLayout.LayoutParams(context.dp(48), context.dp(48)).apply {
+            marginEnd = context.dp(8)
+        })
         headerRow.addView(headerSettingsBtn, LinearLayout.LayoutParams(context.dp(48), context.dp(48)))
     }
 

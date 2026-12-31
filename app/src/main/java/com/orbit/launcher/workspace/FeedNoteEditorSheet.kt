@@ -45,8 +45,8 @@ internal class FeedNoteEditorSheet(
         fun onPickNoteImages(remaining: Int, callback: (List<String>) -> Unit)
         fun hasAttachLatestScreenshot(): Boolean
         fun onAttachLatestScreenshot(callback: (String?) -> Unit)
-        fun onAddQuickNote(text: String, asTask: Boolean, attachments: List<String>)
-        fun onUpdateQuickNote(id: String, text: String, asTask: Boolean, attachments: List<String>)
+        fun onAddQuickNote(text: String, asTask: Boolean, attachments: List<String>, isPrivate: Boolean)
+        fun onUpdateQuickNote(id: String, text: String, asTask: Boolean, attachments: List<String>, isPrivate: Boolean)
     }
 
 
@@ -494,17 +494,67 @@ internal class FeedNoteEditorSheet(
                 setCompoundDrawablesRelative(icon, null, null, null)
             }
 
+            var savePrivate = editingNote?.isPrivate == true
+
             fun commitLocal(asTask: Boolean, raw: String) {
                 val attachments = draftAttachments.toList()
                 if (editingNote != null) {
-                    host.onUpdateQuickNote(editingNote.id, raw, asTask, attachments)
+                    host.onUpdateQuickNote(editingNote.id, raw, asTask, attachments, savePrivate)
                 } else {
-                    host.onAddQuickNote(raw, asTask, attachments)
+                    host.onAddQuickNote(raw, asTask, attachments, savePrivate)
+                }
+                if (savePrivate) {
+                    Toast.makeText(context, R.string.ws_saved_to_private_vault, Toast.LENGTH_SHORT).show()
                 }
             }
 
             val notePrimary = editingNote != null && !editingNote.isTask
             val taskPrimary = editingNote == null || editingNote.isTask
+
+            val privateToggleRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = host.context.dp(48)
+                setPadding(host.context.dp(14), host.context.dp(10), host.context.dp(14), host.context.dp(10))
+                isClickable = true
+                isFocusable = true
+            }
+            val privateToggleIcon = ImageView(context).apply {
+                setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_lock))
+            }
+            val privateToggleLabel = TextView(context).apply {
+                text = host.context.getString(R.string.ws_private_vault_toggle)
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            val privateToggleCircle = FrameLayout(context)
+            val privateToggleCheck = ImageView(context).apply {
+                setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_check))
+                setColorFilter(palette.onPrimaryContainer)
+            }
+            privateToggleCircle.addView(
+                privateToggleCheck,
+                FrameLayout.LayoutParams(context.dp(12), context.dp(12), Gravity.CENTER)
+            )
+            privateToggleRow.addView(
+                privateToggleIcon,
+                LinearLayout.LayoutParams(context.dp(18), context.dp(18)).apply { marginEnd = context.dp(10) }
+            )
+            privateToggleRow.addView(
+                privateToggleLabel,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8) }
+            )
+            privateToggleRow.addView(
+                privateToggleCircle,
+                LinearLayout.LayoutParams(context.dp(18), context.dp(18))
+            )
+            col.addView(
+                privateToggleRow,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = context.dp(10) }
+            )
 
             val localBtnRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -618,6 +668,39 @@ internal class FeedNoteEditorSheet(
             val handoffBtnRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+            }
+            fun syncPrivateVisual() {
+                privateToggleRow.background = OrbitUi.rippleCard(
+                    fillColor = if (savePrivate) palette.primaryContainer else palette.surfaceContainerHigh,
+                    radiusPx = host.context.dp(16).toFloat(),
+                    palette = palette,
+                    strokeColor = if (savePrivate) palette.primary else attachStroke,
+                    strokePx = host.context.dp(1)
+                )
+                privateToggleIcon.setColorFilter(if (savePrivate) palette.onPrimaryContainer else palette.onSurfaceVariant)
+                privateToggleLabel.setTextColor(if (savePrivate) palette.onPrimaryContainer else palette.onSurface)
+                privateToggleCircle.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    if (savePrivate) {
+                        setColor(palette.primary)
+                    } else {
+                        setColor(0x00000000)
+                        setStroke(host.context.dp(1), palette.outlineVariant)
+                    }
+                }
+                privateToggleCheck.setColorFilter(palette.onPrimary)
+                privateToggleCheck.visibility = if (savePrivate) View.VISIBLE else View.INVISIBLE
+                saveNote.text = if (savePrivate) "Save Private Note" else "Save Note"
+                saveTask.text = if (savePrivate) "Save Private Task" else "Save Task"
+                val handoffVis = if (savePrivate) View.GONE else View.VISIBLE
+                handoffHeaderRow.visibility = handoffVis
+                handoffBtnRow.visibility = handoffVis
+            }
+            syncPrivateVisual()
+            privateToggleRow.setOnClickListener {
+                OrbitUi.haptic(it, HapticFeedbackConstants.KEYBOARD_TAP)
+                savePrivate = !savePrivate
+                syncPrivateVisual()
             }
             val sendKeepBtn = buildActionButton(
                 label = "Google Keep",

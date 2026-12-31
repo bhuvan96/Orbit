@@ -357,8 +357,21 @@ class PrivateVaultController(
                                 Toast.makeText(activity, R.string.ws_copied_privately, Toast.LENGTH_SHORT).show()
                             }
                         }
+                        val baseBody = note.text.ifBlank {
+                            if (note.attachmentPaths.size == 1) "Photo" else "${note.attachmentPaths.size} photos"
+                        }
+                        val photoSuffix = if (note.text.isNotBlank() && note.attachmentPaths.isNotEmpty()) {
+                            if (note.attachmentPaths.size == 1) " · 1 photo" else " · ${note.attachmentPaths.size} photos"
+                        } else {
+                            ""
+                        }
+                        val taskPrefix = when {
+                            note.isTask && note.done -> "☑ "
+                            note.isTask -> "☐ "
+                            else -> ""
+                        }
                         val textView = TextView(activity).apply {
-                            text = note.text
+                            text = "$taskPrefix$baseBody$photoSuffix"
                             textSize = 13.5f
                             maxLines = 4
                             ellipsize = TextUtils.TruncateAt.END

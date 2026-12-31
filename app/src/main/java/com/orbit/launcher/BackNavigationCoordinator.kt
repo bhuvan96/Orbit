@@ -96,6 +96,7 @@ internal class BackNavigationCoordinator(
     private val tapToMoveOverlay: TapToMoveOverlay? = null,
     private val feedPageEnabledProvider: () -> Boolean,
     private val primaryPageIndexProvider: () -> Int = { 0 },
+    private val isFeedEditModeProvider: () -> Boolean = { false },
     private val homePagesProvider: () -> Collection<HomeCockpitView>,
     private val closeTopMostOverlayAboveDrawer: () -> Boolean = { false },
     private val closeAllOverlays: () -> Boolean,
@@ -224,7 +225,7 @@ internal class BackNavigationCoordinator(
             widgetPickerOpen = widgetPickerOverlay?.isOpen == true,
             pageManagerOpen = pageManagerOverlay?.isOpen == true,
             drawerSearchActive = drawerSheet.isOpen && drawerSheet.hasActiveSearch(),
-            editModeActive = homePagesProvider().any { it.isEditMode() || it.isInWidgetPlacementMode() },
+            editModeActive = homePagesProvider().any { it.isEditMode() || it.isInWidgetPlacementMode() } || isFeedEditModeProvider(),
             smartspaceNotifOpen = smartspaceNotifOverlay?.isOpen == true,
             anchoredPopupOpen = anchoredQuickPopup?.isOpen == true,
             tapToMoveActive = tapToMoveOverlay?.isActive == true

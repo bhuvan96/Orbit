@@ -188,7 +188,8 @@
     <string name="ws_replace_widget">Replace Widget</string>
     <string name="ws_remove_widget">Remove Widget</string>
     <string name="ws_return_to_playing_media">Return to playing media</string>
-    <string name="ws_audio_output_phone">Audio Output • Phone</string>
+    <string name="ws_audio_output">Audio Output</string>
+    <string name="ws_audio_output_default_device">Phone</string>
     <string name="ws_switch">Switch</string>
     <string name="ws_focus_mode">Focus Mode</string>
     <string name="ws_focus_timer">Focus Timer</string>
@@ -255,4 +256,20 @@
     <string name="ws_self_updating_folder_that_reacts_to_notifica">Self-updating folder that reacts to notifications, audio, or habits</string>
     <string name="ws_start_as_2_2_large_card">Start as 2×2 Large Card</string>
     <string name="ws_create_folder">Create Folder</string>
+    <string name="ws_edit_feed_sections">Reorder feed sections</string>
+    <string name="ws_done_editing_feed">Done</string>
+    <string name="ws_reset_feed_order">Reset</string>
+    <string name="ws_feed_reorder_hint">Drag handle or tap arrows to reorder</string>
+    <string name="ws_move_section_up">Move section up</string>
+    <string name="ws_move_section_down">Move section down</string>
+    <string name="ws_drag_section_handle">Drag to reorder section</string>
+    <string name="ws_shown_when_active">Shown when active</string>
+    <string name="ws_make_private">Move to Private Vault</string>
+    <string name="ws_open_private_vault">Open Private Vault</string>
+    <string name="ws_moved_to_private_vault">Moved to Private Vault</string>
+    <string name="ws_saved_to_private_vault">Saved to Private Vault</string>
+    <string name="ws_private_vault_toggle">Private (hide from Feed &amp; Search)</string>
+    <string name="ws_refresh_widget">Refresh widget</string>
+    <string name="ws_refreshing_widget">Refreshing widget…</string>
+    <string name="ws_pinned_widget">Pinned Widget</string>
 </resources>

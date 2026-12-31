@@ -847,6 +847,54 @@ data class CustomAppBang(
 )
 
 @Serializable
+enum class FeedSectionId(val displayName: String) {
+    MEDIA("Now Playing"),
+    AUDIO_OUTPUT("Audio Output"),
+    FOCUS_MODE("Focus Mode"),
+    FOCUS_TIMER("Focus Timer"),
+    AGENDA("Upcoming Agenda"),
+    QUIET_DIGEST("Quiet Digest"),
+    NOTES("Quick Notes & Tasks"),
+    WIDGET("Pinned Widget");
+
+    companion object {
+        val DEFAULT_ORDER: List<FeedSectionId> = entries.toList()
+
+        fun normalize(raw: List<FeedSectionId>): List<FeedSectionId> {
+            val ordered = ArrayList<FeedSectionId>(entries.size)
+            for (item in raw) {
+                if (item !in ordered) ordered += item
+            }
+            for (item in DEFAULT_ORDER) {
+                if (item !in ordered) ordered += item
+            }
+            return ordered
+        }
+
+        fun move(order: List<FeedSectionId>, id: FeedSectionId, delta: Int): List<FeedSectionId> {
+            val normalized = normalize(order).toMutableList()
+            val curIdx = normalized.indexOf(id)
+            if (curIdx < 0) return normalized
+            val targetIdx = (curIdx + delta).coerceIn(0, normalized.lastIndex)
+            if (targetIdx == curIdx) return normalized
+            normalized.removeAt(curIdx)
+            normalized.add(targetIdx, id)
+            return normalized
+        }
+
+        fun moveIndex(order: List<FeedSectionId>, fromIndex: Int, toIndex: Int): List<FeedSectionId> {
+            val normalized = normalize(order).toMutableList()
+            if (fromIndex !in normalized.indices || toIndex !in normalized.indices || fromIndex == toIndex) {
+                return normalized
+            }
+            val item = normalized.removeAt(fromIndex)
+            normalized.add(toIndex, item)
+            return normalized
+        }
+    }
+}
+
+@Serializable
 data class OrbitPrefs(
     val gridColumns: Int = 4,
     val gridRows: Int = 4,
@@ -945,5 +993,7 @@ data class OrbitPrefs(
     val customAppBangs: List<CustomAppBang> = emptyList(),
     val onboardingCompleted: Boolean = false,
     // Passive once-daily foreground check against GitHub Releases (never stores tokens)
-    val autoCheckUpdatesEnabled: Boolean = true
+    val autoCheckUpdatesEnabled: Boolean = true,
+    // User-customizable section order for the Cockpit Feed pane
+    val feedSectionOrder: List<FeedSectionId> = FeedSectionId.DEFAULT_ORDER
 )

@@ -8,6 +8,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -61,16 +62,17 @@ internal class FeedControlsSection(
     private val mediaNextBtn = ImageView(context)
 
     private val audioOutputIcon = ImageView(context)
-    private val audioOutputTitle = TextView(context)
+    internal val audioOutputLabel = TextView(context)
+    internal val audioOutputTitle = TextView(context)
     private val audioSwitchBtn = TextView(context)
 
     private val focusTitle = TextView(context)
-    private val focusChipRow = LinearLayout(context)
+    internal val focusChipRow = AdaptiveChipRow(context)
     private val focusDescView = TextView(context)
 
     private val timerHeaderTitle = TextView(context)
     private val timerStatusBadge = TextView(context)
-    private val timerChipRow = LinearLayout(context)
+    internal val timerChipRow = AdaptiveChipRow(context)
     private val timerSubtitleView = TextView(context)
     private val timerStatusBadgeBg = GradientDrawable().apply { cornerRadius = context.dp(12).toFloat() }
 
@@ -126,6 +128,7 @@ internal class FeedControlsSection(
         mediaNextBtn.setColorFilter(palette.onSurface)
         audioOutputIcon.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(palette.primaryContainer) }
         audioOutputIcon.setColorFilter(palette.onPrimaryContainer)
+        audioOutputLabel.setTextColor(palette.primary)
         audioOutputTitle.setTextColor(palette.onSurface)
         audioSwitchBtn.background = OrbitUi.rippleCard(palette.primaryContainer, context.dp(16).toFloat(), palette)
         audioSwitchBtn.setTextColor(palette.onPrimaryContainer)
@@ -177,10 +180,10 @@ internal class FeedControlsSection(
         timerChipRow.removeAllViews()
         if (session == null || session.durationMs <= 0L) {
             cancelTimerTick()
-            addTimerPill("5m", false, false) { onStartQuickTimer(5L * 60_000L, false) }
-            addTimerPill("10m", false, false) { onStartQuickTimer(10L * 60_000L, false) }
-            addTimerPill("15m", false, false) { onStartQuickTimer(15L * 60_000L, false) }
-            addTimerPill("25m Pomo", true, true) { onStartQuickTimer(25L * 60_000L, true) }
+            addTimerPill("5m", false) { onStartQuickTimer(5L * 60_000L, false) }
+            addTimerPill("10m", false) { onStartQuickTimer(10L * 60_000L, false) }
+            addTimerPill("15m", false) { onStartQuickTimer(15L * 60_000L, false) }
+            addTimerPill("25m Pomo", true) { onStartQuickTimer(25L * 60_000L, true) }
             return
         }
         if (session.isCompleted(System.currentTimeMillis())) {
@@ -190,12 +193,12 @@ internal class FeedControlsSection(
                 FocusTimerMode.POMODORO_BREAK -> "Next Focus"
                 FocusTimerMode.COUNTDOWN -> "Restart"
             }
-            addTimerPill(nextLabel, true, false, onNextTimerPhase)
-            addTimerPill("Done", false, true, onStopTimer)
+            addTimerPill(nextLabel, true, onNextTimerPhase)
+            addTimerPill("Done", false, onStopTimer)
         } else {
-            addTimerPill(if (session.isPaused) "Resume" else "Pause", true, false, onToggleTimerPause)
-            addTimerPill("+5m", false, false, onExtendTimer)
-            addTimerPill("Stop", false, true, onStopTimer)
+            addTimerPill(if (session.isPaused) "Resume" else "Pause", true, onToggleTimerPause)
+            addTimerPill("+5m", false, onExtendTimer)
+            addTimerPill("Stop", false, onStopTimer)
             if (!session.isPaused && isFeedVisible()) scheduleTimerTick() else cancelTimerTick()
         }
     }
@@ -211,8 +214,11 @@ internal class FeedControlsSection(
     }
 
     private fun renderAudioOutput() {
-        val activeName = latestAudioSnapshot.activeDeviceName.ifBlank { "Phone" }
-        audioOutputTitle.text = "Audio Output • $activeName"
+        val activeName = latestAudioSnapshot.activeDeviceName.ifBlank {
+            context.getString(R.string.ws_audio_output_default_device)
+        }
+        audioOutputTitle.text = activeName
+        audioOutputCard.contentDescription = "${context.getString(R.string.ws_audio_output)} • $activeName"
         val activeKind = latestAudioSnapshot.devices.firstOrNull { it.isActive }?.kind ?: AudioRouteKind.PHONE
         audioOutputIcon.setImageDrawable(ContextCompat.getDrawable(context, OrbitUi.audioKindIconRes(activeKind, activeName)))
         audioOutputIcon.setColorFilter(palette.onPrimaryContainer)
@@ -221,29 +227,38 @@ internal class FeedControlsSection(
     private fun renderFocusChips() {
         focusDescView.text = FocusModeFilter.description(currentFocusMode)
         focusChipRow.removeAllViews()
-        FocusMode.values().forEachIndexed { idx, mode ->
+        FocusMode.values().forEach { mode ->
             val selected = mode == currentFocusMode
-            val chip = TextView(context).apply {
-                text = FocusModeFilter.label(mode)
-                textSize = 12.5f
-                gravity = Gravity.CENTER
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(context.dp(8), context.dp(7), context.dp(8), context.dp(7))
-                background = OrbitUi.rippleCard(
-                    if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
-                    context.dp(16).toFloat(),
-                    palette
-                )
-                setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            val label = FocusModeFilter.label(mode)
+            val wrap = FrameLayout(context).apply {
+                isClickable = true
+                isFocusable = true
+                contentDescription = label
                 setOnClickListener {
                     OrbitUi.haptic(this, HapticFeedbackConstants.KEYBOARD_TAP)
                     updateFocusMode(mode)
                     onSelectFocusMode(mode)
                 }
             }
-            focusChipRow.addView(chip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx < FocusMode.values().lastIndex) marginEnd = context.dp(6)
-            })
+            val chip = TextView(context).apply {
+                text = label
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                isDuplicateParentStateEnabled = true
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(8))
+                background = OrbitUi.rippleCard(
+                    if (selected) palette.primaryContainer else palette.surfaceContainerHighest,
+                    context.dp(16).toFloat(),
+                    palette
+                )
+                setTextColor(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            }
+            wrap.addView(chip, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            focusChipRow.addView(wrap, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, context.dp(48)))
         }
     }
 
@@ -277,7 +292,7 @@ internal class FeedControlsSection(
         }
     }
 
-    private fun addTimerPill(label: String, accent: Boolean, isLast: Boolean, onClick: () -> Unit) {
+    private fun addTimerPill(label: String, accent: Boolean, onClick: () -> Unit) {
         val wrap = FrameLayout(context).apply {
             isClickable = true
             isFocusable = true
@@ -291,6 +306,7 @@ internal class FeedControlsSection(
             text = label
             textSize = 12.5f
             gravity = Gravity.CENTER
+            isSingleLine = true
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             isDuplicateParentStateEnabled = true
@@ -304,9 +320,7 @@ internal class FeedControlsSection(
             setTextColor(if (accent) palette.onPrimaryContainer else palette.onSurface)
         }
         wrap.addView(chip, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        timerChipRow.addView(wrap, LinearLayout.LayoutParams(0, context.dp(48), 1f).apply {
-            if (!isLast) marginEnd = context.dp(6)
-        })
+        timerChipRow.addView(wrap, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, context.dp(48)))
     }
 
     private fun buildMediaCard() {
@@ -385,12 +399,24 @@ internal class FeedControlsSection(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(8))
         }
+        audioOutputLabel.apply {
+            text = context.getString(R.string.ws_audio_output)
+            textSize = 11.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
         audioOutputTitle.apply {
-            text = context.getString(R.string.ws_audio_output_phone)
+            text = context.getString(R.string.ws_audio_output_default_device)
             textSize = 14f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(audioOutputLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(audioOutputTitle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
         audioSwitchBtn.apply {
             text = context.getString(R.string.ws_switch)
@@ -410,7 +436,7 @@ internal class FeedControlsSection(
             addView(audioSwitchBtn, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
         audioOutputCard.addView(audioOutputIcon, LinearLayout.LayoutParams(context.dp(36), context.dp(36)).apply { marginEnd = context.dp(12) })
-        audioOutputCard.addView(audioOutputTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        audioOutputCard.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         audioOutputCard.addView(audioSwitchWrap, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, context.dp(48)).apply { marginStart = context.dp(8) })
     }
 
@@ -423,17 +449,13 @@ internal class FeedControlsSection(
             text = context.getString(R.string.ws_focus_mode)
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(0, 0, 0, context.dp(8))
-        }
-        focusChipRow.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, context.dp(4))
         }
         focusCard.addView(focusTitle)
         focusCard.addView(focusChipRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         focusDescView.apply {
             textSize = 12f
-            setPadding(0, context.dp(8), 0, 0)
+            setPadding(0, context.dp(4), 0, 0)
         }
         focusCard.addView(focusDescView)
         renderFocusChips()
@@ -447,7 +469,7 @@ internal class FeedControlsSection(
         val hdr = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, context.dp(8))
+            setPadding(0, 0, 0, context.dp(4))
         }
         timerHeaderTitle.apply {
             text = context.getString(R.string.ws_focus_timer)
@@ -464,16 +486,117 @@ internal class FeedControlsSection(
         hdr.addView(timerHeaderTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         hdr.addView(timerStatusBadge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         timerCard.addView(hdr, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        timerChipRow.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
         timerCard.addView(timerChipRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         timerSubtitleView.apply {
             textSize = 12f
-            setPadding(0, context.dp(8), 0, 0)
+            setPadding(0, context.dp(4), 0, 0)
         }
         timerCard.addView(timerSubtitleView)
         renderTimerCard()
+    }
+
+    /**
+     * Measures chip children at their natural widths first so longer labels never wrap mid-word
+     * or truncate. When all chips fit on one row, distributes surplus width evenly across chips;
+     * on narrow screens or large font scales, wraps cleanly onto multiple uniform-height rows.
+     */
+    internal class AdaptiveChipRow(context: Context) : ViewGroup(context) {
+        private val horizontalSpacingPx = context.dp(6)
+        private val verticalSpacingPx = context.dp(6)
+        private val measuredRows = ArrayList<ArrayList<View>>()
+        private val rowPool = ArrayList<ArrayList<View>>()
+        private val measuredRowHeights = ArrayList<Int>()
+
+        private fun obtainRow(): ArrayList<View> =
+            if (rowPool.isNotEmpty()) rowPool.removeAt(rowPool.lastIndex) else ArrayList(4)
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            for (row in measuredRows) {
+                row.clear()
+                rowPool.add(row)
+            }
+            measuredRows.clear()
+            measuredRowHeights.clear()
+
+            val maxW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+            val availW = (maxW - paddingLeft - paddingRight).coerceAtLeast(1)
+
+            var currentRow: ArrayList<View>? = null
+            var rowW = 0
+            val cwSpec = MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST)
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == View.GONE) continue
+                val lpH = child.layoutParams?.height ?: LayoutParams.WRAP_CONTENT
+                val chSpec = if (lpH > 0) {
+                    MeasureSpec.makeMeasureSpec(lpH, MeasureSpec.EXACTLY)
+                } else {
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                }
+                child.measure(cwSpec, chSpec)
+                val childW = child.measuredWidth
+                if (currentRow == null || (currentRow.isNotEmpty() && rowW + horizontalSpacingPx + childW > availW)) {
+                    currentRow = obtainRow()
+                    measuredRows.add(currentRow)
+                    rowW = 0
+                }
+                if (currentRow.isNotEmpty()) rowW += horizontalSpacingPx
+                currentRow.add(child)
+                rowW += childW
+            }
+
+            if (measuredRows.isEmpty()) {
+                setMeasuredDimension(maxW, resolveSize(paddingTop + paddingBottom, heightMeasureSpec))
+                return
+            }
+
+            if (measuredRows.size == 1) {
+                val row = measuredRows[0]
+                val naturalSum = row.sumOf { it.measuredWidth } + horizontalSpacingPx * (row.size - 1)
+                val extra = (availW - naturalSum).coerceAtLeast(0)
+                val baseExtra = extra / row.size
+                val rem = extra % row.size
+                val rowH = row.maxOf { it.measuredHeight }
+                row.forEachIndexed { idx, child ->
+                    val targetW = child.measuredWidth + baseExtra + if (idx < rem) 1 else 0
+                    child.measure(
+                        MeasureSpec.makeMeasureSpec(targetW, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(rowH, MeasureSpec.EXACTLY)
+                    )
+                }
+                measuredRowHeights.add(rowH)
+            } else {
+                for (row in measuredRows) {
+                    val rowH = row.maxOf { it.measuredHeight }
+                    for (child in row) {
+                        child.measure(
+                            MeasureSpec.makeMeasureSpec(child.measuredWidth.coerceAtMost(availW), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(rowH, MeasureSpec.EXACTLY)
+                        )
+                    }
+                    measuredRowHeights.add(rowH)
+                }
+            }
+
+            val totalH = paddingTop + paddingBottom +
+                measuredRowHeights.sum() +
+                verticalSpacingPx * (measuredRows.size - 1)
+            setMeasuredDimension(maxW, resolveSize(totalH, heightMeasureSpec))
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            var y = paddingTop
+            for (rowIndex in measuredRows.indices) {
+                val row = measuredRows[rowIndex]
+                val rowH = measuredRowHeights[rowIndex]
+                var x = paddingLeft
+                for (child in row) {
+                    val w = child.measuredWidth
+                    child.layout(x, y, x + w, y + rowH)
+                    x += w + horizontalSpacingPx
+                }
+                y += rowH + verticalSpacingPx
+            }
+        }
     }
 }
