@@ -133,7 +133,7 @@ internal class GesturesSettingsSection(private val host: SettingsHost) {
             iconRes = R.drawable.ic_chevron_right,
             title = ctx.getString(R.string.settings_edge_flick_overlay),
             subtitle = if (overlayGranted) {
-                "Flick inward or tap the slim edge pill in any app for instant Search, OTPs & Clipboard"
+                "Swipe inward on the slim edge pill in any app for instant Search, OTPs & Clipboard"
             } else {
                 "Requires Display Over Other Apps permission to float over any app"
             },

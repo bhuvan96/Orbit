@@ -85,7 +85,7 @@ internal class EdgeFlickPanelRootView(
 }
 
 /**
- * Floating frosted glass Edge Overlay shown over any app when flicking or tapping the edge pill.
+ * Floating frosted glass Edge Overlay shown over any app when swiping inward on the edge pill.
  * Contains an inline Search / Calculator / Quick-Note bar powered by [AppGraph.commandPaletteEngine],
  * fresh OTP quick-copy, predicted/pinned quick apps, live Clipboard Vault, and utility shortcuts.
  */

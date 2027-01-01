@@ -9,6 +9,7 @@ import android.os.PersistableBundle
 import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.test.core.app.ApplicationProvider
+import com.orbit.launcher.core.OrbitTheme
 import com.orbit.launcher.core.UsageAccessSource
 import com.orbit.launcher.edge.AppSwitchTracker
 import com.orbit.launcher.edge.EdgeFlickHandleView
@@ -106,6 +107,59 @@ class EdgeCmdTabAndClipboardQuietTest {
 
         assertEquals(1, cmdTabbed)
         assertEquals(0, triggered)
+    }
+
+    @Test
+    fun edgeHandleView_ignoresTapAndOpensOnlyOnInwardSwipe() {
+        val app = ApplicationProvider.getApplicationContext<OrbitApp>()
+        var triggered = 0
+        var cmdTabbed = 0
+        val handle = EdgeFlickHandleView(
+            context = app,
+            onTrigger = { triggered++ },
+            onCmdTab = { cmdTabbed++ }
+        )
+
+        fun sendGesture(startX: Float, startY: Float, endX: Float, endY: Float, includeMove: Boolean = true) {
+            val downTime = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY, 0)
+            val move = if (includeMove) {
+                MotionEvent.obtain(downTime, downTime + 25L, MotionEvent.ACTION_MOVE, endX, endY, 0)
+            } else {
+                null
+            }
+            val up = MotionEvent.obtain(downTime, downTime + 50L, MotionEvent.ACTION_UP, endX, endY, 0)
+            try {
+                assertTrue(handle.onTouchEvent(down))
+                if (move != null) assertTrue(handle.onTouchEvent(move))
+                assertTrue(handle.onTouchEvent(up))
+            } finally {
+                down.recycle()
+                move?.recycle()
+                up.recycle()
+            }
+        }
+
+        // Right edge: direct tap and tiny accidental jitter do nothing.
+        sendGesture(100f, 300f, 100f, 300f, includeMove = false)
+        sendGesture(100f, 300f, 96f, 302f, includeMove = true)
+        assertEquals(0, triggered)
+        assertEquals(0, cmdTabbed)
+
+        // Right edge: inward swipe left opens the panel.
+        sendGesture(100f, 300f, 30f, 300f, includeMove = true)
+        assertEquals(1, triggered)
+        assertEquals(0, cmdTabbed)
+
+        // Left edge: direct tap does nothing; inward swipe right opens the panel.
+        handle.applyVisuals(OrbitTheme.resolve(app), EdgeSide.LEFT, 52, cmdTabEnabled = true)
+        sendGesture(20f, 300f, 20f, 300f, includeMove = false)
+        assertEquals(1, triggered)
+        assertEquals(0, cmdTabbed)
+
+        sendGesture(20f, 300f, 90f, 300f, includeMove = true)
+        assertEquals(2, triggered)
+        assertEquals(0, cmdTabbed)
     }
 
     @Test

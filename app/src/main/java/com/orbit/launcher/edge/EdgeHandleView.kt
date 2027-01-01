@@ -210,7 +210,6 @@ class EdgeFlickHandleView(
                 downY = event.rawY
                 movedBeyondSlop = false
                 triggered = false
-                OrbitUi.haptic(this, HapticPreset.TICK)
                 SpringPhysics.animate(
                     pillView,
                     DynamicAnimation.SCALE_X,
@@ -272,7 +271,6 @@ class EdgeFlickHandleView(
             MotionEvent.ACTION_UP -> {
                 val dx = event.rawX - downX
                 val dy = event.rawY - downY
-                val shouldOpenOnTap = !triggered && !movedBeyondSlop
                 val fallbackGesture = if (!triggered && movedBeyondSlop) {
                     EdgeFlickPolicy.classifyHandleSwipe(
                         side = currentSide,
@@ -285,19 +283,16 @@ class EdgeFlickHandleView(
                     EdgeHandleGesture.NONE
                 }
                 resetPillTransform(animate = true)
-                when {
-                    shouldOpenOnTap -> {
-                        OrbitUi.haptic(this, HapticPreset.TICK)
-                        onTrigger()
-                    }
-                    fallbackGesture == EdgeHandleGesture.CMD_TAB_PREVIOUS -> {
+                when (fallbackGesture) {
+                    EdgeHandleGesture.CMD_TAB_PREVIOUS -> {
                         OrbitUi.haptic(this, HapticPreset.CONFIRM)
                         onCmdTab()
                     }
-                    fallbackGesture == EdgeHandleGesture.OPEN_PANEL -> {
+                    EdgeHandleGesture.OPEN_PANEL -> {
                         OrbitUi.haptic(this, HapticPreset.CONFIRM)
                         onTrigger()
                     }
+                    EdgeHandleGesture.NONE -> Unit
                 }
                 return true
             }
